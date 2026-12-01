@@ -1,12 +1,12 @@
 # FrameFound web frontend (Next.js standalone output).
-FROM node:22-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:22-alpine
+FROM node:25-alpine
 # The runtime runs `node server.js` and nothing else, so the bundled package
 # manager is pure attack surface — and the tar it vendors is where the image's
 # only CRITICAL finding came from (CVE-2026-59873). Removing it fixes that at
