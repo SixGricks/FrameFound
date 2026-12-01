@@ -670,6 +670,17 @@ path), then `framefound restart`. The same goes for the store: if the
 Storage page says a kind is not connected while `framefound storage`, run
 from Terminal, says it is, the services are the ones being kept out.
 
+If every Transcribe job in Manage → Processing fails with "open() got an
+unexpected keyword argument 'metadata_errors'", the venv has PyAV 19, which
+faster-whisper cannot use yet. `framefound update` brings the release that
+holds PyAV below 19 and restarts the workers. The scanner stops retrying a
+file after three failed turns, so queue the backlog again by hand: report
+first, then add `--apply` (folders matching `--first` go to the front):
+
+```bash
+framefound ops requeue_transcripts --library GELCO --first '/Volumes/GELCO/*/2026/Interview/'
+```
+
 ## Removing it
 
 ```bash
