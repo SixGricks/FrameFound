@@ -6,6 +6,22 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed (2026-12-01) — transcription failing on PyAV 19
+- Every transcription failed with "open() got an unexpected keyword argument
+  'metadata_errors'": PyAV 19 removed that argument, and faster-whisper
+  (1.2.1, the latest) still passes it while allowing any `av>=11`. The `ai`
+  extra now holds `av>=11,<19`; `framefound update` installs 18.1.1 in
+  place of 19.
+- **`framefound ops requeue_transcripts`** (`python -m
+  framefound.ops.requeue_transcripts`): queues transcription again for
+  audio with no transcript, which the scanner's sweep gives up on after
+  three failed turns. Reports first; `--apply` queues. `--library`,
+  `--first <folder glob>` (to the front of the queue), `--only`, `--media`,
+  `--limit`. Leaves alone clips heard with no speech, files offline, not
+  processed yet or being transcribed now, and paired proxies; will not
+  queue while the transcribe queue still holds messages. Audit event
+  `transcripts.requeued`.
+
 ### Added (2026-11-14) — local AI models, the Claude chat panel, bulk storage on the NAS
 Nothing below has run with a real model, on a Mac, or against the real
 Claude API; model answers in the tests come from a stand-in

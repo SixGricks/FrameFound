@@ -31,7 +31,12 @@ scanner = ["watchdog>=4.0", "blake3>=0.4"]
 # behaviour and must run (and be tested) without the heavy ONNX/Whisper
 # stack installed.
 media = ["pillow>=10.4", "numpy>=1.26", "pmtiles>=3.4"]  # pmtiles: read basemap tiles server-side
-ai = ["faster-whisper>=1.0", "onnxruntime>=1.19"]
+# av<19: faster-whisper (1.2.1, the latest) opens audio with
+# av.open(..., metadata_errors="ignore"), and PyAV 19 removed that argument;
+# every transcription failed with "open() got an unexpected keyword argument
+# 'metadata_errors'". faster-whisper itself allows any av>=11. Lift the cap
+# once a faster-whisper release stops passing it.
+ai = ["faster-whisper>=1.0", "av>=11,<19", "onnxruntime>=1.19"]
 # The MCP connector (framefound/mcp, docs/mcp.md). The API runs without it.
 mcp = ["mcp>=2.0"]
 # The chat panel's calls to Claude (framefound/chat, docs/chat.md): the

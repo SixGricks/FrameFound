@@ -731,7 +731,7 @@ async def test_cancel_keeps_what_was_done(env: dict[str, Any]) -> None:
 
     async def cancel() -> None:
         async with env["factory"]() as db:
-            await reviews.cancel(db, request_id)
+            await reviews.cancel(db, request_id, now=site.clock())
             await db.commit()
 
     site.during[1] = lambda: site.soon(cancel())
