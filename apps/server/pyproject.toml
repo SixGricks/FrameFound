@@ -36,7 +36,7 @@ media = ["pillow>=10.4", "numpy>=1.26", "pmtiles>=3.4"]  # pmtiles: read basemap
 # every transcription failed with "open() got an unexpected keyword argument
 # 'metadata_errors'". faster-whisper itself allows any av>=11. Lift the cap
 # once a faster-whisper release stops passing it.
-ai = ["faster-whisper>=1.0", "av>=11,<19", "onnxruntime>=1.19"]
+ai = ["faster-whisper>=1.0", "av>=11,<20", "onnxruntime>=1.19"]
 # The MCP connector (framefound/mcp, docs/mcp.md). The API runs without it.
 mcp = ["mcp>=2.0"]
 # The chat panel's calls to Claude (framefound/chat, docs/chat.md): the
