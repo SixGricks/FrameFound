@@ -160,8 +160,13 @@ async def test_no_scope_grants_writing_to_the_library() -> None:
     do. It grew once, on purpose: `tag` lets the MCP connector queue tag
     suggestions and relay the operator's decisions — catalogue metadata,
     judged by a human — and still nothing here reaches a file or an
-    original. If this list ever grows again, that promise needs re-reading."""
-    assert set(panel_tokens.SCOPES) == {"read", "export", "tag"}
+    original. If this list ever grows again, that promise needs re-reading.
+
+    It grew a second time (December 2026): `scan` lets the connector ask the
+    scanner to look at a library or one folder now, the scan the schedule
+    already runs. Files are read and catalogued; none is written, moved or
+    removed, so the promise holds."""
+    assert set(panel_tokens.SCOPES) == {"read", "export", "tag", "scan"}
 
 
 async def test_tagging_is_opt_in_like_export(db: AsyncSession, user: User) -> None:

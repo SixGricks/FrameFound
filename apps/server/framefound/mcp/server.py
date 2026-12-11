@@ -53,6 +53,7 @@ from framefound.mcp import compact
 from framefound.mcp.auth import Principal, open_session, principal
 from framefound.media.signing import SigningError, sign_media_url
 from framefound.nle import roughcut
+from framefound.processing import health as stage_health
 from framefound.storage import stores
 
 log = structlog.get_logger()
@@ -253,6 +254,14 @@ class Overview(BaseModel):
     tags: int
     pending_suggestions: int
     untagged: int
+    can_scan: bool = False
+    health: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Processing stages that are failing now, one line each with the error and "
+            "what to do. Empty when nothing is. processing_status has the detail."
+        ),
+    )
 
 
 # --- helpers -----------------------------------------------------------------
@@ -486,11 +495,14 @@ def build_server() -> MCPServer:
                 ).scalar_one()
             )
             untagged = await tag_review.count_untagged(db)
+            failing = stage_health.alert_lines(await stage_health.stage_alerts(db))
         return Overview(
             server_version=__version__,
             connected_as=f"{who.token_name} ({who.email})",
             scopes=sorted(who.scopes),
             can_tag=who.can_tag,
+            can_scan=who.can_scan,
+            health=failing,
             libraries=[
                 LibraryOut(id=str(lib.id), name=lib.name, assets=int(counts.get(lib.id, 0)))
                 for lib in sorted(libraries.values(), key=lambda lib: lib.name.lower())
@@ -1144,8 +1156,10 @@ def build_server() -> MCPServer:
         log.info("mcp.review_started", queued=queued, by=who.token_name)
         return ReviewStarted(queued=queued, message=message)
 
-    from framefound.mcp import shots, video
+    from framefound.mcp import ingest, shots, status, video
 
     video.register(server)
     shots.register(server)
+    ingest.register(server)
+    status.register(server)
     return server

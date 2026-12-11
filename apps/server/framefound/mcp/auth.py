@@ -55,6 +55,12 @@ class Principal:
         # what the account could not write in a browser.
         return panel_tokens.TAG in self.scopes and self.role != "readonly"
 
+    @property
+    def can_scan(self) -> bool:
+        # Starting a scan is an action on the server, so the same rule as
+        # tagging: the scope, and not a read-only account.
+        return panel_tokens.SCAN in self.scopes and self.role != "readonly"
+
 
 class NotAuthenticated(RuntimeError):
     pass

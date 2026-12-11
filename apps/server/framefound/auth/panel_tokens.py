@@ -49,9 +49,13 @@ EXPORT = "export"
 # operator's own yes/no relayed through Claude; never a file, never an
 # original. Not granted to a read-only account's token (mcp/auth.py).
 TAG = "tag"
+# Ask the scanner to look at a library or one folder now (the MCP `scan`
+# tool). It starts the same scan the schedule runs: files are read and
+# catalogued, never changed. Not granted to a read-only account's token.
+SCAN = "scan"
 # The complete set. Deliberately short: every scope here is a promise about
 # what a stolen token cannot do, and a long list makes that promise unreadable.
-SCOPES = (READ, EXPORT, TAG)
+SCOPES = (READ, EXPORT, TAG, SCAN)
 
 # Informational labels, never permissions. "mcp" is Claude through the
 # connector (docs/mcp.md).

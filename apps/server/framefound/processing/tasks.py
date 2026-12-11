@@ -46,8 +46,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from framefound.celery_app import celery_app
 from framefound.config import get_settings
 from framefound.db.models import PAIRED_PROXY_STATUS, Asset, Job, Library
+from framefound.media import capture_time
 from framefound.processing import derivatives as deriv
+from framefound.processing import integrity
 from framefound.processing.probe import probe_media
+from framefound.scanner import relocate
 from framefound.scanner.paths import PathValidationError, safe_join
 from framefound.storage import stores, worker_roots
 from framefound.storage.reachability import unreachable_reason
@@ -96,6 +99,7 @@ _ASSET_FIELDS = (
     "gps_lat",
     "gps_lon",
     "captured_at",
+    "frame_count",
 )
 
 LoadedHandler = Callable[[AsyncSession, Asset, Library, Path], Awaitable[None]]
@@ -207,9 +211,19 @@ async def _with_asset(task_name: str, asset_id: uuid.UUID, handler: LoadedHandle
                         # gone and the scanner will say so: skip, no hand-back.
                         job.error = f"Original file is not reachable from {_worker_label()}"
                         return
-                    asset.availability = "missing"
-                    job.error = "Original file is not reachable"
-                    return
+                    # --- moved-file hook (scanner/relocate.py) ---
+                    # Sorted into its folder while this job waited: the path
+                    # was read from the row a moment ago, and the row still
+                    # says where the file used to be. Look for the same bytes
+                    # before calling it missing.
+                    moved = await relocate.find_moved(db, asset, library, root)
+                    if moved is None:
+                        asset.availability = "missing"
+                        job.error = "Original file is not reachable"
+                        return
+                    path = moved
+                    job.status = "running"  # not skipped after all
+                    # --- end moved-file hook ---
                 await handler(db, asset, library, path)
                 job.status = "succeeded"
             except Reject:
@@ -258,6 +272,21 @@ async def _extract(db: AsyncSession, asset: Asset, library: Library, path: Path)
     for name in _ASSET_FIELDS:
         if name in fields:
             setattr(asset, name, fields[name])
+    # --- capture-time hook (media/capture_time.py) ---
+    capture_time.apply(asset, library, fields)
+    # --- end capture-time hook ---
+    # --- integrity hook (processing/integrity.py) ---
+    problem = await asyncio.to_thread(integrity.check_media, path, asset.media_type, fields)
+    if problem is not None:
+        # Catalogued so it can be reported, and nothing downstream runs on
+        # it: a proxy or a transcript of half a file is worse than none.
+        asset.damaged = problem[:200]
+        asset.processing_status = integrity.DAMAGED_STATUS
+        await db.commit()
+        log.warning("metadata.damaged", asset_id=str(asset.id), reason=problem)
+        return
+    asset.damaged = None
+    # --- end integrity hook ---
     asset.processing_status = "ready"
     await db.commit()
     log.info("metadata.extracted", asset_id=str(asset.id), fields=sorted(fields.keys()))

@@ -89,6 +89,13 @@ def probe_ffprobe(path: Path) -> dict[str, Any]:
             rate = stream.get("avg_frame_rate") or stream.get("r_frame_rate") or ""
             if (fps := _fps_from_ratio(rate)) and fps > 0:
                 fields["fps"] = fps
+            # The container's own count of video frames (an MP4's sample
+            # table), not duration times rate: that product lands a frame
+            # short about half the time (DJI_0027: 5745 against 5746), and
+            # the format's duration includes audio that can outlast the
+            # picture. Matroska and transport streams do not say; None then.
+            if (counted := _as_int(stream.get("nb_frames"))) and counted > 0:
+                fields["frame_count"] = counted
         elif codec_type == "audio" and "audio_codec" not in fields:
             fields["audio_codec"] = stream.get("codec_name")
             fields["sample_rate"] = _as_int(stream.get("sample_rate"))
@@ -161,6 +168,7 @@ _COERCE = {
     "channels": _as_int,
     "bitrate": _as_int,
     "orientation": _as_int,
+    "frame_count": _as_int,
     "iso": _as_int,
     "camera_make": _as_str,
     "camera_model": _as_str,

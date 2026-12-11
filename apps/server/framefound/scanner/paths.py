@@ -36,3 +36,25 @@ def safe_join(root: Path, relative: str) -> Path:
     if joined != resolved_root and resolved_root not in joined.parents:
         raise PathValidationError("Path escapes the library root")
     return joined
+
+
+def relative_folder(value: str, what: str = "A folder", allow_empty: bool = False) -> str:
+    """`value` as a folder path relative to a library's root: forward
+    slashes, no leading or trailing slash, and no way out of the root.
+
+    Raises ValueError saying what is wrong (`what` names the setting, for
+    the message). A library setting holds this, and `safe_join` still checks
+    the joined path when it is used: this is the readable refusal at the
+    time of saving, not the guard.
+    """
+    cleaned = value.strip().replace("\\", "/").strip("/")
+    if not cleaned:
+        if allow_empty:
+            return ""
+        raise ValueError(f"{what} needs a name, relative to the library's root")
+    parts = cleaned.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"{what} must be a plain path inside the library, without '..'")
+    if any("\x00" in part for part in parts):
+        raise ValueError(f"{what} holds a character no folder name can")
+    return "/".join(parts)

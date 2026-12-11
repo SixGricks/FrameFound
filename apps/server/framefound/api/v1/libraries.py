@@ -8,6 +8,7 @@ root allowlist — the scanner never accepts arbitrary filesystem paths.
 import re
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request
@@ -18,7 +19,8 @@ from framefound.auth import service as auth_service
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep, client_ip, require_admin
 from framefound.db.models import Asset, Library, PathMapping, Scan
 from framefound.local_models import availability
-from framefound.scanner.paths import PathValidationError, validate_library_root
+from framefound.media import capture_time
+from framefound.scanner.paths import PathValidationError, relative_folder, validate_library_root
 from framefound.scanner.proxies import DEFAULT_PATTERN, ProxyPattern
 
 log = structlog.get_logger()
@@ -95,12 +97,33 @@ class LibraryUpdate(BaseModel):
     proxy_pattern: str | None = Field(default=None, max_length=200)
     # Have the Looker look at what arrives from now on (framefound/looking).
     look_at_ingest: bool | None = None
+    # The zone the cameras' clocks are set to (an IANA name); "" clears it.
+    time_zone: str | None = Field(default=None, max_length=64)
+    # Folder and camera exceptions to it (media/capture_time.py).
+    capture_time_rules: dict[str, Any] | None = None
+    # Where new footage lands, listed every few minutes; [] turns that off.
+    hot_folders: list[str] | None = Field(default=None, max_length=20)
+    # Where built timelines are written, relative to the root; "" clears it.
+    output_folder: str | None = Field(default=None, max_length=1024)
 
     @model_validator(mode="after")
     def _proxy_pattern_parses(self) -> "LibraryUpdate":
         if self.proxy_pattern is not None:
             ProxyPattern.parse(self.proxy_pattern)  # ValueError -> 422 with the reason
             self.proxy_pattern = self.proxy_pattern.strip().strip("/")
+        return self
+
+    @model_validator(mode="after")
+    def _ingest_settings_parse(self) -> "LibraryUpdate":
+        # Each raises ValueError with the reason, which becomes a 422.
+        if self.time_zone is not None:
+            self.time_zone = capture_time.check_zone(self.time_zone)
+        if self.capture_time_rules is not None:
+            self.capture_time_rules = capture_time.check_rules(self.capture_time_rules)
+        if self.hot_folders is not None:
+            self.hot_folders = [relative_folder(f, "A hot folder") for f in self.hot_folders]
+        if self.output_folder is not None:
+            self.output_folder = relative_folder(self.output_folder, "The output folder", True)
         return self
 
 
@@ -123,6 +146,10 @@ class LibraryOut(BaseModel):
     look_at_ingest: bool = False
     # When looking at what arrives was switched on; nothing older is swept.
     look_since: datetime | None = None
+    time_zone: str | None = None
+    capture_time_rules: dict[str, Any] = {}
+    hot_folders: list[str] = []
+    output_folder: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -228,6 +255,9 @@ async def update_library(
     look = changes.pop("look_at_ingest", None)
     if look is not None and look != library.look_at_ingest:
         await _switch_looking(db, library, look, request, user.id)
+    for field in ("time_zone", "output_folder"):
+        if changes.get(field) == "":
+            changes[field] = None  # "" from a form means "none", as a NULL
     for field, value in changes.items():
         setattr(library, field, value)
     await db.commit()
