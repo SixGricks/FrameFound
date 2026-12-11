@@ -57,9 +57,18 @@ class Principal:
 
     @property
     def can_scan(self) -> bool:
-        # Starting a scan is an action on the server, so the same rule as
-        # tagging: the scope, and not a read-only account.
-        return panel_tokens.SCAN in self.scopes and self.role != "readonly"
+        # Starting a scan is an action on the server that the web keeps for
+        # admins ("Scan now"), so a token needs the scope and an admin's
+        # account. Read from the account on every call, so the token loses
+        # this the moment its owner stops being an admin.
+        return panel_tokens.SCAN in self.scopes and self.role == "admin"
+
+    @property
+    def can_export(self) -> bool:
+        # Writing a timeline file into a library. `export` is the scope that
+        # already means "have the server produce a new file"; a read-only
+        # account's token must not write what the account could not.
+        return panel_tokens.EXPORT in self.scopes and self.role != "readonly"
 
 
 class NotAuthenticated(RuntimeError):
