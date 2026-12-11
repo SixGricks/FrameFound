@@ -340,6 +340,9 @@ async def test_a_cut_is_recorded_and_its_shots_flagged_used(env: dict) -> None: 
                 "title": "Brookside Quick 30",
                 # The short id from a find_shots line works as it is.
                 "cuts": [{"id": orbit, "in_s": 3.0, "out_s": 7.0}],
+                # The structured answer is read below; the default answer
+                # is short text (test_builder_output.py).
+                "return_xml": True,
             },
         )
         assert not built.is_error, _text(built)
@@ -364,6 +367,7 @@ async def test_a_throwaway_draft_need_not_be_recorded(env: dict) -> None:  # noq
                 "title": "draft",
                 "record": False,
                 "cuts": [{"id": str(ids["DJI_20261103051509_0639_D.MP4"]), "in_s": 3, "out_s": 5}],
+                "return_xml": True,
             },
         )
         cuts = await session.call_tool("recent_cuts", {})
@@ -711,6 +715,7 @@ async def test_claude_revises_an_unsent_local_draft_by_the_id_it_is_given(
                 "title": "Brookside, reviewed",
                 "cuts": [{"id": orbit, "in_s": 3.0, "out_s": 7.0}],
                 "parent": str(draft)[:8],
+                "return_xml": True,
             },
         )
         wrong = await session.call_tool(

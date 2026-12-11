@@ -4,6 +4,17 @@ Watchdog events are treated as *hints*, never truth — SMB/NFS mounts drop and
 duplicate events routinely. Every hinted path goes through the two-observation
 stability gate before the shared upsert path runs.
 
+What the events cannot be relied on for is a change another computer made.
+Watchdog asks the operating system (FSEvents on macOS, inotify on Linux), and
+each reports what went through that machine's own kernel. inotify's manual
+says outright that it does not catch remote events on a network filesystem,
+and FSEvents promises nothing about a mounted share. A shoot copied onto the
+NAS from a laptop reaches the share without passing through this machine, so
+no event need be raised here. That is why new footage also arrives by a
+second route, the hot folders (scanner/hot.py), which lists the folders it
+lands in every few minutes and offers what it finds to the same queue and
+the same gate.
+
 Departures (deletes, and moves out of a watched tree) get their own lane with
 a much longer grace period. A delete event is never acted on directly: after
 the grace period the path is stat'd, and only a path that is genuinely gone
@@ -22,6 +33,7 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,7 +45,9 @@ from framefound.scanner.stability import FileObservation
 log = structlog.get_logger()
 
 
-def observe_file(path: Path) -> FileObservation | None:
+def observe_file(path: Path, now: float | None = None) -> FileObservation | None:
+    """What `path` looks like right now, or None when it is not there.
+    `now` is the observer's clock reading, for a queue that keeps its own."""
     try:
         st = path.stat()
         with path.open("rb") as fh:
@@ -48,7 +62,7 @@ def observe_file(path: Path) -> FileObservation | None:
     return FileObservation(
         size_bytes=st.st_size,
         mtime_epoch=st.st_mtime,
-        observed_at_epoch=time.time(),
+        observed_at_epoch=time.time() if now is None else now,
         readable=readable,
     )
 
@@ -79,13 +93,23 @@ class Departure:
 
 
 class WatchQueue:
-    """Thread-safe pending set fed by watchdog threads, drained by the
-    scanner's async loop."""
+    """Thread-safe pending set fed by watchdog threads and the hot-folder
+    pass, drained by the scanner's async loop.
 
-    def __init__(self) -> None:
+    `clock` is where every "when" in the queue comes from: the wall clock,
+    or a test's own, so the waiting the gate does can be stepped through
+    without sleeping.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
         self._lock = threading.Lock()
+        self._clock = clock
         self._items: dict[tuple[uuid.UUID, str], Candidate] = {}
         self._departures: dict[tuple[uuid.UUID, str], Departure] = {}
+
+    def observe(self, path: Path) -> FileObservation | None:
+        """`observe_file`, timed by this queue's clock."""
+        return observe_file(path, self._clock())
 
     def offer(self, library_id: uuid.UUID, root: Path, abs_path: str) -> None:
         path = Path(abs_path)
@@ -95,14 +119,14 @@ class WatchQueue:
             rel = path.relative_to(root).as_posix()
         except ValueError:
             return
-        observation = observe_file(path)
+        observation = self.observe(path)
         if observation is None:
             return
         with self._lock:
             key = (library_id, rel)
             existing = self._items.get(key)
             if existing is None or existing.first.size_bytes != observation.size_bytes:
-                self._items[key] = Candidate(library_id, rel, observation, time.time())
+                self._items[key] = Candidate(library_id, rel, observation, self._clock())
             # A path that just arrived is no longer a departure: an editor that
             # saves by replacing a file emits delete-then-create, and acting on
             # the delete would flap the asset to `missing` and straight back.
@@ -141,10 +165,12 @@ class WatchQueue:
         with self._lock:
             key = (library_id, rel)
             self._items.pop(key, None)
-            self._departures.setdefault(key, Departure(library_id, rel, is_directory, time.time()))
+            self._departures.setdefault(
+                key, Departure(library_id, rel, is_directory, self._clock())
+            )
 
     def departures_due(self, min_age_seconds: float) -> list[Departure]:
-        cutoff = time.time() - min_age_seconds
+        cutoff = self._clock() - min_age_seconds
         with self._lock:
             ready = [d for d in self._departures.values() if d.noticed_at <= cutoff]
             for departure in ready:
@@ -152,7 +178,7 @@ class WatchQueue:
             return ready
 
     def due(self, min_age_seconds: float) -> list[Candidate]:
-        cutoff = time.time() - min_age_seconds
+        cutoff = self._clock() - min_age_seconds
         with self._lock:
             ready = [c for c in self._items.values() if c.queued_at <= cutoff]
             for candidate in ready:
@@ -163,7 +189,7 @@ class WatchQueue:
         """Still unstable: keep watching with the fresher observation."""
         with self._lock:
             self._items[(candidate.library_id, candidate.relative_path)] = Candidate(
-                candidate.library_id, candidate.relative_path, observation, time.time()
+                candidate.library_id, candidate.relative_path, observation, self._clock()
             )
 
 

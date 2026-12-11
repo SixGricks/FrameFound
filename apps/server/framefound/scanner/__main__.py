@@ -5,11 +5,15 @@ Loop responsibilities:
 2. Create scheduled scans when a library's interval has elapsed.
 3. Maintain watchdog observers for watcher-enabled libraries and process
    stability-gated candidates they surface.
-4. Confirm departures — paths a watchdog event claims are gone — and flag the
+4. List each library's hot folders every few minutes and offer what is new
+   to the same stability gate (hot.py): the watcher cannot be relied on to
+   hear what another computer copies onto a network share, and the next
+   scheduled scan can be hours away.
+5. Confirm departures — paths a watchdog event claims are gone — and flag the
    assets behind them `missing` once a stat agrees.
-5. Re-queue work that failed and was never looked at again — including
+6. Re-queue work that failed and was never looked at again — including
    visual stages (thumbnails, frames, vectors) an asset never got.
-6. Keep table statistics fresh, so bulk inserts do not quietly cost the
+7. Keep table statistics fresh, so bulk inserts do not quietly cost the
    query planner its indexes.
 """
 
@@ -26,14 +30,16 @@ from sqlalchemy import exists, func, or_, select, text, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framefound.config import get_settings
 from framefound.db.engine import session_factory
 from framefound.db.models import Asset, Derivative, Face, Frame, Job, Library, Scan, Transcript
 from framefound.logging import configure_logging
 from framefound.scanner import scan as scan_engine
+from framefound.scanner.hot import HotFolders
 from framefound.scanner.proxies import is_proxy_path
 from framefound.scanner.proxies import reconcile as reconcile_proxies
 from framefound.scanner.stability import is_file_stable
-from framefound.scanner.watcher import WatchQueue, observe_file, start_observer
+from framefound.scanner.watcher import WatchQueue, start_observer
 from framefound.storage.reachability import unreachable_reason
 
 log = structlog.get_logger()
@@ -108,15 +114,27 @@ def _make_enqueue() -> scan_engine.Enqueue:
         return lambda asset_id: None
 
 
-async def _run_pending_scans(db: AsyncSession, enqueue: scan_engine.Enqueue) -> None:
-    pending = (await db.execute(select(Scan).where(Scan.status == "pending"))).scalars().all()
+async def _run_pending_scans(
+    db: AsyncSession,
+    enqueue: scan_engine.Enqueue,
+    between_batches: scan_engine.BetweenBatches | None = None,
+) -> None:
+    # Oldest first: more than one can wait for a library now that a folder
+    # can be scanned by itself (the MCP `scan` tool, Scan now with a folder).
+    pending = (
+        (await db.execute(select(Scan).where(Scan.status == "pending").order_by(Scan.created_at)))
+        .scalars()
+        .all()
+    )
     for queued_scan in pending:
         library = await db.get(Library, queued_scan.library_id)
         if library is None or not library.enabled:
             queued_scan.status = "cancelled"
             continue
-        log.info("scan.starting", library=library.name)
-        await scan_engine.run_scan(db, queued_scan, library, enqueue)
+        log.info("scan.starting", library=library.name, folder=queued_scan.folder)
+        await scan_engine.run_scan(
+            db, queued_scan, library, enqueue, between_batches=between_batches
+        )
     await db.commit()
 
 
@@ -157,6 +175,12 @@ async def _requeue_interrupted_scans(db: AsyncSession) -> None:
 async def _schedule_due_scans(db: AsyncSession) -> None:
     libraries = (await db.execute(select(Library).where(Library.enabled.is_(True)))).scalars().all()
     now = datetime.now(UTC)
+    # The schedule is about whole-library scans, and only those count here.
+    # A scan of one folder (somebody asked for `To Sort` now) is neither the
+    # scan the schedule is waiting for nor a reason to wait longer: counted
+    # as the latest attempt, each one would push the next read of the rest
+    # of the share a full interval away.
+    whole_library = Scan.folder.is_(None)
     for library in libraries:
         if library.scan_interval_minutes is None:
             continue
@@ -164,7 +188,8 @@ async def _schedule_due_scans(db: AsyncSession) -> None:
             await db.execute(
                 select(Scan.id).where(
                     Scan.library_id == library.id,
-                    Scan.status.in_(("pending", "running", "paused")),
+                    Scan.status.in_(scan_engine.ACTIVE_STATUSES),
+                    whole_library,
                 )
             )
         ).first()
@@ -173,7 +198,7 @@ async def _schedule_due_scans(db: AsyncSession) -> None:
         latest = (
             await db.execute(
                 select(Scan)
-                .where(Scan.library_id == library.id)
+                .where(Scan.library_id == library.id, whole_library)
                 .order_by(Scan.created_at.desc())
                 .limit(1)
             )
@@ -204,19 +229,27 @@ async def _schedule_due_scans(db: AsyncSession) -> None:
 async def _drain_watch_queue(
     db: AsyncSession, queue: WatchQueue, enqueue: scan_engine.Enqueue
 ) -> None:
+    """Catalogue the candidates that have passed the stability gate: files a
+    watchdog event hinted at, and files the hot-folder pass found."""
     for candidate in queue.due(WATCH_MIN_AGE_SECONDS):
         library = await db.get(Library, candidate.library_id)
         if library is None or not library.enabled:
             continue
         root = Path(library.root_path)
         abs_path = root / candidate.relative_path
-        later = observe_file(abs_path)
+        # Off the event loop, like every other read of the share: a hot
+        # folder can offer a whole shoot at once, and each look at a file
+        # over SMB is a round trip.
+        later = await asyncio.to_thread(queue.observe, abs_path)
         if later is None:
             continue  # vanished; reconciliation will flag it if it was indexed
         if not is_file_stable(candidate.first, later):
             queue.requeue(candidate, later)
             continue
-        st = os.stat(abs_path)
+        try:
+            st = await asyncio.to_thread(os.stat, abs_path)
+        except OSError:
+            continue  # gone between the two looks; the same as vanished
         existing = (
             await db.execute(
                 select(Asset).where(
@@ -233,6 +266,9 @@ async def _drain_watch_queue(
         else:
             asset = await scan_engine._apply_change(db, root, existing, st, now)
             action = "changed" if asset else "deferred"
+        if asset is not None and asset.damaged is not None:
+            # A file that is now empty: marked, reported, nothing to process.
+            asset, action = None, "damaged"
         queue_ids = [asset.id] if asset is not None else []
         if asset is not None and (
             asset.proxy_of_id is not None or is_proxy_path(asset.relative_path, library)
@@ -245,6 +281,22 @@ async def _drain_watch_queue(
         for asset_id in queue_ids:
             enqueue(asset_id)
         log.info("watcher.processed", path=candidate.relative_path, action=action)
+
+
+async def _take_in_new_files(
+    db: AsyncSession, queue: WatchQueue, enqueue: scan_engine.Enqueue, hot_folders: HotFolders
+) -> None:
+    """One turn of noticing new footage: list the hot folders if their
+    interval has passed, then catalogue whatever the stability gate now lets
+    through.
+
+    Called on every turn of the loop, and by a running scan between its
+    batches. The loop is one coroutine: while it is inside a scan of a large
+    share, nothing else in it runs, and a file copied into `To Sort` during a
+    whole-library scan would otherwise wait for the scan to finish.
+    """
+    await hot_folders.poll_if_due(db, queue)
+    await _drain_watch_queue(db, queue, enqueue)
 
 
 async def _drain_departures(db: AsyncSession, queue: WatchQueue) -> None:
@@ -729,6 +781,8 @@ async def main() -> None:
     enqueue = _make_enqueue()
     factory = session_factory()
     queue = WatchQueue()
+    hot_folders = HotFolders(get_settings().hot_folder_seconds)
+    log.info("scanner.hot_folders", every_seconds=hot_folders.every_seconds)
     observers: dict[uuid.UUID, object] = {}
     # Libraries whose observer is still being set up, so the loop does not
     # start a second one for the same share on the next pass.
@@ -746,7 +800,11 @@ async def main() -> None:
     while True:
         try:
             async with factory() as db:
-                await _run_pending_scans(db, enqueue)
+
+                async def between_batches(session: AsyncSession = db) -> None:
+                    await _take_in_new_files(session, queue, enqueue, hot_folders)
+
+                await _run_pending_scans(db, enqueue, between_batches)
                 await _schedule_due_scans(db)
 
                 watch_libs = (
@@ -777,7 +835,7 @@ async def main() -> None:
                         )
                     )
 
-                await _drain_watch_queue(db, queue, enqueue)
+                await _take_in_new_files(db, queue, enqueue, hot_folders)
                 await _drain_departures(db, queue)
 
                 if time.time() - last_requeue > 300:

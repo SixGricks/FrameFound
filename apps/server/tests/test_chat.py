@@ -294,7 +294,7 @@ async def test_the_panel_has_every_connector_tool_and_can_be_given_its_own(
     connector = [tool.name for tool in await build_server().list_tools()]
     listed = await tools.specs()
     assert [spec["name"] for spec in listed] == connector, "same tools, same order"
-    assert len(connector) == 21
+    assert len(connector) == 23
     assert all(spec["description"] and spec["input_schema"] for spec in listed)
     assert set(connector) >= tools.CONFIRM_FIRST, "a renamed tool would stop being asked about"
     assert set(tools.ARTIFACT_FIELDS) <= set(connector)

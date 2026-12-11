@@ -13,6 +13,12 @@ from urllib.parse import quote
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+HOT_FOLDER_SECONDS_MIN = 120
+# Twenty seconds short of five minutes: a file that lands just after a pass
+# waits a whole interval and then the stability gate's second look, and it
+# has to be in the catalogue inside five minutes at any setting.
+HOT_FOLDER_SECONDS_MAX = 280
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="FRAMEFOUND_", extra="ignore")
@@ -99,6 +105,27 @@ class Settings(BaseSettings):
     # Suggest tags on other assets as soon as one is learned. On by default:
     # a tag that does not spread is just a label.
     tag_autosuggest: bool = True
+    # How often the scanner lists each library's hot folders (scanner/hot.py),
+    # in seconds. Kept between two and just under five minutes (120 to 280)
+    # whatever is set: sooner walks the share more often for little gain (the
+    # stability gate waits for a copy to finish either way), and later breaks
+    # the promise that new footage is in the catalogue inside five minutes
+    # without anyone pressing Scan now.
+    hot_folder_seconds: int = 180
+    # A job whose file is no longer where the catalogue says looks for where
+    # it was moved to before calling it missing (scanner/relocate.py). One
+    # search stops after this many seconds, or this many folders listed,
+    # whichever comes first; 0 in either switches the search off and a file
+    # that is not at its path is flagged missing at once, as it always was.
+    # Both are per search: twenty seconds is a long time for a worker to
+    # stand still, and enough to list a few thousand folders of a NAS share.
+    relocate_seconds: float = 20.0
+    relocate_max_dirs: int = 3000
+    # How long a worker remembers that a file could not be found, in
+    # seconds. Several jobs wait for one file, and each would otherwise pay
+    # for the same search; a scan that finds the file meanwhile puts the row
+    # right whatever is remembered here.
+    relocate_remember_seconds: float = 300.0
 
     # Sessions: sliding idle expiry with an absolute cap.
     session_idle_minutes: int = 720  # 12 h without activity logs you out
@@ -126,6 +153,13 @@ class Settings(BaseSettings):
         # An env file line `FRAMEFOUND_PROXY_DIR=` means "not set"; left to
         # pydantic it would become Path(""), the process's working directory.
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("hot_folder_seconds")
+    @classmethod
+    def _hot_folders_every_two_to_five_minutes(cls, value: int) -> int:
+        # Clamped, not refused: a slip in the env file should not keep the
+        # scanner from starting.
+        return max(HOT_FOLDER_SECONDS_MIN, min(HOT_FOLDER_SECONDS_MAX, value))
 
     @property
     def db_url(self) -> str:

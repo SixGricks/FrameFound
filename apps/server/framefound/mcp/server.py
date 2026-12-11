@@ -23,7 +23,6 @@ framefound/mcp/auth.py; this module never sees a token.
 import asyncio
 import io
 import uuid
-from datetime import UTC, datetime
 from typing import Any, Literal
 
 import structlog
@@ -52,7 +51,7 @@ from framefound.db.models import (
 from framefound.mcp import compact
 from framefound.mcp.auth import Principal, open_session, principal
 from framefound.media.signing import SigningError, sign_media_url
-from framefound.nle import roughcut
+from framefound.nle import roughcut, shotlist
 from framefound.processing import health as stage_health
 from framefound.storage import stores
 
@@ -92,8 +91,10 @@ timeline that Premiere Pro and DaVinci Resolve import (File > Import, or Import 
 Timeline in Resolve). Final Cut Pro 10/11 cannot open it without a converter to
 FCPXML such as 7toX — say so if the person edits in Final Cut. Paths depend on the
 computer: call path_profiles and pass the person's profile (their Windows PC or
-their Mac) so the paths and the timeline open there. Originals are never changed or
-downloaded.
+their Mac) so the paths and the timeline open there. build_rough_cut and
+build_selects write the timeline to a file in the library's output folder and answer
+with its path and a short summary; pass output_path to choose where, and return_xml
+only if you need the XML itself. Originals are never changed or downloaded.
 
 Choosing shots: every analysed video is split into windows where the camera does one
 thing. find_shots filters them across a library: by course or folder, move (orbit,
@@ -107,6 +108,13 @@ style: fast or slow, sped up or floaty, is the edit's choice. The one exception 
 labelled: a find_shots line ending `score NN` carries a local model's 0-100 opinion of
 how usable the shot is (min_score and order "score" use it); it is an opinion, not a
 measurement, and most shots have none.
+
+Dates and new footage: a capture date you pass without an offset (find_media,
+find_shots) is local time in the library's time zone, and the answer says which zone
+was used. When someone has just copied files in, processing_status says what has
+arrived, what each file is waiting for, which stage is failing and which files are
+damaged; scan asks for a folder to be looked at now and needs the `scan` scope
+(overview says whether this connection has it).
 
 List answers (find_media, search_media, find_shots) are compact text lines by default,
 ids shortened to 8 characters, which every tool accepts. Ask for `verbose` (or
@@ -578,6 +586,11 @@ def build_server() -> MCPServer:
         2026-09-01). `library` is a name or id. `profile` (see path_profiles)
         adds each original's path on that computer.
 
+        A capture date without an offset is local time in the library's time
+        zone (each library's own when none is named; UTC where none is set,
+        and the answer says so), and `captured_before` with a bare date takes
+        in that whole day. An offset or Z is taken as given.
+
         Answers with one compact line per item (short id, name, type, date,
         length, confirmed tags). `fields` picks the columns (id, filename,
         type, library, captured, duration, size, tags, suggested, path,
@@ -595,17 +608,23 @@ def build_server() -> MCPServer:
                 query = query.where(Asset.library_id == library_id)
             if media_type:
                 query = query.where(Asset.media_type == media_type)
-            for bound, is_after in ((captured_after, True), (captured_before, False)):
-                if bound:
-                    try:
-                        when = datetime.fromisoformat(bound)
-                    except ValueError:
-                        raise ToolError(f"{bound!r} is not an ISO date") from None
-                    if when.tzinfo is None:
-                        when = when.replace(tzinfo=UTC)
-                    query = query.where(
-                        Asset.captured_at >= when if is_after else Asset.captured_at <= when
+            # Capture dates are read as find_shots reads them, by the same
+            # code: one without an offset is local time in the library's zone.
+            read_as = ""
+            if captured_after or captured_before:
+                zones = await _libraries(db)
+                named = zones.get(library_id) if library_id is not None else None
+                try:
+                    bounds = shotlist.capture_bounds(
+                        captured_after,
+                        captured_before,
+                        [named] if named is not None else list(zones.values()),
                     )
+                except shotlist.ShotError as err:
+                    raise ToolError(str(err)) from None
+                if bounds is not None:
+                    query = query.where(*bounds.after_where(), *bounds.before_where())
+                    read_as = bounds.note()
 
             wanted_tags = [name for name in (tags or []) if name.strip()]
             if wanted_tags:
@@ -669,7 +688,7 @@ def build_server() -> MCPServer:
             items=[_item(asset, libraries, on, who.base_url, profiles) for asset in rows],
         )
         if verbose:
-            return compact.structured(result)
+            return compact.structured(result, read_as)
         start = (page - 1) * limit
         header = (
             f"{len(result.items)} of {total} (items {start + 1}-{start + len(result.items)})"
@@ -680,6 +699,7 @@ def build_server() -> MCPServer:
         return compact.table(
             header + " · " + " ".join(columns),
             [_media_line(item.model_dump(), columns) for item in result.items],
+            read_as,
         )
 
     @server.tool()

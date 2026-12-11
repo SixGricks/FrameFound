@@ -5,9 +5,13 @@ What Claude gets must not have changed when the body moved: the same XML,
 byte for byte, and the same sentence for every refusal. Kept apart from
 test_roughcut.py because this one needs the connector's package, and that
 one must run without it.
+
+The XML is asked for here (`return_xml`): the tool writes it to a file and
+answers with the path unless asked (test_builder_output.py).
 """
 
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -31,7 +35,7 @@ async def test_the_function_and_the_tool_write_the_same_timeline(env: dict) -> N
         {"id": str(photo), "out_s": 3},
         {"id": str(video)[:8], "in_s": 40.0},
     ]
-    asked = {"title": "Ledgerock 60", "cuts": cuts, "profile": "Mac Mini"}
+    asked = {"title": "Ledgerock 60", "cuts": cuts, "profile": "Mac Mini", "return_xml": True}
     async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
         tool = await session.call_tool("build_rough_cut", asked)
     assert not tool.is_error, tool.content
@@ -68,6 +72,8 @@ async def test_the_function_and_the_tool_write_the_same_timeline(env: dict) -> N
     body = tool.structured_content
     assert body is not None
     assert body["xml"] == made.xml == by_hand
+    # The file the tool wrote is that same document.
+    assert Path(body["file"]["path"]).read_text(encoding="utf-8") == by_hand
     assert {k: body[k] for k in ("filename", "duration_s", "cuts", "unmapped")} == {
         "filename": "Ledgerock 60.xml",
         "duration_s": 26.5,

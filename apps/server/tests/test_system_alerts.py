@@ -11,7 +11,7 @@ import os
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from framefound.config import get_settings
 from framefound.db.base import Base
 from framefound.db.engine import get_session
-from framefound.db.models import Asset, Library
+from framefound.db.models import Asset, Job, Library
 
 ADMIN = {"email": "admin@example.com", "password": "a-strong-password"}
 
@@ -78,7 +78,7 @@ async def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[
         assert (
             await client.post("/api/v1/auth/setup", json={"setup_token": TEST_SETUP_TOKEN, **ADMIN})
         ).status_code == 201
-        yield {"client": client, "data": tmp_path / "data", "app": app}
+        yield {"client": client, "data": tmp_path / "data", "app": app, "factory": factory}
     await engine.dispose()
     get_settings.cache_clear()
 
@@ -131,3 +131,105 @@ async def test_a_missing_backup_is_raised_and_a_fresh_one_clears_it(env: dict) -
 async def test_alerts_need_a_session(env: dict) -> None:
     async with AsyncClient(transport=ASGITransport(app=env["app"]), base_url="http://t") as anon:
         assert (await anon.get("/api/v1/system/alerts")).status_code == 401
+
+
+# --- a stage that fails on everything (processing/health.py) -------------------
+
+AV_ERROR = "open() got an unexpected keyword argument 'metadata_errors'"
+
+
+async def _transcriptions(env: dict, outcome: str, files: int, minutes_ago: int) -> None:
+    """`files` new clips whose transcription ended `outcome`, the newest
+    `minutes_ago` minutes ago, a minute apart."""
+    async with env["factory"]() as db:
+        library = (await db.execute(Library.__table__.select())).first()
+        for index in range(files):
+            name = f"{uuid.uuid4().hex}.mp4"
+            asset = Asset(
+                library_id=library.id,
+                relative_path=f"Interview/{name}",
+                filename=name,
+                extension="mp4",
+                media_type="video",
+                size_bytes=1,
+                mtime=datetime.now(UTC),
+            )
+            db.add(asset)
+            await db.flush()
+            db.add(
+                Job(
+                    task_name="transcribe_asset",
+                    asset_id=asset.id,
+                    status=outcome,
+                    error=AV_ERROR if outcome == "failed" else None,
+                    started_at=datetime.now(UTC) - timedelta(minutes=minutes_ago + index),
+                    finished_at=datetime.now(UTC),
+                )
+            )
+        await db.commit()
+
+
+async def test_a_failing_stage_is_on_the_banner_until_it_works_again(env: dict) -> None:
+    """Every transcription failed for a month (PyAV 19, 2026-11) and the
+    banner, which is on every page, said nothing: failures were only on the
+    Processing page. The alert carries the error and the fix, links there,
+    and goes by itself once files get through."""
+    await _transcriptions(env, "failed", files=6, minutes_ago=30)
+    alerts = (await env["client"].get("/api/v1/system/alerts")).json()
+    [failing] = [a for a in alerts if a["href"] == "/processing"]
+    assert failing["level"] == "error"
+    assert failing["title"] == "Transcribing speech is failing"
+    assert failing["detail"].startswith("6 of 6 files failed in the last 24 hours, 6 in a row")
+    assert AV_ERROR in failing["detail"]
+    assert "`framefound update`" in failing["detail"]
+    # One title a problem: the banner uses it to tell its lines apart.
+    assert len({a["title"] for a in alerts}) == len(alerts)
+
+    await _transcriptions(env, "succeeded", files=5, minutes_ago=1)
+    alerts = (await env["client"].get("/api/v1/system/alerts")).json()
+    assert not [a for a in alerts if a["href"] == "/processing"]
+
+
+async def test_the_processing_report_has_failing_stages_and_damaged_files(env: dict) -> None:
+    """MVI_5243 came over as 0 bytes on Dec 10 and sat in To Sort with no
+    warning anywhere; the report had no place for either fact."""
+    report = (await env["client"].get("/api/v1/system/processing")).json()
+    assert report["stage_health"] == []
+    assert (report["damaged"], report["damaged_total"]) == ([], 0)
+
+    await _transcriptions(env, "failed", files=5, minutes_ago=10)
+    async with env["factory"]() as db:
+        library = (await db.execute(Library.__table__.select())).first()
+        for name, hours_ago in (("MVI_5243.MP4", 1), ("MVI_5240.MP4", 2)):
+            db.add(
+                Asset(
+                    library_id=library.id,
+                    relative_path=f"To Sort/{name}",
+                    filename=name,
+                    extension="mp4",
+                    media_type="video",
+                    size_bytes=0,
+                    mtime=datetime.now(UTC),
+                    first_indexed_at=datetime.now(UTC) - timedelta(hours=hours_ago),
+                    processing_status="damaged",
+                    damaged="zero length",
+                )
+            )
+        await db.commit()
+
+    report = (await env["client"].get("/api/v1/system/processing")).json()
+    [stage] = report["stage_health"]
+    assert stage["stage"] == "transcribe_asset"
+    assert stage["label"] == "Transcribing speech"
+    assert (stage["failed"], stage["of"], stage["in_a_row"]) == (5, 5, 5)
+    assert stage["window_hours"] == 24
+    assert stage["error"] == AV_ERROR
+    assert stage["error_files"] == 5
+    assert "framefound ops requeue_transcripts" in stage["fix"]
+    assert report["damaged_total"] == 2
+    newest, older = report["damaged"]
+    assert (newest["filename"], older["filename"]) == ("MVI_5243.MP4", "MVI_5240.MP4")
+    assert newest["path"] == "To Sort/MVI_5243.MP4"
+    assert newest["reason"] == "zero length"
+    assert newest["size_bytes"] == 0
+    assert newest["library"] == library.name

@@ -8,7 +8,7 @@ actually run. Final Cut Pro (10.x/11) is *not* one of them: it reads only
 FCPXML, and an FCP7 file needs a converter such as 7toX first. Only the long
 discontinued Final Cut Pro 7 opened this format natively.
 
-Two things about this format are worth stating because they are where
+Three things about this format are worth stating because they are where
 implementations go wrong:
 
 **Timing is in frames, not seconds.** Every duration and marker position is an
@@ -21,6 +21,14 @@ seconds, and 23.976 is 24 in the same ratio. The format expresses this as an
 integer `timebase` plus an `ntsc` flag, so 29.97 is `timebase 30, ntsc TRUE`.
 Writing `timebase 29` produces a file that imports and then drifts.
 
+**A high frame rate is declared at the rate it is edited at.** A drone's
+59.94 fps file is cut on a 29.97 timeline. Premiere doubles the in and out of
+a `<clipitem>` that says `timebase 60`, so a ten-second select arrives twenty
+seconds long. What imports at the right length is what Premiere writes
+itself: the `<clip>` and `<clipitem>` say 30, with in, out, duration and
+markers counted in 29.97 frames, and only the `<file>` says 60, with the
+number of frames the file really holds (`editing_rate`).
+
 File paths become `file://` URLs. They are the paths *this server* sees, which
 are not the paths the editor's workstation sees — a path mapping belongs here
 eventually, and until then the export is honest about what it wrote.
@@ -29,6 +37,7 @@ eventually, and until then the export is honest about what it wrote.
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import PurePosixPath
 from urllib.parse import quote
 
@@ -38,10 +47,18 @@ NTSC_RATES = {
     23.976: (24, True),
     23.98: (24, True),
     29.97: (30, True),
+    47.952: (48, True),
     59.94: (60, True),
     119.88: (120, True),
+    239.76: (240, True),
 }
 DEFAULT_TIMEBASE = 25
+# A timebase from here up is a high frame rate: footage shot to be cut at
+# half of it (59.94 on a 29.97 timeline) or slowed down on one.
+HIGH_FRAME_RATE = 48
+# How far a container's count of frames may sit from what its duration
+# implies and still be taken as the picture's length, in seconds of frames.
+COUNT_TOLERANCE_S = 1.0
 
 
 @dataclass
@@ -63,6 +80,10 @@ class Clip:
     height: int | None = None
     has_audio: bool = True
     markers: list[Marker] = field(default_factory=list)
+    # The container's own count of video frames (Asset.frame_count), where it
+    # gave one. Duration times rate lands a frame short about half the time,
+    # and the duration covers the audio, which can outlast the picture.
+    frame_count: int | None = None
 
 
 def rate_for(fps: float | None) -> tuple[int, bool]:
@@ -108,6 +129,97 @@ def effective_rate(fps: float | None) -> float:
     return timebase * 1000.0 / 1001.0 if ntsc else float(timebase)
 
 
+def editing_rate(fps: float | None) -> tuple[int, bool]:
+    """(timebase, ntsc) that a `<clip>` or `<clipitem>` declares for a file
+    shot at `fps`: the file's rate, halved until it is one footage is edited
+    at. 59.94 is (30, TRUE), 50 is (25, FALSE), 47.952 is (24, TRUE) and
+    119.88 is (30, TRUE); 29.97 and below are themselves.
+
+    Premiere's FCP7 import doubles the in and out of a clipitem that says
+    `timebase 60`: a selects file of 59.94 drone clips came in at twice its
+    length and had to be rewritten by hand. Premiere's own exports say 30
+    on the clipitem and 60 only on the `<file>`, and that imports correctly.
+    """
+    timebase, ntsc = rate_for(fps)
+    while timebase >= HIGH_FRAME_RATE and timebase % 2 == 0:
+        timebase //= 2
+    return timebase, ntsc
+
+
+def editing_fps(fps: float | None) -> float | None:
+    """`editing_rate` as a frame rate, to count frames with: 59.94 gives
+    29.97. A rate that is not high comes back as it was given, and so does
+    a missing one."""
+    if not fps or fps <= 0:
+        return fps
+    halvings = rate_for(fps)[0] // editing_rate(fps)[0]
+    # Dividing by a power of two is exact, so 59.94 gives the very 29.97 a
+    # probe reports for a 29.97 file.
+    return fps if halvings == 1 else fps / halvings
+
+
+def _exact_rate(fps: float | None) -> Fraction:
+    """`effective_rate` as a fraction, for converting a frame count from one
+    rate to another without a float deciding which side of a frame it is."""
+    timebase, ntsc = rate_for(fps)
+    return Fraction(timebase * 1000, 1001) if ntsc else Fraction(timebase)
+
+
+def counted_frames(
+    frame_count: int | None, duration_s: float | None, fps: float | None
+) -> int | None:
+    """The container's count of video frames when it can be taken as the
+    picture's length at `fps`; None when there is no count, or it cannot.
+
+    It can when it sits within a second of what the duration implies, which
+    covers what it is here for: a count one above duration times rate
+    (DJI_0027: 5746 against 5745), and an export whose audio runs a few
+    frames past its last picture. A count far from the duration is not the
+    picture's length in this timebase: a phone's variable-rate clip whose
+    average is not the rate declared, or a fragmented file whose table lists
+    only its first part. Clamping cuts to that would drop real footage, so
+    the duration is used for those, as it was before counts were stored.
+    """
+    if not frame_count or frame_count <= 0 or not fps or fps <= 0:
+        return None
+    rate = effective_rate(fps)
+    if (
+        duration_s
+        and duration_s > 0
+        and abs(frame_count - duration_s * rate) > COUNT_TOLERANCE_S * rate
+    ):
+        return None
+    return frame_count
+
+
+def picture_end_s(clip: Clip) -> float | None:
+    """Where a clip's picture ends, in seconds of the source: after its last
+    counted frame, or the container's duration when there is no usable
+    count. An out point in seconds is clamped to this."""
+    counted = counted_frames(clip.frame_count, clip.duration_s, clip.fps)
+    if counted is None:
+        return clip.duration_s
+    return counted / effective_rate(clip.fps)
+
+
+def _file_frames(clip: Clip, file_fps: float | None) -> int:
+    """The frames in a file at its own rate, which is what its `<file>`
+    declares: the counted number where there is one."""
+    counted = counted_frames(clip.frame_count, clip.duration_s, clip.fps)
+    return counted if counted is not None else frames(clip.duration_s, file_fps)
+
+
+def _clip_frames(clip: Clip, declared_fps: float | None, file_fps: float | None) -> int:
+    """A file's length in frames of the rate its clip declares, and so the
+    furthest an out point may go. 5746 frames of 59.94 are 2873 of 29.97;
+    an odd frame left over is not a whole frame at the declared rate, and
+    is left off rather than pointed past."""
+    counted = counted_frames(clip.frame_count, clip.duration_s, clip.fps)
+    if counted is None:
+        return frames(clip.duration_s, declared_fps)
+    return int(counted * _exact_rate(declared_fps) / _exact_rate(file_fps))
+
+
 def file_url(path: str) -> str:
     """A `file://` URL. Spaces and non-ASCII are everywhere in real media
     libraries, and an unquoted path silently fails to resolve on import.
@@ -135,11 +247,14 @@ def _rate_element(parent: ET.Element, fps: float | None) -> None:
 
 
 def _clip_element(clip: Clip, index: int) -> ET.Element:
-    duration = frames(clip.duration_s, clip.fps)
+    # The clip says the rate it is edited at and counts in those frames; the
+    # file inside it says its own rate and its own frames (`editing_rate`).
+    declared = editing_fps(clip.fps)
+    in_file = _file_frames(clip, clip.fps)
     item = ET.Element("clip", {"id": f"clip-{index}"})
     ET.SubElement(item, "name").text = clip.name
-    ET.SubElement(item, "duration").text = str(duration)
-    _rate_element(item, clip.fps)
+    ET.SubElement(item, "duration").text = str(_clip_frames(clip, declared, clip.fps))
+    _rate_element(item, declared)
     # in/out of -1 means "the whole clip", which is what a bin wants; a
     # subclip would set real values here.
     ET.SubElement(item, "in").text = "-1"
@@ -149,11 +264,11 @@ def _clip_element(clip: Clip, index: int) -> ET.Element:
     ET.SubElement(file_el, "name").text = clip.name
     ET.SubElement(file_el, "pathurl").text = file_url(clip.path)
     _rate_element(file_el, clip.fps)
-    ET.SubElement(file_el, "duration").text = str(duration)
+    ET.SubElement(file_el, "duration").text = str(in_file)
 
     media = ET.SubElement(file_el, "media")
     video = ET.SubElement(media, "video")
-    ET.SubElement(video, "duration").text = str(duration)
+    ET.SubElement(video, "duration").text = str(in_file)
     if clip.width and clip.height:
         characteristics = ET.SubElement(video, "samplecharacteristics")
         ET.SubElement(characteristics, "width").text = str(clip.width)
@@ -163,7 +278,7 @@ def _clip_element(clip: Clip, index: int) -> ET.Element:
         ET.SubElement(audio, "channelcount").text = "2"
 
     for marker in clip.markers:
-        position = frames(marker.seconds, clip.fps)
+        position = frames(marker.seconds, declared)
         marker_el = ET.SubElement(item, "marker")
         ET.SubElement(marker_el, "name").text = marker.name
         ET.SubElement(marker_el, "comment").text = marker.comment
@@ -179,6 +294,10 @@ def build_bin(name: str, clips: list[Clip]) -> str:
     A bin rather than a sequence on purpose: a search result set is a group of
     clips to look through, not an edit. Dropping an edit order on the operator
     would be presuming to know what they intend to do with it.
+
+    A high-frame-rate clip is declared the way a sequence's clipitems are
+    (`editing_rate`), so a marker sits on the same frame in the bin as on a
+    timeline cut from it.
     """
     root = ET.Element("xmeml", {"version": "5"})
     bin_el, _files = _bin_element(name, clips)
@@ -269,6 +388,12 @@ class Cut:
     # itself, a second in, where the words start.
     marker_s: float | None = None
     marker_name: str | None = None
+    # More markers on this piece, each at its own time in the source. A
+    # select that took in several moments carries one for each of them,
+    # where one marker with their reasons strung together sat on the first
+    # and left the others unmarked. Written after the note's marker; the
+    # note need not be set.
+    markers: list[Marker] = field(default_factory=list)
 
 
 def build_sequence(
@@ -287,9 +412,14 @@ def build_sequence(
     references its original through a workstation path, so nothing is
     copied and the editor relinks nothing.
 
-    Timing is in frames at each *source's* rate for in/out, and at the
-    sequence's rate for where the piece sits on the timeline — the two
-    differ when 23.976 drone footage meets a 29.97 interview.
+    Timing is in frames at the rate each clipitem declares for in/out (its
+    source's rate, or the rate a high-frame-rate source is edited at), and
+    at the sequence's rate for where the piece sits on the timeline — the
+    two differ when 23.976 drone footage meets a 29.97 interview.
+
+    `fps` is used as given. Left out, the timeline runs at the rate its
+    first video piece is edited at, so a cut of 59.94 drone clips is a 29.97
+    timeline and never a 59.94 one.
     """
     root = ET.Element("xmeml", {"version": "5"})
     root.append(_sequence_element(name, cuts, fps=fps, width=width, height=height))
@@ -305,7 +435,9 @@ def _sequence_element(
     height: int | None = None,
     files_written: dict[str, str] | None = None,
 ) -> ET.Element:
-    seq_fps = fps or next((c.clip.fps for c in cuts if c.clip.fps and not c.is_still), None)
+    seq_fps = fps or editing_fps(
+        next((c.clip.fps for c in cuts if c.clip.fps and not c.is_still), None)
+    )
     sequence = ET.Element("sequence", {"id": "sequence-1"})
     ET.SubElement(sequence, "name").text = name
     duration_el = ET.SubElement(sequence, "duration")
@@ -340,7 +472,10 @@ def _sequence_element(
         # A still has no rate of its own, and a clip with no probed rate is
         # taken at the sequence's — so in/out are always counted in the rate
         # the clipitem declares, not a 25 fps fallback it never mentions.
-        source_rate = seq_fps if cut.is_still else (cut.clip.fps or seq_fps)
+        file_rate = seq_fps if cut.is_still else (cut.clip.fps or seq_fps)
+        # What the clipitem declares and counts in: never a high frame rate,
+        # which Premiere reads at double length (`editing_rate`).
+        source_rate = editing_fps(file_rate)
         same_rate = rate_for(source_rate) == rate_for(seq_fps)
         source_in = 0 if cut.is_still else frames(cut.in_s, source_rate)
         # The source span comes *from* the timeline span. Flooring the cut's
@@ -356,12 +491,24 @@ def _sequence_element(
         else:
             source_span = max(1, round(span * effective_rate(source_rate) / seq_rate))
         clock_end = end
-        if not cut.is_still and cut.clip.duration_s:
+        counted = (
+            None
+            if cut.is_still
+            else counted_frames(cut.clip.frame_count, cut.clip.duration_s, cut.clip.fps)
+        )
+        if not cut.is_still and (cut.clip.duration_s or counted is not None):
             # Derived from the timeline, a cut that ends on the clip's last
             # frame can point one frame past the media, which imports as a
             # frame of offline. Pull both ends back so they still agree.
-            last = frames(cut.clip.duration_s, source_rate)
-            if source_in + source_span > last:
+            last = _clip_frames(cut.clip, source_rate, file_rate)
+            # With the frames counted, a cut asked to run to the clip's end
+            # ends on its last real frame. Flooring the in point and the
+            # length separately otherwise stops one frame short of it about
+            # half the time, the same frame duration times rate loses.
+            to_end = (
+                counted is not None and cut.out_s * effective_rate(cut.clip.fps) >= counted - 0.5
+            )
+            if to_end or source_in + source_span > last:
                 source_span = last - source_in
                 span = (
                     source_span
@@ -376,7 +523,8 @@ def _sequence_element(
         # whose source span is derived from its timeline span — so a quote
         # after three b-roll cuts run to their clip's end played two frames
         # past where it was cut (out 6100 for a requested 6098). Taking the
-        # trimmed frames off keeps the clock's sub-frame remainder intact.
+        # trimmed frames off keeps the clock's sub-frame remainder intact
+        # (and adds the one frame a cut run to its last real frame gained).
         elapsed_s += length_s - (clock_end - end) / seq_rate
         place = _Placement(
             start=position,
@@ -384,6 +532,7 @@ def _sequence_element(
             source_in=source_in,
             source_out=source_in + source_span,
             source_rate=source_rate,
+            file_rate=file_rate,
         )
         position = place.end
         video_track.append(_clipitem(f"clipitem-v{index}", cut, place, files_written))
@@ -403,9 +552,10 @@ def _sequence_element(
 class _Placement:
     start: int  # timeline frames, at the sequence rate
     end: int
-    source_in: int  # source frames, at the source's own rate
+    source_in: int  # source frames, at the rate the clipitem declares
     source_out: int
-    source_rate: float | None
+    source_rate: float | None  # what the clipitem declares
+    file_rate: float | None  # what its <file> declares: the source's own rate
 
 
 def _clipitem(
@@ -416,7 +566,11 @@ def _clipitem(
     Premiere itself writes it."""
     item = ET.Element("clipitem", {"id": item_id})
     ET.SubElement(item, "name").text = cut.clip.name
-    total = place.source_out if cut.is_still else frames(cut.clip.duration_s, place.source_rate)
+    total = (
+        place.source_out
+        if cut.is_still
+        else _clip_frames(cut.clip, place.source_rate, place.file_rate)
+    )
     ET.SubElement(item, "duration").text = str(max(total, place.source_out))
     _rate_element(item, place.source_rate)
     ET.SubElement(item, "start").text = str(place.start)
@@ -432,9 +586,9 @@ def _clipitem(
         file_el = ET.SubElement(item, "file", {"id": file_id})
         ET.SubElement(file_el, "name").text = cut.clip.name
         ET.SubElement(file_el, "pathurl").text = file_url(cut.clip.path)
-        _rate_element(file_el, place.source_rate)
+        _rate_element(file_el, place.file_rate)
         if not cut.is_still:
-            ET.SubElement(file_el, "duration").text = str(total)
+            ET.SubElement(file_el, "duration").text = str(_file_frames(cut.clip, place.file_rate))
         file_media = ET.SubElement(file_el, "media")
         file_video = ET.SubElement(file_media, "video")
         if cut.clip.width and cut.clip.height:
@@ -447,13 +601,25 @@ def _clipitem(
     if cut.note:
         at = place.source_in
         if cut.marker_s is not None and not cut.is_still:
-            # Inside the cut whatever rounding did to its ends.
-            at = min(
-                max(frames(cut.marker_s, place.source_rate), place.source_in), place.source_out - 1
-            )
-        marker = ET.SubElement(item, "marker")
-        ET.SubElement(marker, "name").text = (cut.marker_name or cut.note)[:60]
-        ET.SubElement(marker, "comment").text = cut.note
-        ET.SubElement(marker, "in").text = str(at)
-        ET.SubElement(marker, "out").text = "-1"
+            at = _frame_in_cut(cut.marker_s, place)
+        _marker_element(item, cut.marker_name or cut.note, cut.note, at)
+    for mark in cut.markers:
+        # A still is one picture: every marker on it is on that picture.
+        at = place.source_in if cut.is_still else _frame_in_cut(mark.seconds, place)
+        _marker_element(item, mark.name, mark.comment, at)
     return item
+
+
+def _frame_in_cut(seconds: float, place: _Placement) -> int:
+    """The source frame a marker lands on, counted at the rate the clipitem
+    declares (29.97 frames for a 59.94 file), and inside the cut whatever
+    rounding did to its ends."""
+    return min(max(frames(seconds, place.source_rate), place.source_in), place.source_out - 1)
+
+
+def _marker_element(item: ET.Element, name: str, comment: str, at: int) -> None:
+    marker = ET.SubElement(item, "marker")
+    ET.SubElement(marker, "name").text = name[:60]
+    ET.SubElement(marker, "comment").text = comment
+    ET.SubElement(marker, "in").text = str(at)
+    ET.SubElement(marker, "out").text = "-1"

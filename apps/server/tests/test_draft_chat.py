@@ -450,7 +450,7 @@ async def test_the_connector_still_has_exactly_its_tools_and_the_panel_has_one_m
     from framefound.mcp.server import build_server
 
     connector = [tool.name for tool in await build_server().list_tools()]
-    assert len(connector) == 21
+    assert len(connector) == 23
 
     monkeypatch.setattr(tools, "CHAT_ONLY", {})
     draft_chat.register(Settings(secret_key=SECRET))

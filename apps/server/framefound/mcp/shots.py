@@ -24,6 +24,7 @@ has looked at prints exactly as it did before scores existed.
 
 import asyncio
 import io
+import json
 import re
 import uuid
 from collections.abc import Iterator
@@ -33,7 +34,7 @@ from typing import Any, Literal
 import structlog
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult
+from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -125,6 +126,38 @@ class ShotOut(BaseModel):
 class FrameRef(BaseModel):
     id: str = Field(description="Asset id (short or full)")
     ts_ms: int = Field(ge=0, description="Moment in the video, milliseconds")
+
+
+# What `fields` may name: every field of a verbose shot.
+SHOT_FIELDS = tuple(ShotOut.model_fields)
+
+
+def _shot_fields(fields: list[str] | None) -> list[str]:
+    """The fields asked for, each once, in the order asked; an unknown one
+    is refused with the list, as find_media's are."""
+    chosen = list(dict.fromkeys(f.strip().lower() for f in fields or [] if f.strip()))
+    unknown = [f for f in chosen if f not in SHOT_FIELDS]
+    if unknown:
+        raise ToolError(f"Unknown field(s) {', '.join(unknown)}. Fields: {', '.join(SHOT_FIELDS)}")
+    return chosen
+
+
+def _only(shots: list[ShotOut], fields: list[str], summary: str) -> CallToolResult:
+    """The verbose answer cut down to `fields`.
+
+    A whole verbose shot is about 1.5 KB, most of it measurements a caller
+    choosing by caption and score never reads. Here each shot is only what
+    was asked for, a field with nothing in it is left out (as in the
+    compact lines), and the JSON is written without the indenting."""
+    rows = []
+    for shot in shots:
+        whole = shot.model_dump(mode="json")
+        rows.append({name: whole[name] for name in fields if whole[name] not in (None, "", [], {})})
+    data = {"result": rows}
+    body = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+    return CallToolResult(
+        content=[TextContent(type="text", text=f"{summary}\n{body}")], structured_content=data
+    )
 
 
 # --- helpers -------------------------------------------------------------------
@@ -253,6 +286,7 @@ def register(server: MCPServer) -> None:
         limit: int = 20,
         verbose: bool = False,
         profile: str | None = None,
+        fields: list[str] | None = None,
     ) -> CallToolResult:
         """Shots across a library: stretches of video where the camera does
         one thing, described at ingest. One compact line each:
@@ -271,10 +305,20 @@ def register(server: MCPServer) -> None:
         frame; such lines are flagged `dup`). `exclude_used` drops windows
         earlier cuts used (otherwise flagged `used`).
 
+        Capture dates are 2026-12-10 or 2026-12-10T15:00:00. Without an
+        offset they are local time in the library's time zone (each
+        library's own when none is named; UTC where none is set, and the
+        answer says so), and `captured_before` with a bare date takes in
+        that whole day. An offset or Z is taken as given.
+
         These describe; they do not choose. Pick by the edit's own pace and
         music. Cut a line with build_rough_cut (the id, in_s/out_s inside
         its range); look at lines with contact_sheet(shots=[...]).
-        `verbose` returns every field.
+        `verbose` returns every field as JSON (about 1.5 KB a shot);
+        `fields` returns only the ones named, e.g. ["id", "start_s",
+        "end_s", "caption", "score", "subjects"]. When nothing matches, the
+        answer names the first filter that left nothing, how many shots
+        reached it, and what those shots offer instead.
 
         A line ending `score NN` is a local model's 0-100 opinion of how
         usable that shot is — an opinion, not a measurement; `verbose` adds
@@ -286,6 +330,7 @@ def register(server: MCPServer) -> None:
 
         who = principal()
         limit = max(1, min(limit, MAX_SHOTS))
+        only = _shot_fields(fields)
         _speed(at_speed)
         if not 0 <= min_score <= 100:
             raise ToolError("min_score is a local model's 0-100 opinion; give 0 to 100")
@@ -300,41 +345,54 @@ def register(server: MCPServer) -> None:
         wanted_subjects = [s.strip().lower() for s in subjects or [] if s.strip()]
         async with open_session() as db:
             library_id = await _library_id(db, library)
-            with _as_tool_error():
-                after = shotlist.parse_when(captured_after) if captured_after else None
-                before = shotlist.parse_when(captured_before) if captured_before else None
-                scan = await shotlist.scan_shots(
-                    db,
-                    shotlist.ShotFilter(
-                        library_id=library_id,
-                        folder=folder or "",
-                        captured_after=after,
-                        captured_before=before,
-                        moves=wanted_moves,
-                        energy=list(energy or []),
-                        light=light_classes,
-                        skies=skies,
-                        subjects=wanted_subjects,
-                        min_smooth=min_smooth,
-                        at_speed=at_speed,
-                        min_length_s=min_length_s,
-                        exclude_used=exclude_used,
-                        real_frames_only=real_frames_only,
-                        sequence_fps=sequence_fps,
-                        min_score=min_score,
-                        order=order,
-                    ),
-                    scan_limit=SCAN_LIMIT,
-                )
-            analysed = await shotlist.analysed_clips(db, library_id)
             libraries = await _libraries(db)
+            # A date without an offset is local to the library asked about,
+            # or to each library when none is named.
+            named = libraries.get(library_id) if library_id is not None else None
+            covered = [named] if named is not None else list(libraries.values())
+            with _as_tool_error():
+                bounds = shotlist.capture_bounds(captured_after, captured_before, covered)
+                asked = shotlist.ShotFilter(
+                    library_id=library_id,
+                    folder=folder or "",
+                    capture=bounds,
+                    moves=wanted_moves,
+                    energy=list(energy or []),
+                    light=light_classes,
+                    skies=skies,
+                    subjects=wanted_subjects,
+                    min_smooth=min_smooth,
+                    at_speed=at_speed,
+                    min_length_s=min_length_s,
+                    exclude_used=exclude_used,
+                    real_frames_only=real_frames_only,
+                    sequence_fps=sequence_fps,
+                    min_score=min_score,
+                    order=order,
+                )
+                scan = await shotlist.scan_shots(db, asked, scan_limit=SCAN_LIMIT)
+                # Why nothing matched is worked out only when nothing did.
+                emptied = None if scan.shots else await shotlist.why_empty(db, asked, scan)
             profiles = await _profile_map(db, profile)
 
         look_of = scan.look_of
         total = len(scan.shots)
         shown = scan.shots[:limit]
+        # What the answer says besides the shots: how a date without an
+        # offset was read, and why nothing matched.
+        read_as = bounds.note() if bounds is not None else ""
+        notes = [read_as] if read_as else []
+        if emptied is not None:
+            notes.append(emptied.said)
+        log.info(
+            "mcp.find_shots",
+            matched=total,
+            shown=len(shown),
+            emptied_by=emptied.by if emptied is not None else None,
+            by=who.token_name,
+        )
 
-        if verbose:
+        if verbose or only:
             from framefound.api.v1.panel import _translate_for
 
             out = []
@@ -376,7 +434,10 @@ def register(server: MCPServer) -> None:
                         **_look_fields(seen),
                     )
                 )
-            return compact.structured(out, f"{len(out)} of {total} shots")
+            summary = "\n".join([f"{len(out)} of {total} shots", *notes])
+            if only:
+                return _only(out, only, summary)
+            return compact.structured(out, summary)
 
         from framefound.api.v1.panel import _translate_for
 
@@ -400,26 +461,9 @@ def register(server: MCPServer) -> None:
         )
         if scored:
             header += " [score: a local model's 0-100 opinion]"
-        footer = ""
-        if min_score and not scan.scanned and scan.any_scored:
-            footer = (
-                f"No shot here was scored {min_score} or more by a local model. "
-                "Lower min_score, or ask without it for the measured shots."
-            )
-        elif min_score and not scan.scanned and scan.any_window:
-            footer = (
-                "No shot here has a local model's score yet, so min_score left out every one. "
-                "Ask without min_score for the measured shots."
-            )
-        elif not scan.scanned:
-            footer = (
-                f"No analysed shots match. {analysed} clip(s) in scope have been analysed; "
-                "shot analysis needs a proxy (python -m framefound.ops.shots backfill)."
-            )
-        elif total > len(shown):
-            footer = f"{total - len(shown)} more: raise limit or narrow the filters."
-        log.info("mcp.find_shots", matched=total, shown=len(shown), by=who.token_name)
-        return compact.table(header, lines, footer)
+        if total > len(shown):
+            notes.append(f"{total - len(shown)} more: raise limit or narrow the filters.")
+        return compact.table(header, lines, "\n".join(notes))
 
     @server.tool(structured_output=False)
     async def contact_sheet(

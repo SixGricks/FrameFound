@@ -435,7 +435,10 @@ async def test_a_rough_cut_opens_on_the_mac(env: dict) -> None:  # noqa: F811
     ]
     async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
         result = await session.call_tool(
-            "build_rough_cut", {"title": "Ledgerock 60", "cuts": cuts, "profile": "Mac Mini"}
+            "build_rough_cut",
+            # The XML itself is read below, so it is asked for (`return_xml`);
+            # without it the answer is the file's path and a short summary.
+            {"title": "Ledgerock 60", "cuts": cuts, "profile": "Mac Mini", "return_xml": True},
         )
     assert not result.is_error, result.content
     body = result.structured_content
@@ -472,11 +475,18 @@ async def test_a_cut_built_with_a_parent_is_kept_as_the_next_version(env: dict) 
     reviewed = [*draft, {"id": str(video), "in_s": 40.0, "out_s": 44.0}]
     async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
         tool = next(t for t in (await session.list_tools()).tools if t.name == "build_rough_cut")
-        first = await session.call_tool("build_rough_cut", {"title": "Ledgerock", "cuts": draft})
+        first = await session.call_tool(
+            "build_rough_cut", {"title": "Ledgerock", "cuts": draft, "return_xml": True}
+        )
         cut_id = first.structured_content["cut_id"]
         second = await session.call_tool(
             "build_rough_cut",
-            {"title": "Ledgerock, reviewed", "cuts": reviewed, "parent": cut_id[:8]},
+            {
+                "title": "Ledgerock, reviewed",
+                "cuts": reviewed,
+                "parent": cut_id[:8],
+                "return_xml": True,
+            },
         )
         refused = await session.call_tool(
             "build_rough_cut", {"title": "x", "cuts": draft, "parent": "0000000000"}
@@ -542,6 +552,7 @@ async def test_selects_mark_the_words_and_string_them_out(env: dict) -> None:  #
                 # The short id the compact answers print, as Claude has it.
                 "moments": [{"id": compact.short_id(video), "at_s": 30.5}],
                 "profile": "Mac Mini",
+                "return_xml": True,
             },
         )
         wrong = await session.call_tool(

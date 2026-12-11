@@ -246,6 +246,9 @@ async def test_handles_stop_at_the_start_and_end_of_the_clip(db: AsyncSession) -
 
 
 async def test_overlapping_moments_in_one_clip_become_one_select(db: AsyncSession) -> None:  # noqa: F811
+    """One piece of the sequence, and a marker for each of the two sentences
+    where it starts. There was one marker, at 30 s, with both sentences in
+    its comment (tests/test_selects_markers.py has the rest)."""
     shoot = await _shoot(db)
     result = await assemble(
         db,
@@ -261,7 +264,11 @@ async def test_overlapping_moments_in_one_clip_become_one_select(db: AsyncSessio
     assert result.selects[0].reason == (
         "Every head on the course is new. / Coverage is better than it has ever been."
     )
-    assert len(_sequence_items(result.xml)) == 1
+    [item] = _sequence_items(result.xml)
+    assert [(m.findtext("comment"), m.findtext("in")) for m in item.findall("marker")] == [
+        ("Every head on the course is new.", "899"),  # 30 s
+        ("Coverage is better than it has ever been.", "1003"),  # 33.5 s
+    ]
     assert_golden("selects_overlap_merged.xml", result.xml)
 
 

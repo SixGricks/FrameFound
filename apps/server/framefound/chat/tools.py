@@ -15,7 +15,10 @@ the tool:
 - `CONFIRM_FIRST` names the tools that change the catalogue or spend
   money. The engine does not run them until the operator says yes.
 - A timeline (`ARTIFACT_FIELDS`) is taken out of the answer and handed to
-  the operator as a download. Claude is told its file name.
+  the operator as a download. Claude is told its file name. The builders
+  write the timeline to the library's output folder and leave the XML out
+  of their answer unless asked, so the panel asks (`return_xml`): the
+  download is made from that text.
 - With pictures switched off, a preview is shown to the operator and not
   sent to Claude.
 
@@ -394,6 +397,10 @@ async def run(name: str, args: Any, *, pictures: bool) -> ToolOutcome:
 
     from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
+    if name in ARTIFACT_FIELDS:
+        # The operator's download is made from the XML, which these tools
+        # only put in their answer when asked to.
+        args = {**args, "return_xml": True}
     try:
         result = await _server().call_tool(name, args)
     except UnexpectedToolError as exc:

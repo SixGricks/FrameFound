@@ -33,6 +33,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { ChatButton } from "@/components/ChatPanel";
 import { ApiError, api, type SystemAlert, type User } from "@/lib/api";
 import { chat } from "@/lib/chatStore";
+import { codeParts } from "@/lib/processing";
 
 const FIND = [
   { href: "/", label: "Search" },
@@ -332,7 +333,13 @@ export default function Shell({ children }: { children: ReactNode }) {
         {alerts.map((alert) => (
           <div className="alertbar" data-level={alert.level} role="status" key={alert.title}>
             <strong>{alert.title}</strong>
-            <span>{alert.detail}</span>
+            {/* An alert about a failing stage carries the command that
+                mends it, which the server writes between backticks. */}
+            <span>
+              {codeParts(alert.detail).map(([part, isCommand], index) =>
+                isCommand ? <code key={index}>{part}</code> : part,
+              )}
+            </span>
             {!pathname.startsWith(alert.href) && <Link href={alert.href}>Details →</Link>}
           </div>
         ))}

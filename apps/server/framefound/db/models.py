@@ -309,7 +309,9 @@ class Asset(Base):
     # The capture time as the file gives it, before any zone is applied (no
     # offset), and the rule that turned it into `captured_at`: "offset:-05:00"
     # (the file's own), "utc" (a camera that writes UTC), "zone:<name>" (wall
-    # clock in the library's zone), "folder:<name>" (a folder's override).
+    # clock in the library's zone), "folder:<name>" (a folder's override),
+    # "no-zone" (a wall clock with no zone set anywhere: stored as if UTC,
+    # as it was before, until a zone is set).
     # Kept so a changed zone can be re-applied without reading the file
     # again (media/capture_time.py). Both None for rows probed before
     # migration 0037.

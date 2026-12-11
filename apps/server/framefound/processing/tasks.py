@@ -173,6 +173,16 @@ async def _with_asset(task_name: str, asset_id: uuid.UUID, handler: LoadedHandle
                     job.status = "skipped"
                     job.error = "Editing proxy of another asset"
                     return
+                if asset.damaged is not None and task_name != METADATA_TASK:
+                    # The metadata stage (or the scanner, for an empty file)
+                    # found this file broken (processing/integrity.py). No
+                    # other stage works on it, whoever queued the job: a
+                    # reprocess, an ops tool, a stage queued before the file
+                    # was replaced by a bad copy. The metadata stage itself
+                    # runs, because it is what looks at the file again.
+                    job.status = "skipped"
+                    job.error = f"Damaged file, not processed: {asset.damaged}"[:500]
+                    return
                 # A worker on another machine (docs/remote-workers.md) writes
                 # into a shared store; if that share is down it must write
                 # nothing rather than fill an empty local mountpoint.
@@ -216,13 +226,17 @@ async def _with_asset(task_name: str, asset_id: uuid.UUID, handler: LoadedHandle
                     # was read from the row a moment ago, and the row still
                     # says where the file used to be. Look for the same bytes
                     # before calling it missing.
-                    moved = await relocate.find_moved(db, asset, library, root)
-                    if moved is None:
+                    # "running" while it looks: a find is saved at once, this
+                    # row with it, and a worker killed in the stage that
+                    # follows must leave a row that says it was running.
+                    job.status = "running"
+                    found = await relocate.look_for(db, asset, library, root)
+                    if found.path is None:
+                        job.status = "skipped"
                         asset.availability = "missing"
-                        job.error = "Original file is not reachable"
+                        job.error = found.reason[:500]
                         return
-                    path = moved
-                    job.status = "running"  # not skipped after all
+                    path = found.path
                     # --- end moved-file hook ---
                 await handler(db, asset, library, path)
                 job.status = "succeeded"

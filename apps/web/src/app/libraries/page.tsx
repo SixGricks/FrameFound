@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 
+import LibrarySettingsEditor from "@/components/LibrarySettingsEditor";
 import PathMappingsEditor from "@/components/PathMappingsEditor";
 import ReviewWithAi, { type ReviewTarget } from "@/components/ReviewWithAi";
 import Shell from "@/components/Shell";
@@ -257,6 +258,18 @@ export default function LibrariesPage() {
                   </button>
                 </div>
               </div>
+              <LibrarySettingsEditor
+                library={lib}
+                onSaved={(updated) =>
+                  setLibraries((all) =>
+                    all.map((each) =>
+                      each.id === updated.id
+                        ? { ...each, ...updated, asset_count: each.asset_count }
+                        : each,
+                    ),
+                  )
+                }
+              />
               <PathMappingsEditor libraryId={lib.id} libraryName={lib.name} />
             </div>
           ))}

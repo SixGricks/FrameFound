@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type PanelToken, type PanelTokenCreated } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { relativeTime, shortDate } from "@/lib/format";
+import { defaultScopes, scopeList } from "@/lib/panelTokens";
 
 const HOSTS = [
   { value: "premiere", label: "Adobe Premiere Pro panel" },
@@ -46,6 +47,8 @@ export default function PanelTokensCard() {
   const [host, setHost] = useState("premiere");
   const [canExport, setCanExport] = useState(true);
   const [canTag, setCanTag] = useState(false);
+  // Starting a scan sets the server to work, so no client has it by default.
+  const [canScan, setCanScan] = useState(false);
   const [fresh, setFresh] = useState<PanelTokenCreated | null>(null);
   const [busy, setBusy] = useState(false);
   // Whether the shown-once token reached the clipboard: null until tried.
@@ -68,9 +71,12 @@ export default function PanelTokensCard() {
   function chooseHost(value: string) {
     setHost(value);
     // What each client is for: a panel finds and imports footage (export);
-    // Claude looks and proposes tags (tag). Defaults follow, and can be unticked.
-    setCanExport(value !== "mcp");
-    setCanTag(value === "mcp");
+    // Claude looks and proposes tags (tag). Defaults follow, and can be
+    // unticked. Starting scans is off for every client (lib/panelTokens.ts).
+    const defaults = defaultScopes(value);
+    setCanExport(defaults.export);
+    setCanTag(defaults.tag);
+    setCanScan(defaults.scan);
   }
 
   async function create() {
@@ -78,14 +84,15 @@ export default function PanelTokensCard() {
     setBusy(true);
     setError("");
     try {
-      const scopes = ["read"];
-      if (canExport) scopes.push("export");
-      if (canTag) scopes.push("tag");
+      const scopes = scopeList({ export: canExport, tag: canTag, scan: canScan });
       const created = await api.createPanelToken({ name: name.trim(), host, scopes });
       setFresh(created);
       setCopied(null);
       setCopiedCommand(null);
       setName("");
+      // Off again for the next token: it is asked for each time, never
+      // carried over from the token made before.
+      setCanScan(false);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create that token");
@@ -198,7 +205,7 @@ export default function PanelTokensCard() {
             ))}
           </select>
         </div>
-        <label className="field" style={{ flexDirection: "row", gap: 8 }}>
+        <label className="field" data-layout="row">
           <input
             type="checkbox"
             checked={canExport}
@@ -212,7 +219,7 @@ export default function PanelTokensCard() {
             </span>
           </span>
         </label>
-        <label className="field" style={{ flexDirection: "row", gap: 8 }}>
+        <label className="field" data-layout="row">
           <input
             type="checkbox"
             checked={canTag}
@@ -224,6 +231,21 @@ export default function PanelTokensCard() {
               — Claude may queue tag <em>suggestions</em> for you to judge on the Tags page,
               and record your yes or no when you give it in chat. Never a file, never an
               original, and nothing becomes a fact until you decide.
+            </span>
+          </span>
+        </label>
+        <label className="field" data-layout="row">
+          <input
+            type="checkbox"
+            checked={canScan}
+            onChange={(e) => setCanScan(e.target.checked)}
+          />
+          <span>
+            Allow starting scans{" "}
+            <span className="faint">
+              — Claude may ask the scanner to look at a library, or one folder of it, now
+              instead of at the next scheduled scan. Files are read and catalogued, never
+              changed. Off unless you tick it.
             </span>
           </span>
         </label>

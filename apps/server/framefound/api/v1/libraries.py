@@ -20,6 +20,7 @@ from framefound.auth.deps import CurrentUser, DbDep, SettingsDep, client_ip, req
 from framefound.db.models import Asset, Library, PathMapping, Scan
 from framefound.local_models import availability
 from framefound.media import capture_time
+from framefound.scanner import scan as scan_engine
 from framefound.scanner.paths import PathValidationError, relative_folder, validate_library_root
 from framefound.scanner.proxies import DEFAULT_PATTERN, ProxyPattern
 
@@ -154,9 +155,19 @@ class LibraryOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ScanRequest(BaseModel):
+    """What "Scan now" may carry. Without it the whole library is scanned,
+    as it always was."""
+
+    # One folder, relative to the library's root, and everything under it.
+    folder: str | None = Field(default=None, max_length=2048)
+
+
 class ScanOut(BaseModel):
     id: uuid.UUID
     status: str
+    # The folder this scan is of; None is the whole library.
+    folder: str | None = None
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -318,16 +329,29 @@ async def delete_library(
 @router.post(
     "/{library_id}/scan", response_model=ScanOut, status_code=202, dependencies=[require_admin]
 )
-async def trigger_scan(library_id: uuid.UUID, db: DbDep, _user: CurrentUser) -> ScanOut:
+async def trigger_scan(
+    library_id: uuid.UUID, db: DbDep, _user: CurrentUser, body: ScanRequest | None = None
+) -> ScanOut:
+    """Queue a scan of the library, or of one folder of it (`folder` in the
+    body). The scanner starts it within a few seconds."""
     library = await _get_library(db, library_id)
-    active = (
-        await db.execute(
-            select(Scan).where(Scan.library_id == library.id, Scan.status.in_(ACTIVE_SCAN_STATUSES))
-        )
-    ).scalar_one_or_none()
-    if active is not None:
+    folder: str | None = None
+    if body is not None and body.folder and body.folder.strip("/ "):
+        # Checked now, while the person asking can still be told: a scan of
+        # a folder that is not there would only fail a moment later.
+        down = await scan_engine.unreachable(db, library)
+        if down is not None:
+            raise HTTPException(409, f"{down} A folder cannot be scanned until it is back.")
+        try:
+            folder = await scan_engine.folder_on_disk(library, body.folder)
+        except scan_engine.FolderProblem as problem:
+            raise HTTPException(404, str(problem)) from None
+    # A scan that already takes this in, not any scan at all: a folder's scan
+    # waiting must not stop the whole library being asked for, and two
+    # different folders can wait their turn.
+    if await scan_engine.active_scan_covering(db, library.id, folder) is not None:
         raise HTTPException(409, "A scan is already queued or running for this library")
-    scan = Scan(library_id=library.id, status="pending")
+    scan = Scan(library_id=library.id, status="pending", folder=folder)
     db.add(scan)
     await db.commit()
     return ScanOut.model_validate(scan)
@@ -353,7 +377,14 @@ async def _transition_scan(
     db: DbDep, library_id: uuid.UUID, from_: tuple[str, ...], to: str
 ) -> Scan:
     scan = (
-        await db.execute(select(Scan).where(Scan.library_id == library_id, Scan.status.in_(from_)))
+        await db.execute(
+            select(Scan)
+            .where(Scan.library_id == library_id, Scan.status.in_(from_))
+            # More than one can be waiting now that a folder is scanned by
+            # itself: the one the scanner is on first, then the oldest.
+            .order_by(Scan.started_at.is_(None), Scan.created_at)
+            .limit(1)
+        )
     ).scalar_one_or_none()
     if scan is None:
         raise HTTPException(409, f"No scan in a state that can move to '{to}'")
