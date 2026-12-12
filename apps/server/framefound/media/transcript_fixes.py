@@ -121,7 +121,11 @@ async def correct(
         if at_ms is not None and not (segment.start_ms <= at_ms < max(segment.end_ms, 1)):
             continue
         text, changes = glossary.fix(segment.text, pair)
-        changes = [c for c in changes if c.heard.casefold() != replace_with.casefold()]
+        if find.casefold() != replace_with.casefold():
+            # The replacement's own spelling in other capitals is not what
+            # was asked about. (When only the capitals are being corrected,
+            # "gelco" to "GELCO", it is exactly what was asked about.)
+            changes = [c for c in changes if c.heard.casefold() != replace_with.casefold()]
         if not changes:
             continue
         report.note(segment.start_ms, segment.text, text, changes)

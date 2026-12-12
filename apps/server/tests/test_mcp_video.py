@@ -751,3 +751,37 @@ async def test_correcting_a_transcript_needs_the_tag_scope(env: dict) -> None:  
             {"id": str(video), "find": "barn", "replace": "Barnes", "apply": True},
         )
     assert refused.is_error and "'tag' scope" in refused.content[0].text
+
+
+async def test_only_an_administrator_adds_a_correction_to_the_glossary(env: dict) -> None:  # noqa: F811
+    """The glossary is a library setting. An ordinary account's token with
+    the 'tag' scope may correct a file; it may not change what every later
+    transcript in the library is spelled with."""
+    from framefound.db.models import Library, User
+
+    async def role(name: str) -> None:
+        async with env["factory"]() as db:
+            (await db.execute(select(User))).scalar_one().role = name
+            await db.commit()
+
+    async def glossaries() -> list[object]:
+        async with env["factory"]() as db:
+            return [lib.glossary for lib in (await db.execute(select(Library))).scalars()]
+
+    video = await _video(env)
+    wanted = {"id": str(video), "find": "barn", "replace": "Barnes", "apply": True}
+    again = {"id": str(video), "find": "Barnes", "replace": "Barns", "apply": True}
+    await role("user")
+    async with serving(env["app"]), connect(env["app"], env["tagger"]) as session:
+        refused = await session.call_tool("correct_transcript", {**wanted, "remember": True})
+        unchanged = await session.call_tool("get_transcript", {"id": str(video)})
+        alone = await session.call_tool("correct_transcript", wanted)
+        after_refusal = await glossaries()
+        await role("admin")
+        kept = await session.call_tool("correct_transcript", {**again, "remember": True})
+    assert refused.is_error and "administrator" in refused.content[0].text
+    assert unchanged.structured_content["cues"][0]["text"] == "Look at that barn."
+    assert alone.structured_content["cues"] == 1
+    assert after_refusal == [[]]
+    assert not kept.is_error
+    assert await glossaries() == [[{"term": "Barns", "heard_as": ["Barnes"]}]]
