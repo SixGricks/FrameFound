@@ -68,6 +68,7 @@ from framefound.db.models import (
 )
 from framefound.mcp import compact
 from framefound.mcp.auth import Principal, open_session, principal
+from framefound.media import transcript_fixes
 from framefound.nle import fcp7, output, roughcut
 from framefound.nle.roughcut import DEFAULT_STILL_S as DEFAULT_STILL_S
 from framefound.nle.roughcut import MAX_CUTS as MAX_CUTS
@@ -150,6 +151,21 @@ class Cue(BaseModel):
     start_s: float
     end_s: float
     text: str
+
+
+class CorrectionLine(BaseModel):
+    at_s: float
+    before: str
+    after: str
+
+
+class CorrectionResult(BaseModel):
+    id: str
+    filename: str
+    applied: bool
+    cues: int = Field(description="Cues changed, or that would change")
+    examples: list[CorrectionLine] = Field(description="The first few, before and after")
+    note: str
 
 
 class TranscriptResult(BaseModel):
@@ -718,6 +734,78 @@ def register(server: MCPServer) -> None:
             cues=cues,
             truncated=truncated,
             captions_url=_signed(who.base_url, asset.id, "subtitle") if has_captions else None,
+        )
+
+    @server.tool()
+    async def correct_transcript(
+        id: str,
+        find: str,
+        replace: str,
+        apply: bool = False,
+        at_s: float | None = None,
+        remember: bool = False,
+    ) -> CorrectionResult:
+        """Put a wrongly heard word or name right in one file's transcript
+        ("Malik" -> "Mallick"). `find` matches whole words whatever their
+        capitals. Reports first: without apply it says how many cues would
+        change and shows a few; call again with apply=true to make the
+        change. at_s narrows it to the cue being said at that second.
+        remember=true also adds the pair to the library's glossary so later
+        files are spelled right. What was heard is kept, and a corrected
+        transcript is not replaced by a later re-transcription. Needs the
+        'tag' scope."""
+        who = principal()
+        if not who.can_tag:
+            raise ToolError(
+                "This token cannot change transcripts. Create one on the Security page "
+                "with the 'tag' scope (and not for a read-only account)."
+            )
+        async with open_session() as db:
+            asset = await _asset(db, id)
+            try:
+                report = await transcript_fixes.correct(
+                    db,
+                    asset,
+                    find,
+                    replace,
+                    apply=apply,
+                    at_ms=None if at_s is None else int(at_s * 1000),
+                    remember=remember,
+                )
+            except transcript_fixes.CannotCorrect as err:
+                raise ToolError(str(err)) from err
+            if apply and (report.segments or report.added_to_glossary):
+                log.info(
+                    "mcp.transcript_corrected",
+                    asset_id=str(asset.id),
+                    cues=report.segments,
+                    user_id=str(who.user_id),
+                )
+        if not report.segments:
+            note = "No cue has those words"
+            note += " at that moment." if at_s is not None else "."
+        elif apply:
+            note = f"Changed {report.segments} cue(s)."
+        else:
+            note = f"Would change {report.segments} cue(s). Call again with apply=true."
+        if report.added_to_glossary:
+            note += (
+                " Added to the library's glossary."
+                if apply
+                else " Would also be added to the library's glossary."
+            )
+        return CorrectionResult(
+            id=str(asset.id),
+            filename=asset.filename,
+            applied=apply and bool(report.segments or report.added_to_glossary),
+            cues=report.segments,
+            examples=[
+                CorrectionLine(
+                    at_s=line.at_ms / 1000, before=line.before[:200], after=line.after[:200]
+                )
+                for line in report.examples
+            ],
+            note=note,
         )
 
     @server.tool()

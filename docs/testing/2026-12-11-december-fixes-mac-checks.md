@@ -1111,3 +1111,14 @@ watch for while doing the rest.
    itself, and ends on "The last update finished: … to …". If the page
    never comes back, `~/FrameFound/logs/update.log` has what the update
    said, and `framefound update` in Terminal finishes the job.
+7. **The glossary (added 2026-12-12, phase 2).** No real recording has
+   been transcribed with a glossary: the tests use a stand-in for speech
+   recognition. On the Mac, after the update: open the GELCO library's
+   **Glossary**, press *Add found names*, read the list and *Save*; then
+   *Check existing transcripts* and read the report before pressing
+   *Change these transcripts*. Then transcribe MVI_5249, MVI_5248 and
+   MVI_5219 again (they have no hand corrections, so they are redone) and
+   check that they say "George E. Ley Company", "Mallick" and "Corey". If
+   a name is still wrong, the way it was written is the heard-as spelling
+   to add to that name's line. The hotwords option needs faster-whisper
+   1.0.2 or later; the Mac has 1.2.1.

@@ -212,6 +212,10 @@ class Library(Base):
     # plans and renders later), relative to the root. None: `_framefound`.
     # Nothing there is ever overwritten (nle/output.py).
     output_folder: Mapped[str | None] = mapped_column(String(1024), default=None)
+    # The names this library's people say, as `{"term", "heard_as"}` entries:
+    # given to speech recognition as hints, and used to put known
+    # mis-hearings right in what it wrote (media/glossary.py).
+    glossary: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, server_default="[]")
 
     assets: Mapped[list["Asset"]] = relationship(back_populates="library")
     path_mappings: Mapped[list["PathMapping"]] = relationship(
@@ -443,6 +447,9 @@ class Transcript(Base):
     full_text: Mapped[str] = mapped_column(Text, default="")
     segment_count: Mapped[int] = mapped_column(default=0)
     version: Mapped[int] = mapped_column(default=1)
+    # When somebody last corrected the words by hand (correct_transcript).
+    # A transcript with this set is not replaced by listening again.
+    corrected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
     segments: Mapped[list["TranscriptSegment"]] = relationship(
         back_populates="transcript",
@@ -465,6 +472,12 @@ class TranscriptSegment(Base):
     text: Mapped[str] = mapped_column(Text)
     speaker: Mapped[str | None] = mapped_column(String(50), default=None)  # diarization later
     confidence: Mapped[float | None] = mapped_column(Float, default=None)
+    # Each word's timing as [start_ms, end_ms, text], as the recogniser wrote
+    # it. None when the source gave none (a subtitle file, an older run).
+    words: Mapped[list[list[Any]] | None] = mapped_column(JSON, default=None)
+    # What the recogniser wrote, kept the first time `text` is changed by
+    # the glossary or by hand. None: `text` is as it was heard.
+    heard: Mapped[str | None] = mapped_column(Text, default=None)
 
     transcript: Mapped[Transcript] = relationship(back_populates="segments")
 

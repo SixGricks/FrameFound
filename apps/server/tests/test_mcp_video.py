@@ -708,3 +708,46 @@ async def test_a_search_hit_passed_with_its_query_still_takes_the_sentence_found
     # The time asked for is given back as it was sent.
     assert (chosen["at_s"], rounded["at_s"]) == (44.01, 40.0)
     assert rounded["markers"][0]["marker_s"] == 44.01
+
+
+async def test_a_transcript_is_corrected_only_when_asked_to_apply(env: dict) -> None:  # noqa: F811
+    video = await _video(env)
+    async with serving(env["app"]), connect(env["app"], env["tagger"]) as session:
+        looked = await session.call_tool(
+            "correct_transcript", {"id": str(video), "find": "barn", "replace": "Barnes"}
+        )
+        unchanged = await session.call_tool("get_transcript", {"id": str(video)})
+        done = await session.call_tool(
+            "correct_transcript",
+            {"id": str(video), "find": "barn", "replace": "Barnes", "apply": True},
+        )
+        changed = await session.call_tool("get_transcript", {"id": str(video)})
+        nothing = await session.call_tool(
+            "correct_transcript", {"id": str(video), "find": "silo", "replace": "Silo 2"}
+        )
+    body = looked.structured_content
+    assert (body["applied"], body["cues"]) == (False, 1)
+    assert body["examples"] == [
+        {"at_s": 12.0, "before": "Look at that barn.", "after": "Look at that Barnes."}
+    ]
+    assert "apply=true" in body["note"]
+    assert unchanged.structured_content["cues"][0]["text"] == "Look at that barn."
+    assert done.structured_content["applied"] is True
+    assert changed.structured_content["cues"][0]["text"] == "Look at that Barnes."
+    assert nothing.structured_content["cues"] == 0
+    assert nothing.structured_content["note"] == "No cue has those words."
+    async with env["factory"]() as db:
+        segment = (
+            await db.execute(select(TranscriptSegment).where(TranscriptSegment.start_ms == 12_000))
+        ).scalar_one()
+    assert segment.heard == "Look at that barn."
+
+
+async def test_correcting_a_transcript_needs_the_tag_scope(env: dict) -> None:  # noqa: F811
+    video = await _video(env)
+    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+        refused = await session.call_tool(
+            "correct_transcript",
+            {"id": str(video), "find": "barn", "replace": "Barnes", "apply": True},
+        )
+    assert refused.is_error and "'tag' scope" in refused.content[0].text

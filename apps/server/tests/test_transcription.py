@@ -35,7 +35,7 @@ FAKE_RESULT = TranscriptionResult(
 
 
 class FakeProvider:
-    def transcribe(self, source: Path) -> TranscriptionResult:
+    def transcribe(self, source: Path, hints: str | None = None) -> TranscriptionResult:
         return FAKE_RESULT
 
 

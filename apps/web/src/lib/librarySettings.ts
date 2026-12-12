@@ -229,6 +229,7 @@ const SETTING_WORDS: Record<string, string> = {
   hot_folders: "Hot folders",
   output_folder: "Output folder",
   capture_time_rules: "Capture-time rules",
+  glossary: "Glossary",
 };
 
 function sentence(text: string): string {

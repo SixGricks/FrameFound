@@ -107,6 +107,29 @@ export interface Library {
   /** Where built timelines are written, relative to the root. null: the
    *  server's own choice, `_framefound`. */
   output_folder: string | null;
+  /** The names this library's people say. Speech recognition is given
+   *  them as hints, and known mis-hearings are put right in what it wrote.
+   *  Absent from a server older than the glossary. */
+  glossary?: GlossaryEntry[];
+}
+
+/** One name in a library's glossary. */
+export interface GlossaryEntry {
+  /** The right spelling. */
+  term: string;
+  /** Wrong spellings it has been heard as. */
+  heard_as?: string[];
+}
+
+/** What a glossary changes in the transcripts a library already has:
+ *  counted when `applied` is false, done when it is true. */
+export interface GlossaryFixes {
+  applied: boolean;
+  lines: number;
+  files: number;
+  /** "Malik → Mallick" -> how many times. */
+  counts: Record<string, number>;
+  examples: { at_ms: number; before: string; after: string }[];
 }
 
 /** A library's exceptions to its time zone (the server's
@@ -128,6 +151,7 @@ export interface LibraryPatch {
   capture_time_rules?: CaptureTimeRules;
   hot_folders?: string[];
   output_folder?: string;
+  glossary?: GlossaryEntry[];
 }
 
 export interface AssetSummary {
@@ -3725,6 +3749,17 @@ export const api = {
   updateStanding: () => request<UpdateReport>("/system/update"),
   checkForUpdate: () => request<UpdateReport>("/system/update/check", { method: "POST" }),
   startUpdate: () => request<UpdateReport>("/system/update", { method: "POST" }),
+  /** Names found for a library that its glossary does not have yet. */
+  glossarySuggestions: (libraryId: string) =>
+    request<GlossaryEntry[]>(`/libraries/${libraryId}/glossary/suggestions`),
+  /** What the saved glossary changes in existing transcripts; changes them
+   *  only when `apply` is true. */
+  glossaryFixes: (libraryId: string, apply: boolean) =>
+    request<GlossaryFixes>(`/libraries/${libraryId}/glossary/fixes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apply }),
+    }),
   ingestTimes: (query: string) => request<IngestTimes>(`/system/ingest-times?${query}`),
   alerts: () => request<SystemAlert[]>("/system/alerts"),
 

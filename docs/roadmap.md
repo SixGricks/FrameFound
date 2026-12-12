@@ -174,6 +174,43 @@ scratch voice-over for rough cuts in Premiere and for slideshows.
 10. **Redoing transcripts:** whether hand-corrected clips are skipped
     (recommended) or redone and the corrections applied again.
 
+### 2026-12-12 — Built: glossary, corrections and word timestamps (phase 2, part 2)
+
+The transcript half of Phase 2 that needs no new speech-to-text engine.
+"Built" means written and tested on Linux with a stand-in for speech
+recognition: **nothing here has run on the Mac, and no real recording has
+been transcribed with a glossary yet**, so the three spellings the brief
+asks for (MVI_5249 "George E. Ley Company", MVI_5248/5249 "Mallick",
+MVI_5219 "Corey") are not confirmed.
+
+- **Glossary.** Each library keeps the names its people say with the wrong
+  spellings each has been heard as. The names go to speech recognition as
+  hotwords; the mis-hearings are replaced in what it writes. GELCO's list
+  is built in and offered by "Add found names", with the names on its
+  lower-third graphics. The heard-as spellings in that list are guesses
+  until the December interviews are checked against it.
+- **Existing transcripts.** The library page and `framefound ops glossary`
+  report what the glossary would change and change it on request. What was
+  heard is kept beside each changed line.
+- **`correct_transcript`.** One correction to one file, reported first.
+  A transcript corrected by hand is not replaced by transcribing again;
+  whether "Redo transcripts with the new model" should carry hand
+  corrections across is still open (item 1 of the 2026-12-12 plan).
+- **Word timestamps** are stored for new transcripts. Existing transcripts
+  get them when they are redone.
+- **Memory budgets** default to 16 GB by day and 24 GB overnight.
+
+Decided on 2026-12-12 for the rest of Phase 2: English only, so
+English-only models may be a library's default; NVIDIA Parakeet is
+measured in the benchmark but cannot become a default until its licence
+text has been read; brief item 12 (stereo music as linked L/R tracks)
+moves to Phase 4.
+
+**Still to build in Phase 2:** reading each new file once, the choice of
+processor or graphics chip and of model (the MLX engine), the benchmark on
+the operator's own clips, loudness for each segment with selects trimmed
+to word gaps, and hot-folder files worked on first.
+
 ### 2026-12-11 — Built: December fixes, phase 1
 
 Phase 1 of the December brief ("fix what broke in December") is built:
