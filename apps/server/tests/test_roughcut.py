@@ -31,7 +31,7 @@ BASE = datetime(2026, 11, 3, 9, 0, tzinfo=UTC)
 @pytest.fixture()
 async def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[dict[str, Any]]:
     """A library with a 59.94 drone opener, a long 29.97 walk-through, a
-    photograph, and one path profile for the Mac."""
+    23.976 orbit, a photograph, and one path profile for the Mac."""
     db_url = f"sqlite+aiosqlite:///{(tmp_path / 'roughcut.db').as_posix()}"
     monkeypatch.setenv("FRAMEFOUND_SECRET_KEY", "roughcut-test-secret")
     monkeypatch.setenv("FRAMEFOUND_DATABASE_URL", db_url)
@@ -48,6 +48,7 @@ async def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[
         # filename, media type, fps, seconds, audio
         ("DJI_0100.MP4", "video", 59.94, 20.0, None),
         ("Walkthrough.MP4", "video", 29.97, 120.0, "aac"),
+        ("Orbit.MP4", "video", 23.976, 30.0, None),
         ("front.jpg", "image", None, None, None),
     ]
     ids: dict[str, uuid.UUID] = {}
@@ -324,16 +325,16 @@ async def test_a_short_id_that_fits_two_clips_asks_for_more_of_it(env: dict[str,
 async def test_the_timeline_takes_the_frame_rate_most_of_it_was_shot_at(
     env: dict[str, Any],
 ) -> None:
-    """A two-second 59.94 opener before twenty seconds of 29.97: left alone
-    the timeline runs at the opener's rate (the connector's behaviour, which
-    must not change); given the majority's rate it runs at that."""
+    """A two-second 23.976 opener before twenty seconds of 29.97: left alone
+    the timeline runs at the opener's rate (the connector's behaviour);
+    given the majority's rate it runs at that."""
     ids = env["ids"]
     cuts = [
-        CutIn(id=str(ids["DJI_0100.MP4"]), in_s=0, out_s=2),
+        CutIn(id=str(ids["Orbit.MP4"]), in_s=0, out_s=2),
         CutIn(id=str(ids["front.jpg"]), out_s=3),
         CutIn(id=str(ids["Walkthrough.MP4"]), in_s=30, out_s=50),
     ]
-    spans = [(59.94, 2.0), (None, 3.0), (29.97, 20.0)]
+    spans = [(23.976, 2.0), (None, 3.0), (29.97, 20.0)]
     rate = roughcut.majority_rate(spans)
     assert rate == 29.97
 
@@ -341,8 +342,45 @@ async def test_the_timeline_takes_the_frame_rate_most_of_it_was_shot_at(
         first = await roughcut.build_rough_cut(db, "Mixed", cuts, record=False)
         chosen = await roughcut.build_rough_cut(db, "Mixed", cuts, record=False, sequence_fps=rate)
 
-    assert _timebase(first.xml) == ("60", "TRUE")
+    assert _timebase(first.xml) == ("24", "TRUE")
     assert _timebase(chosen.xml) == ("30", "TRUE")
+
+
+async def test_a_59_94_opener_does_not_make_a_59_94_timeline(env: dict[str, Any]) -> None:
+    """The connector leaves the rate to the first video piece, so a 59.94
+    drone opener made the whole cut a timebase-60 sequence of timebase-60
+    drone clipitems, and Premiere imports those at double length. The
+    opener is edited at 29.97: that is the timeline's rate and what its
+    clipitem declares, and only its file says 60. A cut of nothing but
+    59.94 clips (a local draft takes the majority's rate) is 29.97 too."""
+    ids = env["ids"]
+    cuts = [
+        CutIn(id=str(ids["DJI_0100.MP4"]), in_s=4, out_s=14),
+        CutIn(id=str(ids["front.jpg"]), out_s=3),
+        CutIn(id=str(ids["Walkthrough.MP4"]), in_s=30, out_s=50),
+    ]
+    rate = roughcut.majority_rate([(59.94, 10.0), (None, 3.0), (29.97, 20.0)])
+    assert rate == 29.97
+    only_drone = roughcut.majority_rate([(59.94, 10.0)])
+    assert only_drone == 29.97
+
+    async with env["factory"]() as db:
+        first = await roughcut.build_rough_cut(db, "Mixed", cuts, record=False)
+        chosen = await roughcut.build_rough_cut(db, "Mixed", cuts, record=False, sequence_fps=rate)
+        draft = await roughcut.build_rough_cut(
+            db, "Aerials", cuts[:1], record=False, sequence_fps=only_drone
+        )
+
+    assert _timebase(first.xml) == ("30", "TRUE")
+    assert chosen.xml == first.xml
+    assert _timebase(draft.xml) == ("30", "TRUE")
+    for xml in (first.xml, draft.xml):
+        drone = next(iter(_sequence(xml).iter("clipitem")))
+        assert drone.findtext("name") == "DJI_0100.MP4"
+        assert (drone.findtext("rate/timebase"), drone.findtext("rate/ntsc")) == ("30", "TRUE")
+        assert (drone.findtext("in"), drone.findtext("out")) == ("119", "418")  # 29.97 frames
+        assert (drone.findtext("start"), drone.findtext("end")) == ("0", "299")
+        assert drone.findtext("file/rate/timebase") == "60"
 
 
 def test_the_majority_rate_groups_near_rates_and_keeps_the_first_of_a_tie() -> None:
@@ -351,6 +389,54 @@ def test_the_majority_rate_groups_near_rates_and_keeps_the_first_of_a_tie() -> N
     # A probe's 29.97003 is the same rate as 29.97; together they outweigh 25.
     assert roughcut.majority_rate([(29.97003, 3.0), (25.0, 5.0), (29.97, 3.0)]) == 29.97003
     assert roughcut.majority_rate([(23.976, 4.0), (59.94, 4.0)]) == 23.976
+    # A high frame rate counts at the rate it is edited at: 59.94 drone
+    # footage sides with the 29.97 interview, and is never the answer itself.
+    assert roughcut.majority_rate([(59.94, 4.0), (25.0, 6.0), (29.97, 3.0)]) == 29.97
+    assert roughcut.majority_rate([(50.0, 10.0), (47.952, 3.0)]) == 25.0
+
+
+async def test_an_out_point_stops_where_the_picture_does(env: dict[str, Any]) -> None:
+    """A Quick 30 export holds 900 frames (30.03 s of picture) in a container
+    whose duration, 30.1 s, covers its audio. A piece left open, or asked
+    for to the container's end, ran to 30.1 s: two frames past the last
+    picture in Premiere, and 70 ms of nothing in cut history."""
+    async with env["factory"]() as db:
+        quick = Asset(
+            library_id=env["library_id"],
+            relative_path="Brookside/Quick 30.mp4",
+            filename="Quick 30.mp4",
+            extension="mp4",
+            media_type="video",
+            fps=29.97,
+            duration_s=30.1,
+            frame_count=900,
+            width=1920,
+            height=1080,
+            audio_codec="aac",
+            size_bytes=10_000,
+            mtime=BASE,
+            availability="online",
+        )
+        db.add(quick)
+        await db.commit()
+        made = await roughcut.build_rough_cut(
+            db,
+            "Loop",
+            [CutIn(id=str(quick.id), in_s=25), CutIn(id=str(quick.id), in_s=28, out_s=30.1)],
+        )
+        pieces = (await db.execute(select(CutPiece).order_by(CutPiece.position))).scalars().all()
+        with pytest.raises(CutError) as refused:
+            await roughcut.build_rough_cut(db, "x", [CutIn(id=str(quick.id), in_s=30.05)])
+
+    assert [(p.in_ms, p.out_ms) for p in pieces] == [(25_000, 30_030), (28_000, 30_030)]
+    assert made.duration_s == pytest.approx(5.03 + 2.03)
+    first, second = [i for i in _sequence(made.xml).iter("clipitem") if "-v" in (i.get("id") or "")]
+    assert (first.findtext("in"), first.findtext("out")) == ("749", "900")
+    assert second.findtext("out") == "900"
+    assert first.findtext("file/duration") == "900"
+    assert str(refused.value) == (
+        "Quick 30.mp4: out_s (30.03) must be after in_s (30.05); the clip is 30.03s long"
+    )
 
 
 # --- families: a cut that revises another ----------------------------------------
@@ -495,7 +581,7 @@ async def test_a_cut_rebuilt_for_another_computer_differs_only_in_its_paths(
 async def test_a_cut_rebuilt_from_history_runs_at_the_rate_most_of_it_was_shot_at(
     env: dict[str, Any],
 ) -> None:
-    """Claude's call left the 59.94 opener to set its timeline, as it always
+    """Claude's call left the 23.976 opener to set its timeline, as it always
     has; the download made from history runs at the 29.97 most of it is."""
     ids = env["ids"]
     async with env["factory"]() as db:
@@ -503,13 +589,13 @@ async def test_a_cut_rebuilt_from_history_runs_at_the_rate_most_of_it_was_shot_a
             db,
             "Mixed",
             [
-                CutIn(id=str(ids["DJI_0100.MP4"]), in_s=0, out_s=2),
+                CutIn(id=str(ids["Orbit.MP4"]), in_s=0, out_s=2),
                 CutIn(id=str(ids["Walkthrough.MP4"]), in_s=30, out_s=50),
             ],
         )
         assert made.cut_id is not None
         again = await roughcut.rebuild(db, await roughcut.find_cut(db, made.cut_id), profile=None)
-    assert _timebase(made.xml) == ("60", "TRUE")
+    assert _timebase(made.xml) == ("24", "TRUE")
     assert _timebase(again.cut.xml) == ("30", "TRUE")
 
 

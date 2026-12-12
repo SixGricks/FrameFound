@@ -39,8 +39,14 @@
             </file>
             <marker>
               <name>Pete Dye 2025-10-28 – Every head on the course is…</name>
-              <comment>Every head on the course is new. / Coverage is better than it has ever been.</comment>
+              <comment>Every head on the course is new.</comment>
               <in>899</in>
+              <out>-1</out>
+            </marker>
+            <marker>
+              <name>Pete Dye 2025-10-28 – Coverage is better than it has…</name>
+              <comment>Coverage is better than it has ever been.</comment>
+              <in>1003</in>
               <out>-1</out>
             </marker>
           </clip>
@@ -80,8 +86,14 @@
                 <file id="file-1" />
                 <marker>
                   <name>Pete Dye 2025-10-28 – Every head on the course is…</name>
-                  <comment>Every head on the course is new. / Coverage is better than it has ever been.</comment>
+                  <comment>Every head on the course is new.</comment>
                   <in>899</in>
+                  <out>-1</out>
+                </marker>
+                <marker>
+                  <name>Pete Dye 2025-10-28 – Coverage is better than it has…</name>
+                  <comment>Coverage is better than it has ever been.</comment>
+                  <in>1003</in>
                   <out>-1</out>
                 </marker>
               </clipitem>
@@ -103,8 +115,14 @@
                 <file id="file-1" />
                 <marker>
                   <name>Pete Dye 2025-10-28 – Every head on the course is…</name>
-                  <comment>Every head on the course is new. / Coverage is better than it has ever been.</comment>
+                  <comment>Every head on the course is new.</comment>
                   <in>899</in>
+                  <out>-1</out>
+                </marker>
+                <marker>
+                  <name>Pete Dye 2025-10-28 – Coverage is better than it has…</name>
+                  <comment>Coverage is better than it has ever been.</comment>
+                  <in>1003</in>
                   <out>-1</out>
                 </marker>
                 <sourcetrack>
@@ -128,8 +146,14 @@
                 <file id="file-1" />
                 <marker>
                   <name>Pete Dye 2025-10-28 – Every head on the course is…</name>
-                  <comment>Every head on the course is new. / Coverage is better than it has ever been.</comment>
+                  <comment>Every head on the course is new.</comment>
                   <in>899</in>
+                  <out>-1</out>
+                </marker>
+                <marker>
+                  <name>Pete Dye 2025-10-28 – Coverage is better than it has…</name>
+                  <comment>Coverage is better than it has ever been.</comment>
+                  <in>1003</in>
                   <out>-1</out>
                 </marker>
                 <sourcetrack>

@@ -3,6 +3,472 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-12 — Planned: speech-to-text choices, a new search model, and text-to-speech
+
+Plan only; nothing is built. Three items, in this order. Decisions are
+drafted as ADRs [0026](adr/0026-one-rule-for-every-kind-of-model.md),
+[0027](adr/0027-speech-to-text-engines.md),
+[0028](adr/0028-search-model-switch-over.md) and
+[0029](adr/0029-speaker-role-and-synthetic-audio.md), all *Proposed*.
+
+**Ground rules for all three** (ADR-0026):
+- **No models from Chinese labs,** and nothing fine-tuned from, initialised
+  from or built on one. The makers / converters / blocked check of the AI
+  models page (`local_models/policy.py`) is extended to speech-to-text,
+  search and text-to-speech models; today it covers Looker and Editor
+  models only, and Whisper and CLIP download outside it.
+- **The licence must allow commercial use** (client work and a YouTube
+  channel that earns ad revenue). The preflight reads the licence and
+  refuses research-only and non-commercial ones.
+- **Mac mini first** (Apple silicon, 32 GB). The Docker/NVIDIA path keeps
+  working: every engine has a processor fallback that runs there.
+- **One memory budget.** Anything on the Apple GPU shares unified memory
+  with the Looker and Editor, so it goes through the same gate, budgets
+  and overnight window. The operator gives the budgets as 16 GB by day and
+  24 GB overnight; the code's defaults are still 8 and 20
+  (`local_models/schedule.py`), so either the Mac's settings were raised
+  on the page or the defaults need changing. To confirm.
+- **Settings in the web UI,** not only `framefound.env`, each with a
+  **"Try it on a sample"** button that reports the measured time and peak
+  memory.
+
+**Candidates, checked 2026-12-12** (from model cards and licence tags, not
+yet from each licence's full text; none has run on the mini):
+
+| Candidate | For | Licence as found | Standing |
+|---|---|---|---|
+| Whisper large-v3-turbo, small(.en), medium(.en) (OpenAI) | Speech-to-text | MIT | In. Maker `openai` is not on the makers list yet |
+| distil-large-v3.5 (Hugging Face distil-whisper) | Speech-to-text, English | MIT | In. Maker to add |
+| Parakeet TDT 0.6B (NVIDIA; MLX port) | Speech-to-text, English | CC-BY-4.0 on Hugging Face; NVIDIA's own page names its open model licence | Evaluate. Settle which licence applies; CC-BY needs a credit line |
+| Voxtral Realtime 4B (Mistral) | Speech-to-text | Apache 2.0, open weights | Evaluate only if a Mac build exists |
+| Voxtral Mini Transcribe V2 (Mistral) | Speech-to-text | No open weights found; API only | Out as a local engine. It would send audio off the Mac at a price per minute |
+| SigLIP 2 base, so400m (Google) | Search | Apache 2.0 | In. `google` is already a maker |
+| Perception Encoder Core L (Meta) | Search | Apache 2.0 | Evaluate. No ONNX export from Meta; a third-party one exists. Maker `facebook` to add |
+| MobileCLIP2 S2/S4 (Apple) | Search | `apple-amlr`, reported as research only | **Out unless the licence text says otherwise** |
+| Kokoro-82M (hexgrad) | Text-to-speech | Apache 2.0 | Evaluate. The maker is one person, not an organisation, and is not on the makers list |
+| Chatterbox (Resemble AI) | Text-to-speech, cloning | MIT | **Likely out:** its README credits CosyVoice and S3Tokenizer, which come from a blocked lab. The rule refuses anything built on one |
+| macOS built-in voices | Text-to-speech fallback | macOS licence: system voices for "personal, non-commercial use" | **Out for anything published or delivered.** At most a scratch voice that never leaves the Mac |
+| Voxtral TTS (Mistral) | Text-to-speech | CC BY-NC weights | Local: out. API: optional, under the budget |
+
+**1. Speech-to-text: better models, and a choice of processor or graphics
+chip** (ADR-0027). *Size: medium. Part of Phase 2, replacing its "MLX
+transcription provider" line; two pull requests.*
+
+Today: faster-whisper (CTranslate2) on the processor at int8. The Mac's
+`framefound.env` sets `FRAMEFOUND_WHISPER_MODEL=base`, below the code's
+default of `small`. CTranslate2 cannot use the Apple GPU, so "graphics
+chip" on the Mac means an MLX engine.
+
+- **"Run speech-to-text on: Processor / Graphics chip / Automatic."**
+  Processor is faster-whisper int8. Graphics chip is MLX on Apple silicon,
+  or CUDA float16 on an NVIDIA host. Automatic uses the graphics chip when
+  the AI memory budget has room and falls back to the processor while the
+  Looker or Editor holds it, so transcription never waits for the night.
+- **A model setting:** base, small(.en), medium(.en), distil-large-v3.5
+  (English) and large-v3-turbo (multilingual). Parakeet and Voxtral
+  Realtime join the list only if they pass the table above and the
+  measurement below. An engine that gives no word timings is out, because
+  selects cut on words.
+- **Measured on the operator's own clips:** a sermon, an outdoor interview
+  or drone clip with wind, and a GELCO field video. Every engine × model
+  pair: word error rate against a hand-corrected transcript, speed (×
+  real time) and peak memory. The table goes in
+  [benchmarks.md](benchmarks.md). The before figures come from
+  `ingest_times` (already built).
+- **"Redo transcripts with the new model"** for each library. It reports
+  first (how many clips, estimated hours from the measured speed), then
+  runs overnight. The old transcript stays until the new one is saved.
+  Clips whose transcript was corrected by hand are left alone unless
+  asked for.
+- **One transcript format.** Both engines write the same segments and
+  word timings, so `build_selects`, search and everything else that reads
+  a transcript cannot tell which engine ran. `model_name` on the
+  transcript says which did.
+- Shares the Phase 2 glossary: the same names go to either engine as its
+  prompt and are applied after decoding.
+
+**2. Search: replace the 2021 CLIP model** (ADR-0028, building on
+ADR-0017 and data-model.md). *Size: medium to large; three pull requests
+(the test, the second index and re-embed, the switch and the setting).*
+
+Today: `ai/embeddings.py` hard-codes `Xenova/clip-vit-base-patch32`
+(512 dimensions) through ONNX. `FRAMEFOUND_VISION_MODEL` is in
+`config.py` and `.env.example` and nothing reads it; it is removed when
+the setting below exists, since the choice moves to the page.
+
+- **Candidates:** SigLIP 2 (base and so400m) and Perception Encoder Core
+  L; MobileCLIP2 only if its licence turns out to allow commercial use.
+  For each: an ONNX or CoreML build from an approved publisher, the
+  licence, and the makers list.
+- **A search-quality test on the operator's own catalogue.** Approved
+  tags and captions are the queries; for each model, whether the right
+  items come back (recall@10 and @20), the time to embed 1,000 images,
+  and the size of the index. Tags that began as a CLIP suggestion favour
+  the old model, so the test says how many of its queries came from tags
+  typed by hand.
+- **A setting to choose the search model.** Before anything starts it
+  estimates the time for the whole catalogue from the measured rate. The
+  re-embed runs in the background, overnight first, into a new vector
+  column for that model family. The old index keeps answering until the
+  new one is complete; then search switches over, and the old column is
+  kept so there is a way back. Going back first fills the old column for
+  files added since, and switches only when it is complete. Tag prototypes and anything else stored as
+  a CLIP vector are rebuilt as part of the same switch.
+
+**3. Text-to-speech (new)** (ADR-0029). *Size: large; four pull requests
+(the Speaker role and one local voice, timeline placement and the
+synthetic mark, the pronunciation list, cloud providers under a budget).
+Voice cloning is a fifth, and only if a candidate passes.*
+
+Why: narration for videos the operator does not appear in (the planned
+automated "PA Farm and Land" YouTube reports and listing videos), and
+scratch voice-over for rough cuts in Premiere and for slideshows.
+
+- **A "Speaker" role** next to the Looker and Editor. A script goes in
+  and a WAV comes out, written to the library's output folder and
+  optionally placed as an audio track on a rough-cut or selects timeline.
+- **Local first:** Kokoro-82M if its maker is approved. Chatterbox and
+  the macOS voices are in the table above as likely out. Cloud providers
+  (ElevenLabs, OpenAI, Mistral) are optional and opt-in, behind a monthly
+  budget on the existing spend ledger, as the chat panel is.
+- **Voice cloning** only from recordings of voices the operator has the
+  right to use (their own, or a licensed voice), with a consent note
+  stored alongside the voice. No voice without a note can be used.
+- **Generated audio is marked synthetic** in the file's metadata and in
+  FrameFound, so a post can carry YouTube's altered or synthetic content
+  disclosure when it is needed.
+- **A pronunciation list for each library** (township names, auction
+  terms, local family names), kept with the speech-to-text glossary of
+  Phase 2: one list of names, with a spelling for transcripts and a
+  pronunciation for speech.
+- **A listening test:** the same three scripts read by each candidate,
+  for the operator to rate.
+
+**Open, for the operator:**
+1. **Chatterbox.** Rule it out, or decide that crediting and reusing a
+   blocked lab's speech tokenizer is not "built on" one. Recommended:
+   out. That leaves no local voice-cloning candidate.
+2. **macOS voices.** Drop them, or keep one as a scratch voice whose
+   files are marked "not for publishing". Recommended: drop; Kokoro is
+   small enough to be the fallback.
+3. **MobileCLIP2.** Out unless Apple's licence text allows commercial
+   use. Recommended: out.
+4. **Publishers to approve** before any of this installs: makers
+   `openai`, `distil-whisper`, `facebook`, `mistralai`, `hexgrad` (an
+   individual) and `ResembleAI` if Chatterbox stays; converters `Systran`
+   (the faster-whisper builds in use today) and whoever packages the ONNX
+   builds (`Xenova` today, `onnx-community`, `timm`).
+5. **Parakeet's licence** and, if it is CC-BY-4.0, where the credit goes.
+6. **Languages.** If any footage has Spanish in it (GELCO crews), the
+   English-only models (the `.en` sizes, distil-large-v3.5, Parakeet v2)
+   are wrong for that library, and the model becomes a setting for each
+   library.
+7. **The memory budgets:** 16 and 24 GB as given, against defaults of 8
+   and 20.
+8. **The reference material:** which three clips, who hand-corrects the
+   three transcripts (it has to be a person), and the three scripts for
+   the listening test.
+9. **Cloud text-to-speech:** its own monthly budget, or a share of the
+   chat panel's. And whether cloning through a cloud provider, which
+   uploads the voice recordings, is acceptable at all.
+10. **Redoing transcripts:** whether hand-corrected clips are skipped
+    (recommended) or redone and the corrections applied again.
+
+### 2026-12-12 — Built: glossary, corrections and word timestamps (phase 2, part 2)
+
+The transcript half of Phase 2 that needs no new speech-to-text engine.
+"Built" means written and tested on Linux with a stand-in for speech
+recognition: **nothing here has run on the Mac, and no real recording has
+been transcribed with a glossary yet**, so the three spellings the brief
+asks for (MVI_5249 "George E. Ley Company", MVI_5248/5249 "Mallick",
+MVI_5219 "Corey") are not confirmed.
+
+- **Glossary.** Each library keeps the names its people say with the wrong
+  spellings each has been heard as. The names go to speech recognition as
+  hotwords; the mis-hearings are replaced in what it writes. GELCO's list
+  is built in and offered by "Add found names", with the names on its
+  lower-third graphics. The heard-as spellings in that list are guesses
+  until the December interviews are checked against it.
+- **Existing transcripts.** The library page and `framefound ops glossary`
+  report what the glossary would change and change it on request. What was
+  heard is kept beside each changed line.
+- **`correct_transcript`.** One correction to one file, reported first.
+  A transcript corrected by hand is not replaced by transcribing again;
+  whether "Redo transcripts with the new model" should carry hand
+  corrections across is still open (item 1 of the 2026-12-12 plan).
+- **Word timestamps** are stored for new transcripts. Existing transcripts
+  get them when they are redone.
+- **Memory budgets** are not changed in code. The operator chose 16 GB by
+  day and 24 GB overnight for the Mac mini; those are set on the AI models
+  page (Sharing this Mac), where they are stored for that install. The
+  built-in defaults stay 8 and 20 GB, which smaller machines and the
+  containers rely on.
+
+Decided on 2026-12-12 for the rest of Phase 2: English only, so
+English-only models may be a library's default; NVIDIA Parakeet is
+measured in the benchmark but cannot become a default until its licence
+text has been read; brief item 12 (stereo music as linked L/R tracks)
+moves to Phase 4.
+
+**Still to build in Phase 2:** reading each new file once, the choice of
+processor or graphics chip and of model (the MLX engine), the benchmark on
+the operator's own clips, loudness for each segment with selects trimmed
+to word gaps, and hot-folder files worked on first.
+
+### 2026-12-12 — Built: one read of each original (phase 2, part 3)
+
+A new video was read from the share three times, by three stages queued
+side by side: proxy, transcript, frames. Now the proxy pass is the one
+read. The same ffmpeg run writes the 16 kHz speech track to local disk;
+transcription and frame sampling are queued when it ends, and read the
+speech track and the proxy. On the Mac the proxy is made on the media
+engine at constant quality.
+
+- Only the ingest of a new file is chained. A proxy made later (the
+  sweeps, Reprocess, the shot backfill) writes no speech track and queues
+  nothing, so no file is transcribed twice.
+- Without a proxy (no room, proxies off, Blackmagic RAW, a codec ffmpeg
+  lacks) frames and transcription read the original as they always did.
+- Transcription of a new video now starts after its proxy instead of
+  beside it. On one Mac the two were competing for the same share anyway;
+  the measurement on the Dec 10 batch will say what it does to the time
+  from "copied in" to "searchable by what was said".
+- **Not measured.** Written and tested on Linux against real ffmpeg with
+  the CPU encoder. The media-engine quality (60) has not been seen on real
+  footage, and no before/after times exist yet: the "before" has to be
+  read on the Mac (Manage → System → Ingest times) before this is
+  installed.
+
+**Still to build in Phase 2:** the choice of processor or graphics chip
+and of model (the MLX engine), the benchmark on the operator's own clips,
+loudness for each segment with selects trimmed to word gaps, hot-folder
+files worked on first, and fewer Looker calls for near-identical frames.
+
+### 2026-12-11 — Built: December fixes, phase 1
+
+Phase 1 of the December brief ("fix what broke in December") is built:
+its bugs 1 to 10, timelines written to a file in place of the
+conversation, `fields` on `find_shots`, and two new tools for Claude,
+`scan` and `processing_status`. "Built" means written and tested, nothing
+more: **nothing here has run on the Mac or against the share, and no
+timeline it writes has been imported into Premiere.** The tests ran on
+Linux, on SQLite, with files made by ffmpeg and a clock moved by hand.
+How to use it: [mcp.md](mcp.md#which-tool-for-what) for Claude's side,
+[mac.md](mac.md#new-footage-and-timelines) for the Mac. Decision:
+ADR-0025 (how a capture time is placed). Migration **0037**, which only
+adds columns. What can only be checked on the Mac, in the order to check
+it: [testing/2026-12-11-december-fixes-mac-checks.md](testing/2026-12-11-december-fixes-mac-checks.md).
+
+Not deployed. No service on the mini has been restarted and nothing has
+been run on the live catalogue; both wait for the owner.
+
+**What the owner can now do:**
+
+- **Import a high-frame-rate clip at its real length.** A clip shot at
+  59.94, 50 or 47.952 fps is written the way Premiere writes one itself:
+  at the rate it is edited at (29.97, 25, 23.976), with only the file's
+  own entry at the true rate. A ten-second piece of a 59.94 drone clip no
+  longer arrives twenty seconds long. This is one rule in the timeline
+  writer, so selects, rough cuts and drafts all follow it.
+- **Out points that stop at the last real frame.** The number of frames a
+  clip really holds is counted when it is read and kept where it agrees
+  with the picture's own length, and no in or out point is written past
+  it. A file with no trustworthy count (trimmed without re-encoding,
+  fragmented, variable frame rate) is cut by its duration. Clips already in the catalogue get theirs from
+  `framefound ops frame_counts`.
+- **Selects that take the sentence being said.** `build_selects` takes the
+  sentence being said at the time asked for, wherever in the sentence
+  that time falls; on 10 December it took the sentence before on two
+  clips. The answer gives the in and out it took. When two moments of one
+  clip run into each other, the select keeps one marker for each, at its
+  own time, with its own words.
+- **Timelines on the share, not in the conversation.** `build_rough_cut`
+  and `build_selects` write the `.xml` into the library's output folder
+  (`_framefound` at the top of the library unless the library names
+  another) and answer with where it is, on the server and on your
+  computer, and a line for each select. That needs a token with **Allow
+  export**; without it the file is kept in FrameFound's data folder on
+  the server and nothing is written into the library. Nothing is
+  overwritten: a name that is taken gets ` (2)`. In the tests the answer for 29 selects went
+  from about 236,000 bytes to about 3,300.
+- **Canon clips at the time they were shot.** A camera that writes its
+  own clock's time, as the Canon does, is placed in the library's time
+  zone (Libraries → the library → **Time zone and folders**), or in a
+  folder's zone when a trip crossed one. The drone, which writes real UTC,
+  is left alone. So the light of a shot, the order clips sort in and the
+  date filters agree with the day. New files follow the rule once the
+  library has its time zone; `framefound ops fix_capture_times` reports,
+  then corrects, the files already there.
+- **Dates the way you say them.** `captured_after="2026-12-10"` means that
+  day in the library's time zone. A bare date is the start of that day
+  for both bounds, so for the whole of the 10th pass `captured_after`
+  2026-12-10 and `captured_before` 2026-12-11; the answer says so. When
+  `find_shots` finds nothing it says which
+  filter left nothing, how many shots there were before it, and what is
+  there. `fields` chooses what comes back for each shot.
+- **New footage arrives by itself.** Each library has **hot folders**,
+  **To Sort** unless you change it. The scanner lists them every three
+  minutes, so a file copied in from another computer is in the catalogue
+  inside five minutes with nobody pressing **Scan now**. Claude can also
+  ask for a scan of a library, or of one folder, with `scan`, once its
+  token has **Allow starting scans** ticked and was made by an admin
+  account. An admin can do the same from the chat panel, after a yes.
+- **Sort a file before it is processed.** Moving a file out of To Sort
+  while its proxy or transcript was still waiting used to break those
+  jobs. The worker now looks through the library for the same file under
+  the same name (same size, same first and last megabyte), takes the new
+  path and carries on. A stage that had already given up on the file is
+  queued again once it is found, so **Reprocess** is not needed.
+- **See what is happening, and what is failing.** `processing_status`
+  tells Claude what has arrived, what each file still waits for, what is
+  queued, and what is wrong (under 2 KB for a folder of 150 files in the
+  tests). A stage that fails five files in a row, or more than half of a
+  batch of ten or more, puts an alert at the top of every page and a card
+  on Processing, and says so in `overview`: the stage (and the library or
+  kind of file, when only that part is failing), the counts, the error
+  they share, and the fix where one is written down. The
+  transcription failure that nobody saw in November would have shown
+  this way.
+- **Know which files are damaged.** An empty file, or one cut short by a
+  copy that stopped, is catalogued as **damaged** with the reason, listed
+  on Processing and in `processing_status`, and left alone by every later
+  stage. A good copy over the same name is read again by itself.
+
+**What was decided:**
+
+- **How a capture time is placed (ADR-0025).** By the offset the file
+  states, when it states one; else by what its camera is known to write
+  (Canon its own clock, DJI and Apple real UTC; a library can name
+  others); else as a wall clock in the folder's or the library's time
+  zone. The time as the file wrote it, and the rule that placed it, are
+  kept on every file, so a change can be explained and put back.
+- **Hot folders are listed on a timer; they do not wait to be told.** A
+  network share does not promise to report what another computer copied
+  onto it. Why the 142 files of 10 December went unnoticed is not
+  settled: a library's watcher is off unless it was switched on (only a
+  library made by mounting a drive on the Storage page starts with it
+  on), and whether macOS reports another computer's copy on this share
+  has not been tested. Hot folders work either way.
+- **A timeline goes to the library's own output folder.** The brief asked
+  for "the project folder the profile maps to". A profile holds one folder
+  for each library and knows nothing of projects, so the default is a
+  folder in the library, and `output_path`, or the library's Output
+  folder setting, names a project's folder when that is wanted.
+- **Starting a scan is a permission of its own, and for admins.** It is
+  off unless ticked when a token is made, an existing token does not gain
+  it, and it works only for an admin's token, checked on every call. The
+  chat panel has it when the signed-in account is an admin, and asks
+  first.
+- **Writing a timeline into a library needs `export`.** A token without
+  **Allow export** writes nothing into a library; its timeline is kept in
+  FrameFound's data folder. The library's own `read_only` setting is not
+  consulted; the Libraries pill reads "originals read only".
+- **A read-only account writes no file.** Its token gets the XML in the
+  answer, as before.
+- **Reports first.** The two new ops tools print what they would change
+  and change nothing without `--apply`.
+- **Counted in files, not attempts.** A stage is failing when its last
+  five files all failed, or more than half of at least ten in 24 hours,
+  and is clear again after five in a row succeed, unless the new files
+  after them are mostly failing. A retry of a file that had already
+  failed does not count towards "in a row".
+
+**Also done:**
+
+- The Processing page lists damaged files and failing stages; Libraries
+  has the time zone, hot folders and output folder of each library;
+  Security has the **Allow starting scans** box.
+- `POST /libraries/{id}/scan` takes a `folder`, so a scan can read one
+  folder and what is under it.
+- Four settings for how often the hot folders are listed and how far a
+  worker looks for a moved file ([mac.md](mac.md#new-footage-and-timelines),
+  `.env.example`). The defaults need no change.
+- Checks, on the final code, on Linux: ruff and mypy clean. The server
+  suite on SQLite: 4,613 passed and 1 failed. The failure is an
+  audio-level test
+  (`test_transcription_qa.py::test_a_mic_and_its_safety_copy_do_not_clip`)
+  that fails the same way on the commit before this work, on that
+  machine's ffmpeg 6.1.1, so it is not from this change; it is still to
+  be looked at. The web app's type check, its lint rules (ESLint run
+  directly, not through `next lint`) and its 815 tests pass on the final
+  commit. The production build passed when the pages were written and
+  was not run again on the final commit.
+
+**Needs the owner / not known yet:**
+
+1. **Nothing has run on the Mac, against the share or in Premiere.** The
+   three import fixtures (59.94 in 29.97, 50 in 25, 47.952 in 23.976)
+   are to be imported by hand once, and a selects file of DJI_0059 from 4
+   to 14 seconds should arrive ten seconds long.
+2. **What the cameras really write is not known.** The rule for the
+   Canon rests on two clips from one day. If the R8 turns out to state an
+   offset of `+00:00`, its clips will not move until the library names it
+   as a wall-clock camera; the report says so before anything is changed.
+   The checks begin with `exiftool` on one clip from each camera.
+3. **Migration 0037 runs on the real catalogue** at the mini's next
+   `framefound update`. The test suite runs on SQLite, and the migration
+   has its own test there (`tests/test_december_fixes_migration.py`,
+   SQLite only): neither it nor the new queries have met the mini's
+   PostgreSQL.
+4. **Hand steps after the update**, one at a time
+   ([mac.md](mac.md#updating) has each with what to look for):
+
+   ```bash
+   framefound update
+   ```
+
+   Then, in the web app, Libraries → GELCO → **Time zone and folders**:
+   set the time zone to `America/New_York` and check that the hot folders
+   box says **To Sort**. Then two reports, which change nothing:
+
+   ```bash
+   framefound ops frame_counts --library GELCO --limit 200
+   ```
+   ```bash
+   framefound ops fix_capture_times --library GELCO --all > ~/gelco-capture-times-report.txt
+   ```
+
+5. **Two steps change the live catalogue, and wait for the owner's
+   say-so:** the two commands again with `--apply`, the first without
+   `--limit 200` and the second without the `> file` that would write
+   over the report. After the capture times are corrected, positions
+   lent to files with no GPS were matched by the old times and need
+   matching again
+   ([location.md](location.md#after-capture-times-are-corrected)); and
+   every other library with a camera set to local time needs its own
+   time zone and its own run.
+6. **A new token for Claude**, made while signed in as an admin: Security
+   → Panel tokens → **Claude (MCP connector)** with **Allow export**
+   ticked, so that timelines land on the share, and **Allow starting
+   scans** ticked if it should start scans. Revoke the old one.
+7. **The page may say "Transcribing speech is failing" at once.** If the
+   transcripts that failed before the PyAV fix of 2026-12-01 have not
+   been queued again, the alert is true and stays until five in a row
+   succeed. `framefound ops requeue_transcripts --library GELCO` reports,
+   `--apply` queues; that is a backfill, so it waits for the owner too.
+8. **Not measured.** How long a copy onto the real share takes to show
+   (the five minutes is from the tests' clock), how long the frame counts
+   and the capture-time report take over the share, and how long a worker
+   takes to find a moved file there.
+9. **Brief item 12 is not built and is in no phase.** Stereo music is
+   still not written as two linked left and right tracks; the brief's
+   order of work does not place it. It needs a place before it is
+   forgotten.
+
+**Next** (not built; one pull request each, in the brief's order):
+
+- **Phase 2: speed and transcripts.** Reading each new file once, the
+  MLX transcription provider (planned in full on 2026-12-12 as item 1,
+  above: a choice of processor or graphics chip, a choice of model, and
+  redoing a library's transcripts), a glossary with corrections, word
+  timestamps, loudness, and hot-folder files worked on first.
+- **Phase 3: quality.** Detections, log footage, questions for the
+  Looker, the ranker, a tag vocabulary for each library (brief item 11),
+  GPS course geofences and speaker names.
+- **Phase 4: local jobs.** The sort planner, quote digests and
+  `find_quotes`, `render_cut`, captions and graphics, cut-history import,
+  black detection, then `revise_cut`.
+
 ### 2026-11-14 — Built: local AI models, the Claude chat panel, bulk storage on the NAS
 
 Every phase of the 2026-11-12 plan below is built, on the server and in the
@@ -224,8 +690,8 @@ Fixed from the first real update and setup (one PR):
    folder. If it happens again, the answer of `GET
    /api/v1/storage/kinds` at that moment says which side it is.
 6. **Proxies on the media engine.** 3,074 waited at about 175 an hour on
-   libx264. `h264_videotoolbox` at constant quality 65, libx264 for a file
-   the media engine refuses.
+   libx264. `h264_videotoolbox` on the media engine (`-allow_sw 0`),
+   libx264 for a file the media engine refuses.
 
 ### 2026-11-12 — Planned: local AI models, a Claude chat panel, and bulk storage on the NAS
 

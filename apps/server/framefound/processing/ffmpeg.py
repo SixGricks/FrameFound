@@ -176,14 +176,6 @@ def videotoolbox_available() -> bool:
     return sys.platform == "darwin" and _encoder_works("h264_videotoolbox")
 
 
-# Constant quality on the media engine (Apple silicon), 1..100, higher is
-# better. 65 is the starting point for "about what CRF 23 looked like":
-# proxies are for the browser player, contact sheets and the shot motion
-# pass, never for a delivery. Raise it if busy footage (foliage from a
-# drone) comes out blocky; lower it if proxies are bigger than they need be.
-VIDEOTOOLBOX_QUALITY = 65
-
-
 def videotoolbox_proxy_args(height: int) -> list[str] | None:
     """FFmpeg video-codec arguments for a proxy made on Apple's media engine.
 
@@ -197,7 +189,8 @@ def videotoolbox_proxy_args(height: int) -> list[str] | None:
     gets a small file, a drone pass over trees a big one — where a bitrate
     either starves busy shots (blocky foliage, which the motion analysis
     reads as texture) or wastes space on still ones. So constant quality,
-    with no bitrate, at `VIDEOTOOLBOX_QUALITY` for every `height`.
+    with no bitrate, at the `proxy_videotoolbox_quality` setting for every
+    `height`.
     `-allow_sw 0`: the media engine or nothing, never Apple's own software
     encoder, which is slower than libx264; a file the engine refuses is
     made with libx264 instead (`transcode_proxy`).
@@ -205,17 +198,14 @@ def videotoolbox_proxy_args(height: int) -> list[str] | None:
     Proxies feed the browser player, contact sheets and the shot motion
     pass; Premiere's own proxies are separate files and unaffected.
     """
-    del height  # one quality for every size
-    return [
-        "-c:v",
-        "h264_videotoolbox",
-        "-q:v",
-        str(VIDEOTOOLBOX_QUALITY),
-        "-profile:v",
-        "high",
-        "-allow_sw",
-        "0",
-    ]
+    # Constant quality, as the December brief asks for proxies made on the
+    # media engine. The default of 60 is a middle value chosen to sit near
+    # CRF 23; it has not yet been looked at on real footage (docs/mac.md).
+    # FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY=0 goes back to the CPU encoder.
+    quality = get_settings().proxy_videotoolbox_quality
+    if quality <= 0:
+        return None
+    return ["-c:v", "h264_videotoolbox", "-q:v", str(min(quality, 100)), "-allow_sw", "0"]
 
 
 def extract_poster(src: Path, dst: Path, at_seconds: float, max_width: int = 1920) -> None:
@@ -339,11 +329,28 @@ def downscale_still(src: Path, dst: Path, max_edge: int) -> None:
 X264_PROXY_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
 
 
-def transcode_proxy(src: Path, dst: Path, height: int = 1080) -> str:
-    """1080p (default) H.264+AAC faststart MP4 proxy. Returns the codec used."""
+def proxy_args(
+    src: Path,
+    dst: Path,
+    height: int = 1080,
+    speech: Path | None = None,
+    streams: int = 0,
+    cpu: bool = False,
+) -> tuple[list[str], str]:
+    """ffmpeg argv for a proxy, and the codec it uses.
+
+    With `speech` and at least one audio stream, the same run also writes
+    the 16 kHz mono track transcription listens to (as speech_mix_args
+    makes it). An original on a network share is then read once for both,
+    where it used to be read through a second time for the transcript.
+    `cpu`: libx264 whatever this machine has (see transcode_proxy).
+    """
     scale = f"scale=-2:'min({height},ih)'"
     apple = videotoolbox_proxy_args(height) if videotoolbox_available() else None
-    if nvenc_available():
+    if cpu:
+        codec_args = X264_PROXY_ARGS
+        codec = "libx264"
+    elif nvenc_available():
         codec_args = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "26"]
         codec = "h264_nvenc"
     elif apple is not None:
@@ -352,8 +359,33 @@ def transcode_proxy(src: Path, dst: Path, height: int = 1080) -> str:
     else:
         codec_args = X264_PROXY_ARGS
         codec = "libx264"
+    argv = ["ffmpeg", "-y", "-v", "error", "-i", str(src)]
+    also_speech = speech is not None and streams >= 1
+    if also_speech:
+        # Two outputs, the speech track first: each says which streams it
+        # takes, and the proxy stays the last thing on the line, where the
+        # thread cap puts the encoder's `-threads` (_with_thread_cap).
+        if streams > 1:
+            inputs = "".join(f"[0:a:{i}]" for i in range(streams))
+            argv += ["-filter_complex", f"{inputs}{speech_mix(streams)}[speech]"]
+        argv += ["-map", "[speech]" if streams > 1 else "0:a:0", "-vn"]
+        argv += ["-ac", "1", "-ar", str(SPEECH_SAMPLE_RATE), "-c:a", "pcm_s16le"]
+        argv += ["-f", "wav", str(speech)]
+        argv += ["-map", "0:v:0", "-map", "0:a:0"]
+    argv += ["-vf", scale, *codec_args]
+    argv += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ac", "2"]
+    argv += ["-movflags", "+faststart", str(dst)]
+    return argv, codec
+
+
+def transcode_proxy(
+    src: Path, dst: Path, height: int = 1080, speech: Path | None = None, streams: int = 0
+) -> str:
+    """1080p (default) H.264+AAC faststart MP4 proxy. Returns the codec used.
+    `speech` and `streams`: see proxy_args."""
+    argv, codec = proxy_args(src, dst, height, speech, streams)
     try:
-        _run(_proxy_argv(src, dst, scale, codec_args), PROXY_TIMEOUT_S)
+        _run(argv, PROXY_TIMEOUT_S)
     except FfmpegError as err:
         # The media engine refuses a few sources (odd sizes, some 4:2:2 and
         # 10-bit footage); the CPU makes those, slower. A damaged file, one
@@ -361,34 +393,9 @@ def transcode_proxy(src: Path, dst: Path, height: int = 1080) -> str:
         if codec != "h264_videotoolbox" or str(err) != COULD_NOT_PROCESS:
             raise
         log.warning("proxy.videotoolbox_refused", src=str(src), error=str(err)[:300])
-        codec = "libx264"
-        _run(_proxy_argv(src, dst, scale, X264_PROXY_ARGS), PROXY_TIMEOUT_S)
+        argv, codec = proxy_args(src, dst, height, speech, streams, cpu=True)
+        _run(argv, PROXY_TIMEOUT_S)
     return codec
-
-
-def _proxy_argv(src: Path, dst: Path, scale: str, codec_args: list[str]) -> list[str]:
-    return [
-        "ffmpeg",
-        "-y",
-        "-v",
-        "error",
-        "-i",
-        str(src),
-        "-vf",
-        scale,
-        *codec_args,
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-ac",
-        "2",
-        "-movflags",
-        "+faststart",
-        str(dst),
-    ]
 
 
 def render_waveform(src: Path, dst: Path, width: int = 1200, height: int = 160) -> None:
@@ -442,6 +449,12 @@ def audio_stream_count(src: Path) -> int:
     return len(data.get("streams") or [])
 
 
+def speech_mix(streams: int) -> str:
+    """The filter that sums `streams` audio streams into one (see
+    speech_mix_args for why it is unnormalised and limited)."""
+    return f"amix=inputs={streams}:normalize=0,alimiter=limit=0.95:level=0"
+
+
 def speech_mix_args(src: Path, dst: Path, streams: int) -> list[str]:
     """ffmpeg argv: every audio stream of `src` mixed to 16 kHz mono WAV.
 
@@ -460,8 +473,7 @@ def speech_mix_args(src: Path, dst: Path, streams: int) -> list[str]:
         # added to itself goes past full scale and hard-clips in the s16 WAV
         # Whisper hears. The limiter, still in float, catches only those
         # peaks; level=0 stops it adding make-up gain to everything else.
-        mix = f"amix=inputs={streams}:normalize=0,alimiter=limit=0.95:level=0"
-        argv += ["-filter_complex", f"{inputs}{mix}[speech]"]
+        argv += ["-filter_complex", f"{inputs}{speech_mix(streams)}[speech]"]
         argv += ["-map", "[speech]"]
     else:
         argv += ["-map", "0:a:0"]

@@ -13,6 +13,12 @@ class PathValidationError(ValueError):
     """Raised when a path escapes the allowlist. Message is safe to display."""
 
 
+class PathLoopError(PathValidationError):
+    """A link in the path points back at itself, so the path leads nowhere.
+    A kind of `PathValidationError`, so every caller that refuses an escape
+    refuses this too."""
+
+
 def validate_library_root(candidate: str, media_root: Path) -> Path:
     path = Path(candidate)
     if not path.is_absolute():
@@ -31,8 +37,36 @@ def validate_library_root(candidate: str, media_root: Path) -> Path:
 
 def safe_join(root: Path, relative: str) -> Path:
     """Join a stored relative path to its library root, refusing escapes."""
-    joined = (root / relative).resolve()
-    resolved_root = root.resolve()
+    try:
+        joined = (root / relative).resolve()
+        resolved_root = root.resolve()
+    except RuntimeError as exc:
+        # Python 3.12 and older raise this for a link that points at itself
+        # (3.13 returns the path unresolved). It is an unusable path, not a
+        # fault in the caller, so it is refused like any other.
+        raise PathLoopError("Path holds a link that points at itself") from exc
     if joined != resolved_root and resolved_root not in joined.parents:
         raise PathValidationError("Path escapes the library root")
     return joined
+
+
+def relative_folder(value: str, what: str = "A folder", allow_empty: bool = False) -> str:
+    """`value` as a folder path relative to a library's root: forward
+    slashes, no leading or trailing slash, and no way out of the root.
+
+    Raises ValueError saying what is wrong (`what` names the setting, for
+    the message). A library setting holds this, and `safe_join` still checks
+    the joined path when it is used: this is the readable refusal at the
+    time of saving, not the guard.
+    """
+    cleaned = value.strip().replace("\\", "/").strip("/")
+    if not cleaned:
+        if allow_empty:
+            return ""
+        raise ValueError(f"{what} needs a name, relative to the library's root")
+    parts = cleaned.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"{what} must be a plain path inside the library, without '..'")
+    if any("\x00" in part for part in parts):
+        raise ValueError(f"{what} holds a character no folder name can")
+    return "/".join(parts)

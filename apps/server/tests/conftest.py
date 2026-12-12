@@ -7,8 +7,10 @@ tables on a separate loop would break under TestClient.
 
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+import structlog
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -61,3 +63,18 @@ def app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[FastAPI]:
 def client(app: FastAPI) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
         yield test_client
+
+
+# `configure_logging` asks structlog to cache each logger at its first use,
+# and a cached logger never reaches `capture_logs`. A test that started the
+# app before a test that reads a module's logs made the second one fail,
+# depending on the order they ran in. Under test nothing is cached.
+_configure = structlog.configure
+
+
+def _configure_without_cache(*args: Any, **kwargs: Any) -> None:
+    kwargs["cache_logger_on_first_use"] = False
+    _configure(*args, **kwargs)
+
+
+structlog.configure = _configure_without_cache

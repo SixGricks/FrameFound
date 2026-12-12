@@ -185,7 +185,7 @@ def test_the_media_engine_makes_proxies_at_constant_quality(
     assert ffmpeg.transcode_proxy(tmp_path / "a.mov", tmp_path / "a.mp4") == "h264_videotoolbox"
     argv = calls[0]
     assert argv[argv.index("-c:v") + 1] == "h264_videotoolbox"
-    assert argv[argv.index("-q:v") + 1] == str(ffmpeg.VIDEOTOOLBOX_QUALITY)
+    assert argv[argv.index("-q:v") + 1] == str(get_settings().proxy_videotoolbox_quality)
     assert "-b:v" not in argv  # constant quality, never a bitrate
     assert argv[argv.index("-allow_sw") + 1] == "0"  # never Apple's software encoder
     assert argv[-1] == str(tmp_path / "a.mp4")

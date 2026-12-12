@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.db.models import Asset, Derivative, Library
@@ -177,11 +177,72 @@ def _abs(data_dir: Path, derivative: Derivative) -> Path:
     return path
 
 
+def speech_path(data_dir: Path, asset_id: uuid.UUID) -> Path:
+    """Where a video's 16 kHz speech track waits between the proxy pass that
+    wrote it and the transcription that reads and then removes it."""
+    return data_dir / "tmp" / "speech" / f"{asset_id}.wav"
+
+
+SPEECH_KEPT_S = 7 * 24 * 3600
+
+
+def drop_stale_speech(folder: Path, now: float | None = None) -> int:
+    """Remove speech tracks nobody came for: transcription was switched off
+    in between, or runs on another machine that reads the original itself.
+    These are scratch files this program wrote; a week is far longer than
+    any queue. Returns how many went."""
+    import time
+
+    cutoff = (time.time() if now is None else now) - SPEECH_KEPT_S
+    gone = 0
+    try:
+        waiting = list(folder.iterdir())
+    except OSError:
+        return 0
+    for path in waiting:
+        try:
+            if path.suffix in (".wav", ".part") and path.stat().st_mtime < cutoff:
+                path.unlink()
+                gone += 1
+        except OSError:
+            continue
+    return gone
+
+
+def is_sound_only(asset: Asset) -> bool:
+    """A file catalogued as video by its name that holds sound and no
+    picture: a voice memo saved as .mp4, a sound-only .mov. Said only when
+    the probe read a sound codec; with neither codec the probe did not run,
+    and nothing is known about the file. Never of Blackmagic RAW, whose
+    picture ffprobe cannot name where no BRAW decoder is installed."""
+    return (
+        asset.media_type == "video"
+        and asset.extension != "braw"
+        and asset.video_codec is None
+        and asset.audio_codec is not None
+    )
+
+
 async def generate_visuals(db: AsyncSession, data_dir: Path, asset: Asset, source: Path) -> None:
-    """Thumbnail/preview (image), poster+thumbnail (video), waveform (audio)."""
+    """Thumbnail/preview (image), poster+thumbnail (video), waveform (audio,
+    and a video file with sound and no picture)."""
     import asyncio
 
     ensure_space(data_dir)
+
+    sound = asset.media_type == "audio" or is_sound_only(asset)
+    if sound and asset.media_type == "video":
+        # No poster can be made from a file with no picture, and a failed
+        # one made thumbnails look like a failing stage for a healthy file
+        # (processing/health.py). One an earlier release left is taken off
+        # the row; a failed derivative has no file behind it.
+        await db.execute(
+            delete(Derivative).where(
+                Derivative.asset_id == asset.id,
+                Derivative.kind.in_(("poster", "thumbnail")),
+                Derivative.status == "failed",
+            )
+        )
 
     if asset.media_type == "image":
         for kind, edge in (("thumbnail", THUMBNAIL_EDGE), ("preview", PREVIEW_EDGE)):
@@ -192,6 +253,15 @@ async def generate_visuals(db: AsyncSession, data_dir: Path, asset: Asset, sourc
                 await _finish(db, derivative, target, size_hint=size)
             except ThumbnailError as err:
                 await _fail(db, derivative, str(err))
+
+    elif sound:
+        derivative = await _upsert(db, asset.id, "waveform", "png")
+        target = _abs(data_dir, derivative)
+        try:
+            await asyncio.to_thread(ffmpeg.render_waveform, source, target)
+            await _finish(db, derivative, target)
+        except ffmpeg.FfmpegError as err:
+            await _fail(db, derivative, str(err))
 
     elif asset.media_type == "video" and asset.extension == "braw":
         from framefound.processing.braw import braw_decoder, extract_poster_braw
@@ -246,19 +316,17 @@ async def generate_visuals(db: AsyncSession, data_dir: Path, asset: Asset, sourc
         except ThumbnailError as err:
             await _fail(db, thumb, str(err))
 
-    elif asset.media_type == "audio":
-        derivative = await _upsert(db, asset.id, "waveform", "png")
-        target = _abs(data_dir, derivative)
-        try:
-            await asyncio.to_thread(ffmpeg.render_waveform, source, target)
-            await _finish(db, derivative, target)
-        except ffmpeg.FfmpegError as err:
-            await _fail(db, derivative, str(err))
-
 
 async def generate_video_proxy(
-    db: AsyncSession, data_dir: Path, asset: Asset, library: Library, source: Path
+    db: AsyncSession,
+    data_dir: Path,
+    asset: Asset,
+    library: Library,
+    source: Path,
+    speech: bool = False,
 ) -> None:
+    """`speech` also writes the file's 16 kHz speech track (speech_path) in
+    the same run, for the transcription that follows a new file's proxy."""
     import asyncio
 
     # Before the row is touched: a store that is away must not turn a ready
@@ -271,10 +339,31 @@ async def generate_video_proxy(
         # Full-clip BRAW decode on CPU is impractical; revisit in the GPU phase.
         await _fail(db, derivative, "BRAW proxies arrive with the GPU upgrade")
         return
+    # The same read of the original also writes the track transcription
+    # listens to, so the file is not fetched a second time for its words.
+    wav: Path | None = None
+    streams = 0
+    if speech and library.transcribe_enabled and asset.audio_codec is not None:
+        streams = await asyncio.to_thread(ffmpeg.audio_stream_count, source)
+        if streams >= 1:
+            wav = speech_path(data_dir, asset.id)
+            wav.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(drop_stale_speech, wav.parent)
+    making = wav.with_name(wav.name + ".part") if wav is not None else None
     try:
-        codec = await asyncio.to_thread(
-            ffmpeg.transcode_proxy, source, target, library.proxy_resolution
-        )
+        if making is None:
+            codec = await asyncio.to_thread(
+                ffmpeg.transcode_proxy, source, target, library.proxy_resolution
+            )
+        else:
+            codec = await asyncio.to_thread(
+                ffmpeg.transcode_proxy, source, target, library.proxy_resolution, making, streams
+            )
+        if making is not None and wav is not None:
+            if making.is_file() and making.stat().st_size > 0:
+                making.replace(wav)
+            else:
+                making.unlink(missing_ok=True)
         placed = stores.derivative_path(data_dir, derivative.relative_path)
         if placed != target:
             # A transcode can run for hours, and proxies were moved to another
@@ -289,3 +378,8 @@ async def generate_video_proxy(
         log.info("proxy.generated", asset_id=str(asset.id), codec=codec)
     except ffmpeg.FfmpegError as err:
         await _fail(db, derivative, str(err))
+    finally:
+        # Half a speech track (ffmpeg failed, ran out of time, was stopped)
+        # is never left where transcription would take it for a whole one.
+        if making is not None:
+            making.unlink(missing_ok=True)

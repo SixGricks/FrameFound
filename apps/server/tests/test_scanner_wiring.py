@@ -98,3 +98,45 @@ def test_a_failure_in_the_loop_is_logged_rather_than_fatal() -> None:
     path has to be loud."""
     source = _main_source()
     assert "scanner.loop_error" in source
+
+
+# --- taking in new files --------------------------------------------------------
+
+
+def _source_of(name: str) -> str:
+    return inspect.getsource(getattr(scanner, name))
+
+
+def test_the_loop_takes_in_new_files_on_every_pass() -> None:
+    """New files in `To Sort` waited for somebody to press Scan now. The pass
+    that lists the hot folders and the drain that catalogues what it found
+    are one step, and the loop has to take it."""
+    assert "_take_in_new_files" in _called_names(_main_source())
+
+
+def test_taking_in_new_files_lists_the_hot_folders_and_then_drains() -> None:
+    called = _called_names(_source_of("_take_in_new_files"))
+    assert {"poll_if_due", "_drain_watch_queue"} <= called, (
+        "a pass that only lists, or only drains, catalogues nothing new"
+    )
+
+
+def test_a_running_scan_is_handed_the_same_step() -> None:
+    """A scan of a large share holds the loop for hours. Unless it is given
+    the step to take between its batches, hot folders stop for as long as a
+    scan runs, which is when most new footage is arriving."""
+    tree = ast.parse(_main_source().strip())
+    handed = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_run_pending_scans"
+        and any(isinstance(arg, ast.Name) and arg.id == "between_batches" for arg in node.args)
+    ]
+    assert handed, "_run_pending_scans is called without the between-batches step"
+    assert "between_batches=between_batches" in _source_of("_run_pending_scans")
+
+
+def test_the_hot_folder_interval_comes_from_the_setting() -> None:
+    assert "hot_folder_seconds" in _main_source()

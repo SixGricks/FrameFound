@@ -170,17 +170,22 @@ def has_audio(asset: Asset) -> bool:
 
 
 def majority_rate(spans: Sequence[tuple[float | None, float]]) -> float | None:
-    """The frame rate that covers the most seconds of a cut, from (fps,
+    """The editing rate that covers the most seconds of a cut, from (fps,
     seconds) per piece; None when no piece has a rate (all photographs).
 
     Left to itself the timeline takes its rate from the first video piece,
-    so one 59.94 opener would set a cut shot mostly at 29.97 at the wrong
-    rate. Rates that differ only past the second decimal (29.97 and
-    29.97003) are one rate; a tie goes to the one that came first.
+    so one 23.976 opener would set a cut shot mostly at 29.97 at the wrong
+    rate. Each piece counts at the rate it is edited at (`fcp7.editing_rate`):
+    59.94 drone footage and a 29.97 interview are one 29.97 timeline, and a
+    cut made only of 59.94 clips is a 29.97 one too, never 59.94, which
+    Premiere imports at double length. Rates that differ only past the
+    second decimal (29.97 and 29.97003) are one rate; a tie goes to the one
+    that came first.
     """
     seconds: dict[float, float] = {}
     first: dict[float, float] = {}
-    for fps, length in spans:
+    for probed, length in spans:
+        fps = fcp7.editing_fps(probed)
         if fps is None or fps <= 0:
             continue
         key = round(fps, 2)
@@ -217,7 +222,8 @@ async def build_rough_cut(
 
     Every refusal is a `CutError` whose message is the sentence the
     connector has always answered with. `sequence_fps` sets the timeline's
-    rate; left out, the first video piece sets it, as it always has.
+    rate; left out, the first video piece sets it, at the rate that piece is
+    edited at (29.97 for a 59.94 clip).
     History is a record, not the product, so a failure to write it is
     logged and the timeline still comes back with `recorded` false; unless
     `must_record`, for a caller whose product *is* the record (a local
@@ -276,23 +282,27 @@ async def build_rough_cut(
             width=asset.width,
             height=asset.height,
             has_audio=has_audio(asset),
+            frame_count=asset.frame_count,
         )
         if asset.media_type == "image":
             hold = (cut.out_s - cut.in_s) if cut.out_s is not None else still_s
             built.append(fcp7.Cut(clip, 0.0, max(0.5, hold), is_still=True, note=note))
             continue
-        out_s = cut.out_s if cut.out_s is not None else (asset.duration_s or cut.in_s)
-        if asset.duration_s is not None:
-            out_s = min(out_s, asset.duration_s)
+        # Where the picture ends, which is before the container's duration
+        # when its audio runs on: an out point past it would be recorded in
+        # history as footage that is not there.
+        end_s = fcp7.picture_end_s(clip)
+        out_s = cut.out_s if cut.out_s is not None else (end_s or cut.in_s)
+        if end_s is not None:
+            out_s = min(out_s, end_s)
         if out_s <= cut.in_s:
             raise CutError(
                 f"{asset.filename}: out_s ({out_s:g}) must be after in_s ({cut.in_s:g})"
-                + (f"; the clip is {asset.duration_s:g}s long" if asset.duration_s else "")
+                + (f"; the clip is {end_s:g}s long" if end_s else "")
             )
         built.append(fcp7.Cut(clip, cut.in_s, out_s, note=note))
 
-    # None (the connector's case) leaves the rate to the first video piece,
-    # so its timelines stay byte for byte what they were.
+    # None (the connector's case) leaves the rate to the first video piece.
     xml = fcp7.build_sequence(title.strip() or DEFAULT_TITLE, built, fps=sequence_fps)
     total = sum(c.out_s - c.in_s for c in built)
     recorded = False
@@ -394,7 +404,7 @@ async def rebuild(db: AsyncSession, cut: Cut, *, profile: str | None) -> Rebuilt
     A piece whose clip has since been deleted is left out and named; one
     whose clip is merely off the share is written (it relinks once the
     share is back) and named. The timeline runs at the rate most of the
-    footage was shot at, so a short 59.94 opener does not set it.
+    footage is edited at, so a short 23.976 opener does not set it.
     """
     pieces = (
         (

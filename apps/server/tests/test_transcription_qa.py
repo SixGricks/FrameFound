@@ -54,7 +54,7 @@ class FakeProvider:
         self.result = SPEECH
         self.heard: list[Path] = []
 
-    def transcribe(self, source: Path) -> TranscriptionResult:
+    def transcribe(self, source: Path, hints: str | None = None) -> TranscriptionResult:
         self.heard.append(source)
         return self.result
 
