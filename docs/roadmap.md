@@ -143,13 +143,13 @@ been run on the live catalogue; both wait for the owner.
   worker looks for a moved file ([mac.md](mac.md#new-footage-and-timelines),
   `.env.example`). The defaults need no change.
 - Checks, on the final code, on Linux: ruff and mypy clean. The server
-  suite on SQLite: 4,260 passed and 1 failed. The failure is an
+  suite on SQLite: 4,613 passed and 1 failed. The failure is an
   audio-level test
   (`test_transcription_qa.py::test_a_mic_and_its_safety_copy_do_not_clip`)
   that fails the same way on the commit before this work, on that
   machine's ffmpeg 6.1.1, so it is not from this change; it is still to
   be looked at. The web app's type check, its lint rules (ESLint run
-  directly, not through `next lint`) and its 798 tests pass on the final
+  directly, not through `next lint`) and its 815 tests pass on the final
   commit. The production build passed when the pages were written and
   was not run again on the final commit.
 
