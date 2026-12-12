@@ -772,14 +772,23 @@ async def _requeue_missing_visuals(db: AsyncSession) -> None:
         )
 
     # A video with sound and no picture (a voice memo saved as .mp4) never
-    # gets a thumbnail, so it is not asked for one on every pass.
+    # gets a thumbnail: what it is owed is a waveform, and once it has one
+    # it is not asked again on every pass.
     sound_only = (
         (Asset.media_type == "video")
         & Asset.video_codec.is_(None)
         & Asset.audio_codec.is_not(None)
         & (Asset.extension != "braw")
     )
-    need_thumb = await ids(~has_thumb, ~sound_only, settled("generate_derivatives"))
+    has_waveform = exists().where(
+        Derivative.asset_id == Asset.id,
+        Derivative.kind == "waveform",
+        Derivative.status == "ready",
+    )
+    need_thumb = await ids(
+        (~sound_only & ~has_thumb) | (sound_only & ~has_waveform),
+        settled("generate_derivatives"),
+    )
     # A thumbnail first: stills are sampled from it, and so is the fallback
     # frame for video no decoder here can read.
     need_frames = await ids(has_thumb, ~has_frames, settled("sample_frames"))

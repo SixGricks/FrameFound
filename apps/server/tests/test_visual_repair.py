@@ -141,16 +141,31 @@ async def test_a_video_with_sound_and_no_picture_is_not_asked_for_a_thumbnail(
     db: AsyncSession, queued: dict[str, list[str]], tmp_path: Path
 ) -> None:
     """A voice memo saved as .mp4 never gets a thumbnail, so every pass
-    queued it again. A clip the probe has not read yet, and Blackmagic RAW,
-    whose picture ffprobe cannot name, are still asked."""
+    queued it again. It is owed a waveform, and with one it is left alone.
+    A clip the probe has not read yet, and Blackmagic RAW, whose picture
+    ffprobe cannot name, are still asked."""
     library = await _library(db, tmp_path / "lib")
-    await _asset(db, library, "memo.mp4", media_type="video", audio_codec="aac")
+    memo = await _asset(db, library, "memo.mp4", media_type="video", audio_codec="aac")
+    waveform = _thumb(memo)
+    waveform.kind = "waveform"
+    db.add(waveform)
     unread = await _asset(db, library, "unread.mp4", media_type="video")
     braw = await _asset(db, library, "a001.braw", media_type="video", audio_codec="pcm_s24le")
     await db.commit()
 
     await scanner._requeue_missing_visuals(db)
     assert sorted(queued["thumbs"]) == sorted([str(unread.id), str(braw.id)])
+
+
+async def test_a_sound_only_video_without_its_waveform_is_asked_for_one(
+    db: AsyncSession, queued: dict[str, list[str]], tmp_path: Path
+) -> None:
+    library = await _library(db, tmp_path / "lib")
+    memo = await _asset(db, library, "memo.mp4", media_type="video", audio_codec="aac")
+    await db.commit()
+
+    await scanner._requeue_missing_visuals(db)
+    assert queued["thumbs"] == [str(memo.id)]
 
 
 async def test_frames_without_vectors_are_embedded(
