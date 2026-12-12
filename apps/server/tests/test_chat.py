@@ -334,9 +334,24 @@ async def test_the_panel_has_every_connector_tool_and_can_be_given_its_own(
 
 
 def test_only_what_changes_the_catalogue_or_spends_asks_first() -> None:
-    assert {"decide_tag", "decide_tags", "start_api_review", "scan"} == tools.CONFIRM_FIRST
+    assert {
+        "decide_tag",
+        "decide_tags",
+        "start_api_review",
+        "scan",
+        "correct_transcript",
+    } == tools.CONFIRM_FIRST
     for name in ("propose_tags", "build_rough_cut", "build_selects", "find_media", "view_media"):
         assert not tools.needs_confirm(name), name
+    fix = {"id": "1704c870", "find": "Malik", "replace": "Mallick"}
+    assert tools.needs_confirm("correct_transcript")
+    assert tools.describe("correct_transcript", fix) == (
+        "Check what changing “Malik” to “Mallick” in the transcript of item 1704c870 "
+        "would change (changes nothing)"
+    )
+    assert tools.describe("correct_transcript", {**fix, "apply": True, "remember": True}) == (
+        "Change “Malik” to “Mallick” in the transcript of item 1704c870 and add it to the glossary"
+    )
     assert tools.describe("decide_tag", {"id": "1704c870", "tag": "Barn", "accept": True}) == (
         "Confirm the tag “Barn” on item 1704c870"
     )

@@ -65,7 +65,9 @@ log = structlog.get_logger()
 # queue, which is where a yes or no is asked for anyway. Nor are the
 # timeline builders: they write cut history, not the catalogue. `scan` is:
 # it sets the server to reading a share, and one scan runs at a time.
-CONFIRM_FIRST = frozenset({"decide_tag", "decide_tags", "start_api_review", "scan"})
+CONFIRM_FIRST = frozenset(
+    {"decide_tag", "decide_tags", "start_api_review", "scan", "correct_transcript"}
+)
 
 # tool -> the field of its answer that is a whole file for the operator.
 ARTIFACT_FIELDS = {"build_rough_cut": "xml", "build_selects": "xml"}
@@ -248,6 +250,13 @@ def _describe(name: str, args: dict[str, Any]) -> str:
     own = CHAT_ONLY.get(name)
     if own is not None and own.describe is not None:
         return own.describe(args)
+    if name == "correct_transcript":
+        pair = f"“{args.get('find', '?')}” to “{args.get('replace', '?')}”"
+        where = f"in the transcript of item {args.get('id', '?')}"
+        if not args.get("apply"):
+            return f"Check what changing {pair} {where} would change (changes nothing)"
+        also = " and add it to the glossary" if args.get("remember") else ""
+        return f"Change {pair} {where}{also}"
     if name == "decide_tag":
         verb = "Confirm" if args.get("accept") else "Reject"
         return f"{verb} the tag “{args.get('tag', '?')}” on item {args.get('id', '?')}"
