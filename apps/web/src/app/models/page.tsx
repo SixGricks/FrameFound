@@ -28,6 +28,7 @@ import ModelsCompare, { ModelsCompareSaved } from "@/components/ModelsCompare";
 import ModelsInstalled from "@/components/ModelsInstalled";
 import ModelsLooking from "@/components/ModelsLooking";
 import ModelsPublishers from "@/components/ModelsPublishers";
+import ModelsRedo from "@/components/ModelsRedo";
 import ModelsRoles from "@/components/ModelsRoles";
 import ModelsRuntimes from "@/components/ModelsRuntimes";
 import ModelsSharing from "@/components/ModelsSharing";
@@ -306,6 +307,7 @@ export default function ModelsPage() {
         </div>
         {saidIn("speech")}
         <ModelsSpeech overview={overview} act={act} busy={busy} />
+        <ModelsRedo overview={overview} act={act} busy={busy} />
       </section>
 
       <section id="publishers" className="secsection">

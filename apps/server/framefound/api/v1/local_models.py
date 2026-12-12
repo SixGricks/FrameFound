@@ -42,12 +42,20 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framefound.ai import speech_engine
+from framefound.ai import speech_engine, speech_redo
 from framefound.auth import service as auth_service
 from framefound.auth.crypto import SecretUnavailable
 from framefound.auth.deps import CurrentUser, DbDep, client_ip, require_admin
 from framefound.config import Settings
-from framefound.db.models import Asset, LocalAiJob, LocalAiRole, LocalModel, User, catalogued
+from framefound.db.models import (
+    Asset,
+    Library,
+    LocalAiJob,
+    LocalAiRole,
+    LocalModel,
+    User,
+    catalogued,
+)
 from framefound.local_models import (
     ROLE_TITLES,
     ROLES,
@@ -128,6 +136,9 @@ BAD_SPEECH_ON = "Speech to text runs on Automatic, the processor or the graphics
 NO_SUCH_SPEECH_MODEL = "That model is not in the list any more."
 SPEECH_TRY_WAITING = "A try of speech to text is already waiting."
 SPEECH_SUBJECT = "speech to text"
+REDO_RUNNING = "Transcripts are already being redone. Cancel that run first."
+NOTHING_TO_REDO = "No transcript would be redone: none was written by another model."
+NO_SUCH_LIBRARY = "That library is no longer there."
 TOKEN_SPACES = "That does not look like a token (it has spaces in it)."  # noqa: S105 - a sentence about a token, not one
 TOKEN_TOO_LONG = "That does not look like a token (it is longer than 300 characters)."  # noqa: S105 - a sentence about a token, not one
 TOKEN_ODD = "That does not look like a token (it has characters a token never has)."  # noqa: S105 - a sentence about a token, not one
@@ -445,6 +456,43 @@ class SpeechOut(_Out):
     reason: str
     # The newest "Try it on a sample", if there has been one.
     test: TestOut | None = None
+    # The newest "Redo transcripts" run, if there has been one.
+    redo: JobOut | None = None
+    # What that run ended with: how many were redone, how many could not be.
+    redo_result: dict[str, Any] | None = None
+
+
+class RedoLibrary(_Out):
+    name: str
+    clips: int
+
+
+class RedoReport(_Out):
+    """What "Redo transcripts" would do tonight. Nothing is changed by asking."""
+
+    # What a redone transcript would be written by, and on which engine.
+    written_by: str
+    engine: Literal["processor", "cuda", "mlx"]
+    reason: str
+    clips: int
+    audio_seconds: float
+    # From the newest try of that model; None when none has been run.
+    estimated_seconds: float | None
+    # Left alone, and why.
+    already: int
+    corrected: int
+    sidecar: int
+    offline: int
+    libraries: list[RedoLibrary]
+    # When it would start: None when the overnight window is open, or there is none.
+    starts_at: datetime | None
+
+
+class RedoBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    library_id: uuid.UUID | None = None
+    include_corrected: bool = False
 
 
 class Overview(_Out):
@@ -1541,11 +1589,52 @@ async def _speech_out(db: AsyncSession, deps: Deps, *, admin: bool, now: datetim
         .limit(1)
         .execution_options(populate_existing=True)
     )
+    redo = await db.scalar(
+        select(LocalAiJob)
+        .where(LocalAiJob.kind == speech_redo.KIND)
+        .order_by(LocalAiJob.created_at.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    emails = await _emails(db, {redo.requested_by} if redo and redo.requested_by else set())
     return SpeechOut(
         engine=choice.engine,
         reason=choice.reason,
         test=None if newest is None else shown_test(newest, admin=admin, now=now),
+        redo=None if redo is None else _job_out(redo, admin=admin, now=now, emails=emails),
+        redo_result=redo.result if redo is not None and isinstance(redo.result, dict) else None,
     )
+
+
+async def _redo_report(
+    db: AsyncSession, deps: Deps, library_id: uuid.UUID | None, include_corrected: bool
+) -> tuple[speech_redo.Report, datetime | None]:
+    """The report, and when the run would start (None: at once)."""
+    if library_id is not None and await db.get(Library, library_id) is None:
+        raise HTTPException(404, NO_SUCH_LIBRARY)
+    now = deps.now()
+    at = speech_redo.tonight(now, (await load_config(db)).budgets())
+    choice = await speech_redo.target(
+        db,
+        deps.settings,
+        at,
+        known=deps.kinds,
+        system=deps.system or None,
+        machine=deps.machine or None,
+    )
+    found = await speech_redo.report(
+        db,
+        speech_engine.written_by(choice, deps.settings),
+        engine=choice.engine,
+        reason=choice.reason,
+        library_id=library_id,
+        include_corrected=include_corrected,
+    )
+    return found, None if at == now else at
+
+
+def _redo_out(found: speech_redo.Report, starts: datetime | None) -> RedoReport:
+    return RedoReport(**found.out(), starts_at=None if starts is None else starts.astimezone(UTC))
 
 
 # --- 6.2 settings ---------------------------------------------------------------------
@@ -2578,6 +2667,70 @@ async def try_speech(request: Request, user: CurrentUser, db: DbDep, deps: Chang
     if shown is None:
         raise HTTPException(404, NO_SUCH_JOB)
     return shown_test(shown, admin=True, now=deps.now())
+
+
+@router.get("/speech/redo", response_model=RedoReport)
+async def redo_report(
+    _user: CurrentUser,
+    db: DbDep,
+    deps: DepsDep,
+    library_id: uuid.UUID | None = None,
+    include_corrected: bool = False,
+) -> RedoReport:
+    """What "Redo transcripts" would do: the clips whose transcript was
+    written by another model than tonight's settings give, their hours of
+    sound, how long it should take, and what is left alone. Changes nothing."""
+    found, starts = await _redo_report(db, deps, library_id, include_corrected)
+    return _redo_out(found, starts)
+
+
+@router.post(
+    "/speech/redo", response_model=RedoReport, status_code=202, dependencies=[require_admin]
+)
+async def redo_transcripts(
+    body: RedoBody, request: Request, user: CurrentUser, db: DbDep, deps: Changing
+) -> RedoReport:
+    """Redo those transcripts overnight. Each old transcript stays until its
+    new one is saved; one that fails keeps the old. Cancel stops the run
+    (the few clips already handed to the worker are still finished)."""
+    found, starts = await _redo_report(db, deps, body.library_id, body.include_corrected)
+    if not found.clips:
+        raise HTTPException(409, NOTHING_TO_REDO)
+    try:
+        job = await jobs.create(
+            db,
+            speech_redo.KIND,
+            subject=speech_redo.SUBJECT,
+            priority=9,
+            user_id=user.id,
+            payload={
+                "written_by": found.written_by,
+                "include_corrected": body.include_corrected,
+                "library_id": None if body.library_id is None else str(body.library_id),
+            },
+        )
+    except jobs.JobRefused:
+        raise HTTPException(409, REDO_RUNNING) from None
+    job_id = job.id
+    await db.commit()
+    if not await _wake(deps.settings):
+        await db.execute(delete(LocalAiJob).where(LocalAiJob.id == job_id))
+        await db.commit()
+        raise HTTPException(503, QUEUE_DOWN)
+    await auth_service.audit(
+        db,
+        "local_models.transcripts_redo",
+        actor_user_id=user.id,
+        ip=client_ip(request),
+        detail={
+            "clips": found.clips,
+            "written_by": found.written_by,
+            "include_corrected": body.include_corrected,
+            "library_id": None if body.library_id is None else str(body.library_id),
+        },
+    )
+    await db.commit()
+    return _redo_out(found, starts)
 
 
 @functools.cache

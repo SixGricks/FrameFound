@@ -1063,6 +1063,16 @@ first thirty seconds of a file, though the glossary's fixes are applied to
 the whole transcript afterwards. The processor's own model is still
 `FRAMEFOUND_WHISPER_MODEL` in `framefound.env`.
 
+**Redoing old transcripts.** Under the same section, "Redo transcripts
+with this model" makes transcripts again that an older model wrote. Press
+**See what would be redone** first: it counts the clips and the hours of
+sound, says how long it should take (after one Try it on a sample), and
+changes nothing. **Redo them overnight** starts the run, which works only
+inside the overnight window, a few clips at a time, and carries on the
+next night. Transcripts corrected by hand are left unless the box is
+ticked; **Cancel the run** stops it and keeps what was already redone.
+For one clip, Reprocess on the clip's page is quicker.
+
 ## Known limits
 
 - **Run on one Mac so far, and only in part** (the status note at the top

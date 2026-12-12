@@ -1,6 +1,6 @@
 # ADR-0027: Speech-to-text engines chosen in the UI; one transcript format; the graphics chip only when the memory budget has room
 
-- Status: Accepted in part (engines and settings built 2026-12-12; the benchmark and "Redo transcripts" are not)
+- Status: Accepted in part (engines, settings and "Redo transcripts" built 2026-12-12; the benchmark is not)
 - Date: 2026-12-12
 
 ## Context
@@ -89,3 +89,25 @@ timestamps; this decides how the engines sit together.
   A speech model is read from the model library where that is, with no
   copy kept on this machine when the library is on a share. The benchmark
   table and "Redo transcripts" are the second pull request.
+
+## As built (2026-12-12, "Redo transcripts")
+- **The report and the run are separate requests.** The report counts
+  transcripts not written by what tonight's settings would write, and is
+  what the run then works through. The estimate is the sound's length
+  divided by the speed the newest "Try it on a sample" of that model
+  measured; with no try there is no estimate.
+- **The run is a job that listens to nothing.** Inside the overnight
+  window it gives the transcription worker ten clips, comes back in five
+  minutes, and gives ten more once the queue is empty. Outside the window
+  it waits for the next one. So the one transcription worker stays the
+  only thing that listens, and a clip that arrives overnight waits behind
+  ten at most.
+- **That model or nothing.** Each clip is handed over with the name of
+  the model it must be written by. If the worker's choice at that moment
+  is another engine, the clip is left and tried again later, and there is
+  no processor behind the graphics chip for a redo.
+- **What ends a clip's turn:** a new transcript; a failure (the old
+  transcript stays and the run does not come back to it); or three turns
+  without a new transcript.
+- "Written beside the old" is one database transaction: the old rows are
+  deleted and the new written together, after the listening has finished.
