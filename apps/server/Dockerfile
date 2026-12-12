@@ -3,7 +3,12 @@
 FROM python:3.12-slim AS base
 
 # Media probing/processing binaries (invoked as subprocesses, never linked).
-RUN apt-get update \
+# CI keeps this layer in its build cache, so a security update to one of
+# these packages is not picked up until the layer is rebuilt. Change the
+# date to rebuild it (the image scan failing on a fixed CVE is the sign).
+ARG APT_REFRESH=2026-12-12
+RUN echo "packages as of ${APT_REFRESH}" \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg libimage-exiftool-perl curl \
     && rm -rf /var/lib/apt/lists/*
 
