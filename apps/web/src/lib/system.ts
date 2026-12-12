@@ -44,7 +44,12 @@ export function updateBlocked(report: UpdateReport): string {
       "Set them aside in Terminal (the update command says how), then update."
     );
   }
-  if (standing.checked_at !== null && standing.behind === 0) return "Nothing to update.";
+  // An update that failed after pulling leaves nothing newer to fetch and an
+  // install half done: the button has to stay, to finish it.
+  const unfinished = run.state === "failed" || run.state === "stopped";
+  if (standing.checked_at !== null && standing.behind === 0 && !unfinished) {
+    return "Nothing to update.";
+  }
   return "";
 }
 
@@ -60,7 +65,7 @@ export function runLine(report: UpdateReport, restarting: boolean): string {
         ? `The last update finished: ${run.from_commit} to ${run.to_commit}.`
         : "The last update finished. There was nothing newer to install.";
     case "failed":
-      return "The last update did not finish. What it said is below.";
+      return "The last update did not finish. What it said is below. Update runs it again.";
     case "stopped":
       return "The last update stopped part way (the Mac restarted, or it was stopped). Update again.";
     default:

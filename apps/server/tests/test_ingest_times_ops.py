@@ -298,3 +298,25 @@ async def test_nothing_is_written_and_a_wrong_name_or_date_gets_a_next_step(
         await tool.measure(db, library_name="GELCO", captured_on="Dec 10")
     with pytest.raises(tool.CannotReport, match="--indexed-after 'soon' is not a date or a time"):
         await tool.measure(db, library_name="GELCO", indexed_after="soon")
+
+
+async def test_a_large_batch_is_measured_in_one_pass(db: AsyncSession) -> None:
+    """Each file's last finish was found by reading every job again for
+    every file: 2,000 files with nine stages each took over nine seconds,
+    on the API's event loop. One pass now; this many must be quick."""
+    import time
+
+    gelco = await _library(db)
+    for index in range(1500):
+        clip = await _file(db, gelco, f"Batch/CLIP_{index:04d}.MP4")
+        for stage in tool.STAGES:
+            db.add(_job(clip, stage, 5))
+    await db.commit()
+
+    began = time.perf_counter()
+    report = await tool.measure(db, library_name="GELCO")
+    took = time.perf_counter() - began
+    [videos] = report.kinds
+    assert videos.files == 1500 and videos.to_done_median_s == 65
+    print(f"measured in {took:.2f} s")
+    assert took < 4, f"{took:.1f} s for 1,500 files"

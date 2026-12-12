@@ -118,8 +118,11 @@ def test_the_update_is_started_as_its_own_program_in_its_own_session(
 
     def spawn(argv: list[str], **how: Any) -> SimpleNamespace:
         asked.append((argv, how))
-        return SimpleNamespace(pid=os.getpid())  # a process that is there
+        # The record is whole before the program exists: it reads this.
+        seen.append(updater._read(updater.state_file(install.layout)))
+        return SimpleNamespace(pid=os.getpid())
 
+    seen: list[dict[str, Any]] = []
     run = updater.start(install.layout, spawn=spawn)
     [(argv, how)] = asked
     assert argv == [str(install.layout.python), "-m", "framefound.native.updater"]
@@ -129,6 +132,7 @@ def test_the_update_is_started_as_its_own_program_in_its_own_session(
     assert how["stdin"] == subprocess.DEVNULL
     assert run.state == "running"
     assert run.from_commit == git(install.source, "rev-parse", "--short", "HEAD")
+    assert seen[0]["from_commit"] == run.from_commit and seen[0]["pid"] is None
 
     with pytest.raises(updater.CannotUpdate, match="already running"):
         updater.start(install.layout, spawn=spawn)
@@ -167,7 +171,7 @@ def test_an_update_that_fails_shows_the_end_of_what_it_said(install: SimpleNames
         out.write("The update stopped before anything was changed.\n")
     updater._write(
         updater.state_file(install.layout),
-        {"pid": 1, "started_at": "2026-12-12T18:00:00+00:00", "log_from": started},
+        {"pid": None, "started_at": "2026-12-12T18:00:00+00:00", "log_from": started},
     )
 
     def call(_argv: list[str], **_how: Any) -> SimpleNamespace:
@@ -191,6 +195,41 @@ def test_an_update_that_vanished_part_way_is_not_shown_as_running(
     assert updater.last_run(install.layout).state == "stopped"
     # And it does not block the next one.
     updater.start(install.layout, spawn=lambda *_a, **_k: SimpleNamespace(pid=os.getpid()))
+
+
+def test_a_new_run_carries_nothing_over_from_the_one_before(install: SimpleNamespace) -> None:
+    """The last run finished and failed. The next one's program must start
+    from the record written for it, not inherit that ending, and a start
+    that the system refuses is an ending of its own."""
+    updater._write(
+        updater.state_file(install.layout),
+        {"pid": 1, "started_at": "2026-12-01T10:00:00+00:00", "finished_at": "x", "exit_code": 1},
+    )
+
+    def spawn(_argv: list[str], **_how: Any) -> SimpleNamespace:
+        # The program, run to its end before the starter gets a word in.
+        code = updater.run(install.layout, call=lambda *_a, **_k: SimpleNamespace(returncode=0))
+        assert code == 0
+        return SimpleNamespace(pid=os.getpid())
+
+    run = updater.start(install.layout, spawn=spawn)
+    assert run.state == "succeeded"  # not overwritten by the start
+    assert run.started_at != "2026-12-01T10:00:00+00:00"
+
+    def refused(_argv: list[str], **_how: Any) -> SimpleNamespace:
+        raise OSError(8, "Exec format error")
+
+    with pytest.raises(updater.CannotUpdate, match="could not be started"):
+        updater.start(install.layout, spawn=refused)
+    assert updater.last_run(install.layout).state == "failed"
+
+
+def test_a_start_whose_program_never_spoke_stops_counting_as_running(
+    install: SimpleNamespace,
+) -> None:
+    long_ago = (datetime.now(UTC) - timedelta(minutes=5)).isoformat(timespec="seconds")
+    updater._write(updater.state_file(install.layout), {"pid": None, "started_at": long_ago})
+    assert updater.last_run(install.layout).state == "stopped"
 
 
 # --- the page's side -------------------------------------------------------------------

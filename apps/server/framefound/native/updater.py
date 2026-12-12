@@ -32,6 +32,9 @@ TAIL_BYTES = 6000
 # The releases named on the page before "and N more".
 CHANGES_SHOWN = 20
 FETCH_TIMEOUT_S = 60.0
+# How long a run that was asked for is taken to be running before its
+# program has said so itself.
+STARTING_S = 60.0
 
 
 class CannotUpdate(Exception):
@@ -188,7 +191,7 @@ def last_run(layout: Layout) -> Run:
         return Run()
     if record.get("finished_at"):
         state = "succeeded" if record.get("exit_code") == 0 else "failed"
-    elif _alive(record.get("pid")):
+    elif _alive(record.get("pid")) or _starting(record):
         state = "running"
     else:
         # Started, never finished, and no longer there: the Mac was
@@ -204,8 +207,25 @@ def last_run(layout: Layout) -> Run:
     )
 
 
+def _starting(record: dict[str, Any]) -> bool:
+    """Whether the record is of a run asked for moments ago whose program
+    has not yet written its own pid: running, as far as anyone can tell."""
+    if record.get("pid") is not None:
+        return False
+    try:
+        began = datetime.fromisoformat(str(record.get("started_at")))
+    except ValueError:
+        return False
+    return (datetime.now(UTC) - began).total_seconds() < STARTING_S
+
+
 def start(layout: Layout, *, spawn: Callable[..., Any] = subprocess.Popen) -> Run:
-    """Start the update as its own program and return at once."""
+    """Start the update as its own program and return at once.
+
+    The run's record is written here, whole, before the program exists,
+    and never by this side again: from then on the program is the only
+    writer. Written after the spawn, a quick program could read the last
+    run's record, or have its ending overwritten by this side's start."""
     reason = why_not(layout)
     if reason:
         raise CannotUpdate(reason)
@@ -214,22 +234,24 @@ def start(layout: Layout, *, spawn: Callable[..., Any] = subprocess.Popen) -> Ru
     log = log_file(layout)
     log.parent.mkdir(parents=True, exist_ok=True)
     began = log.stat().st_size if log.is_file() else 0
-    with log.open("ab") as out:
-        child = spawn(
-            [str(layout.python), "-m", "framefound.native.updater"],
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            cwd=str(layout.home),
-            # Its own session and process group: launchd ends the API's
-            # group when it stops the API, and this must outlive that.
-            start_new_session=True,
-        )
     head = _git(layout.source, "rev-parse", "--short", "HEAD") or [""]
-    _write(
-        state_file(layout),
-        {"pid": child.pid, "started_at": _now(), "from_commit": head[0], "log_from": began},
-    )
+    record = {"pid": None, "started_at": _now(), "from_commit": head[0], "log_from": began}
+    _write(state_file(layout), record)
+    try:
+        with log.open("ab") as out:
+            spawn(
+                [str(layout.python), "-m", "framefound.native.updater"],
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                cwd=str(layout.home),
+                # Its own session and process group: launchd ends the API's
+                # group when it stops the API, and this must outlive that.
+                start_new_session=True,
+            )
+    except OSError as err:
+        _write(state_file(layout), {**record, "finished_at": _now(), "exit_code": 1})
+        raise CannotUpdate(f"The update could not be started ({err.strerror or err}).") from err
     return last_run(layout)
 
 
@@ -238,9 +260,18 @@ def run(layout: Layout, *, call: Callable[..., Any] = subprocess.run) -> int:
     write down how it ended. It only waits, so it does not matter that the
     code underneath it is replaced while it does."""
     path = state_file(layout)
-    record = _read(path)
-    record.update({"pid": os.getpid()})
-    record.setdefault("started_at", _now())
+    asked = _read(path)
+    if asked.get("finished_at") or asked.get("pid") is not None:
+        # Not the record `start` just wrote (run by hand, or an old run's):
+        # nothing of it belongs to this run.
+        asked = {}
+    record: dict[str, Any] = {
+        "pid": os.getpid(),
+        "started_at": asked.get("started_at") or _now(),
+        "from_commit": asked.get("from_commit")
+        or (_git(layout.source, "rev-parse", "--short", "HEAD") or [""])[0],
+        "log_from": asked.get("log_from") or 0,
+    }
     _write(path, record)
     print(f"--- update started {record['started_at']} ---", flush=True)
     code = 1

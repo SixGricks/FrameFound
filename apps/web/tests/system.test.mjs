@@ -65,6 +65,11 @@ test("the Update button says why it cannot be pressed", () => {
   assert.equal(updateBlocked(report()), "Nothing to update.");
   assert.match(updateBlocked(report({ behind: 3 }, {}, false)), /Only an administrator/);
   assert.equal(updateBlocked(report({ behind: 3 }, { state: "running" })), "An update is running.");
+  // A run that failed after pulling: nothing newer to fetch, an install
+  // half done. The button stays, to finish it.
+  assert.equal(updateBlocked(report({}, { state: "failed" })), "");
+  assert.equal(updateBlocked(report({}, { state: "stopped" })), "");
+  assert.equal(updateBlocked(report({}, { state: "succeeded" })), "Nothing to update.");
   const edited = updateBlocked(report({ behind: 3, in_the_way: ["apps/server/x.py"] }));
   assert.match(edited, /never overwrites an edit: apps\/server\/x\.py/);
 });

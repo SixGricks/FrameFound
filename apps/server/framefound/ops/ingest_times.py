@@ -291,6 +291,15 @@ async def measure(
     for job in newest.values():
         workers.add(job.worker or "this server")
     report.workers = sorted(workers)
+    # Each file's last finish, in one pass over the jobs: asking the whole
+    # list again for every file made a library-wide report take minutes.
+    last_done: dict[uuid.UUID, datetime] = {}
+    for (asset_id, _stage), job in newest.items():
+        if job.finished_at is None:
+            continue
+        ended = _utc(job.finished_at)
+        if asset_id not in last_done or ended > last_done[asset_id]:
+            last_done[asset_id] = ended
 
     for kind in ("video", "image", "audio"):
         mine = [asset for asset in assets if asset.media_type == kind]
@@ -304,13 +313,9 @@ async def measure(
         )
         to_done: list[float] = []
         for asset in mine:
-            finished = [
-                _utc(job.finished_at)
-                for (asset_id, _stage), job in newest.items()
-                if asset_id == asset.id and job.finished_at is not None
-            ]
-            if finished:
-                waited = (max(finished) - _utc(asset.first_indexed_at)).total_seconds()
+            ended_at = last_done.get(asset.id)
+            if ended_at is not None:
+                waited = (ended_at - _utc(asset.first_indexed_at)).total_seconds()
                 if waited >= 0:
                     to_done.append(waited)
         if to_done:
