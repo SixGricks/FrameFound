@@ -55,11 +55,6 @@ versioning: [Semantic Versioning](https://semver.org/).
   Nothing reads them yet: trimming selects to the gaps between words comes
   with the loudness work.
 
-### Changed (2026-12-12)
-- **Local AI memory budgets default to 16 GB by day and 24 GB overnight**
-  (were 8 and 20). An install that has set its own budgets on the AI
-  models page keeps them.
-
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.

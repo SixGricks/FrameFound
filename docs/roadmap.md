@@ -198,7 +198,11 @@ MVI_5219 "Corey") are not confirmed.
   corrections across is still open (item 1 of the 2026-12-12 plan).
 - **Word timestamps** are stored for new transcripts. Existing transcripts
   get them when they are redone.
-- **Memory budgets** default to 16 GB by day and 24 GB overnight.
+- **Memory budgets** are not changed in code. The operator chose 16 GB by
+  day and 24 GB overnight for the Mac mini; those are set on the AI models
+  page (Sharing this Mac), where they are stored for that install. The
+  built-in defaults stay 8 and 20 GB, which smaller machines and the
+  containers rely on.
 
 Decided on 2026-12-12 for the rest of Phase 2: English only, so
 English-only models may be a library's default; NVIDIA Parakeet is
