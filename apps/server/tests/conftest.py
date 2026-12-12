@@ -61,3 +61,17 @@ def app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[FastAPI]:
 def client(app: FastAPI) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture(autouse=True)
+def _loggers_a_test_can_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`configure_logging` caches a logger at its first use, and a cached
+    logger never reaches `capture_logs`. A test that started the app before
+    a test that reads these two modules' logs made the second one fail,
+    depending on the order they ran in. Each test gets loggers of its own."""
+    import structlog
+
+    from framefound.scanner import relocate, stability
+
+    monkeypatch.setattr(relocate, "log", structlog.get_logger())
+    monkeypatch.setattr(stability, "log", structlog.get_logger())
