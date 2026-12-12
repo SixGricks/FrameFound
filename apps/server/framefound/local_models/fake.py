@@ -404,6 +404,7 @@ class DemoKind:
         "on any machine. It runs nothing."
     )
     demo = True
+    speech = False
     weights: tuple[str, ...] = MlxVlm.weights
     # Nothing is installed, so no installer is asked for.
     needs_uv = False
@@ -500,6 +501,7 @@ class DemoGgufKind:
         "over on any machine. It runs nothing."
     )
     demo = True
+    speech = False
     weights: tuple[str, ...] = LlamaCpp.weights
     needs_uv = False
     # As the real one: a GGUF model nobody compared is asked about before a role.

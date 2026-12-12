@@ -31,6 +31,7 @@ import ModelsPublishers from "@/components/ModelsPublishers";
 import ModelsRoles from "@/components/ModelsRoles";
 import ModelsRuntimes from "@/components/ModelsRuntimes";
 import ModelsSharing from "@/components/ModelsSharing";
+import ModelsSpeech from "@/components/ModelsSpeech";
 import ModelsStart from "@/components/ModelsStart";
 import { ApiError, api, type LocalModelsOverview } from "@/lib/api";
 import { usePageTitle } from "@/lib/hooks";
@@ -297,6 +298,14 @@ export default function ModelsPage() {
         </div>
         {saidIn("sharing")}
         <ModelsSharing overview={overview} act={act} busy={busy} />
+      </section>
+
+      <section id="speech" className="secsection">
+        <div className="sectionhead">
+          <h2>Speech to text</h2>
+        </div>
+        {saidIn("speech")}
+        <ModelsSpeech overview={overview} act={act} busy={busy} />
       </section>
 
       <section id="publishers" className="secsection">

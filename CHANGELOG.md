@@ -24,6 +24,26 @@ versioning: [Semantic Versioning](https://semver.org/).
   before a worker is free. Each queue is now several Redis lists, one per
   priority step; the System page, the scanner's "is this queue busy" guard
   and the Looker's wait for copies count all of them.
+- **Speech to text on the graphics chip (ADR-0027).** The AI models page
+  has a new section, **Speech to text**, with two settings: *Run speech to
+  text on* (Automatic, Processor, Graphics chip) and *Model for the
+  graphics chip*. On a Mac with Apple silicon the graphics chip runs an
+  MLX build of Whisper through **MLX Whisper**, a third kind of software
+  under "Software that runs models". A speech model is checked, approved
+  and downloaded like every other model (same makers, converters and
+  blocked lists), takes sound, and is never offered a role. It is used
+  only inside the memory budgets: not while local AI is paused, not when
+  the model is larger than the budget in force, and under Automatic not
+  while the Looker or Editor has a model loaded that leaves no room. In
+  each of those cases, and whenever MLX Whisper fails on a file, the
+  processor transcribes it as before; nothing waits for the overnight
+  window. The section says which engine the next file would get and why.
+  **Try it on a sample** runs that engine on the first minute of the
+  newest clip with sound and reports the time, the speed against the
+  clip's length and the memory; a speech model's own **Test** does the
+  same for that model. A transcript records which engine, version, model
+  and build wrote it. An install that changes nothing transcribes exactly
+  as it did; NVIDIA installs still use the card. Not yet run on a Mac.
 - **Proxies on the Mac's media engine.** `h264_videotoolbox` at constant
   quality 60 (`FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY`, 1-100; 0 keeps the
   CPU encoder). Until now the media engine was detected and not used.

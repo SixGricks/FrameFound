@@ -188,6 +188,12 @@ function Answered({ test, overview }: { test: LocalModelTest; overview: LocalMod
             {answer.reason && <p style={{ margin: "4px 0 0" }}>{answer.reason}</p>}
           </>
         )}
+        {answer?.form === "heard" && (
+          <>
+            {/* Text, never HTML: React escapes it, and it scrolls in its box. */}
+            <pre className="answerbox">{answer.text || "(it heard no words)"}</pre>
+          </>
+        )}
         {answer?.form === "prose" && (
           <>
             <p style={{ margin: "4px 0 0", color: "var(--amber)" }}>
@@ -221,6 +227,14 @@ function Fact({ label, value }: { label: string; value: string }) {
 function Picture({ test }: { test: LocalModelTest }) {
   const sample = test.sample;
   const caption = testPictureCaption(test);
+  if (test.kind === "speech") {
+    return (
+      <p className="faint models-test-words" style={{ margin: 0 }}>
+        {sample?.label ?? "A sample of speech"}
+        {sample?.filename ? `: ${sample.filename}` : ""}
+      </p>
+    );
+  }
   if (test.kind === "text" || !sample) {
     return (
       <p className="faint models-test-words" style={{ margin: 0 }}>

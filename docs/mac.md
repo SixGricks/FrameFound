@@ -1028,6 +1028,41 @@ Monitor's figure for the `python` process. And while a model is loaded,
 `lsof -nP -iTCP:54806 -sTCP:LISTEN` should show `127.0.0.1`, never `*`: the
 model must not be reachable from the network.
 
+### Speech to text on the graphics chip
+
+Transcripts are made on the processor unless a speech model is chosen
+here. To move them to the graphics chip, on **Manage → AI models**:
+
+1. **Approved publishers:** add `openai` to the makers. Whisper is
+   OpenAI's (MIT); `mlx-community` is already a converter.
+2. **Software that runs models:** install **MLX Whisper**. It is a large
+   download, because it brings PyTorch with it.
+3. **Add a model:** `mlx-community/whisper-large-v3-turbo`. If the page
+   refuses it for having no safetensors weights, that conversion is an old
+   one; try another build of the same model.
+4. **Speech to text:** choose the model, leave "Run speech to text on" at
+   Automatic, and Save. The line under it says which engine the next file
+   gets and why.
+5. **Try it on a sample.** It listens to the first minute of the newest
+   clip that has sound and reports the time, the speed against the clip's
+   length, and the memory. Compare the memory with Activity Monitor once.
+
+**Automatic** uses the graphics chip when local AI is not paused and the
+speech model, together with whatever the model server has loaded, fits the
+memory budget in force. **Graphics chip** only asks that the speech model
+itself fits. In every other case, and whenever the graphics chip fails on
+a file, the processor makes the transcript as before. A change applies
+from the next file; nothing is restarted. Transcripts already made are not
+redone.
+
+Worth knowing: the model is loaded afresh for each file and let go after
+it, so memory is held only while a file is listened to. MLX Whisper has no
+voice detector; on a clip that is mostly music, read the transcript once
+before trusting it. The glossary's names are given to it only for the
+first thirty seconds of a file, though the glossary's fixes are applied to
+the whole transcript afterwards. The processor's own model is still
+`FRAMEFOUND_WHISPER_MODEL` in `framefound.env`.
+
 ## Known limits
 
 - **Run on one Mac so far, and only in part** (the status note at the top

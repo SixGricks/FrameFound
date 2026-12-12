@@ -54,6 +54,12 @@ class LocalModelsConfig:
     paused_at: str = ""
     paused_by: str = ""
     hf_token_sealed: str = ""
+    # Speech to text (ADR-0027). Where it runs: "automatic", "processor" or
+    # "graphics" (ai/speech_engine.py has the rules). The model is the id of
+    # an installed MLX Whisper model, "" for none; an install that sets
+    # neither transcribes exactly as it did before these existed.
+    speech_on: str = "automatic"
+    speech_model_id: str = ""
 
     def lists(self) -> policy.PublisherLists:
         return policy.lists_of(self.makers, self.converters, self.blocked_added)

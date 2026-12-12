@@ -5,9 +5,14 @@ out. Diarization, word alignment, and cloud backends can implement the same
 protocol later without touching callers.
 """
 
+import json
+import math
+import subprocess
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import structlog
 
@@ -219,7 +224,209 @@ class FasterWhisperProvider:
         )
 
 
+# --- MLX Whisper: the Apple graphics chip ------------------------------------------
+
+# The file MLX Whisper's own Python is given (it imports nothing of ours).
+MLX_CHILD = Path(__file__).with_name("mlx_whisper_child.py")
+# Speech is listened to many times faster than it was said; a child still
+# running after this long has hung, and the file goes to the processor.
+MLX_TIMEOUT_S = 3600.0
+
+# What a child process is given of this one's environment: enough to find
+# ffmpeg and a home, and none of framefound.env (kinds.PASSED_ON's rule).
+_PASSED_ON = ("PATH", "HOME", "TMPDIR", "USER", "LANG", "LC_ALL")
+
+MlxRunner = Callable[
+    [Sequence[str], str, Mapping[str, str], float], "subprocess.CompletedProcess[str]"
+]
+
+
+@dataclass(frozen=True)
+class MlxRun:
+    """What one run of MLX Whisper measured, beside the words."""
+
+    seconds: float | None
+    load_seconds: float | None
+    peak_memory_gb: float | None
+
+
+def _run_child(
+    argv: Sequence[str], request: str, env: Mapping[str, str], timeout: float
+) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(  # noqa: S603 - our own file, run by the installed runtime's Python
+        list(argv),
+        input=request,
+        capture_output=True,
+        text=True,
+        env=dict(env),
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _finite(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _mlx_words(raw: object) -> tuple[Word, ...]:
+    found = []
+    for word in raw if isinstance(raw, list) else ():
+        if not isinstance(word, dict):
+            continue
+        text = str(word.get("word", "")).strip()
+        start, end = _finite(word.get("start")), _finite(word.get("end"))
+        if text and start is not None and end is not None:
+            found.append(Word(start_s=start, end_s=max(start, end), text=text))
+    return tuple(found)
+
+
+def read_mlx_answer(answer: Mapping[str, Any], model_name: str) -> TranscriptionResult:
+    """The child's answer as the one transcript form, through the same guards
+    against invented speech as the processor engine's."""
+    segments = []
+    for seg in answer.get("segments") or ():
+        if not isinstance(seg, dict):
+            continue
+        start, end = _finite(seg.get("start")), _finite(seg.get("end"))
+        text = str(seg.get("text", ""))
+        if start is None or end is None:
+            continue
+        logprob = _finite(seg.get("avg_logprob"))
+        if not keep_segment(
+            text, logprob, _finite(seg.get("no_speech_prob")), _finite(seg.get("compression_ratio"))
+        ):
+            continue
+        segments.append(
+            SpeechSegment(
+                start_s=start,
+                end_s=max(start, end),
+                text=text.strip(),
+                confidence=logprob,
+                words=_mlx_words(seg.get("words")),
+            )
+        )
+    return TranscriptionResult(
+        language=str(answer.get("language") or "en"),
+        # MLX Whisper names the language and not how sure it was.
+        language_probability=0.0,
+        duration_s=_finite(answer.get("duration_s")) or 0.0,
+        model_name=model_name,
+        segments=segments,
+    )
+
+
+class MlxWhisperProvider:
+    """Whisper on the Apple graphics chip, by MLX Whisper's own Python.
+
+    `python` is the interpreter of the installed runtime and `model_dir` the
+    model's folder; nothing is imported here and nothing is fetched there
+    (the child is offline and is only ever given a folder). `last_run` holds
+    what the newest call measured, for "Try it on a sample".
+    """
+
+    def __init__(
+        self,
+        python: Path,
+        model_dir: Path,
+        model_name: str,
+        *,
+        run: MlxRunner = _run_child,
+        scratch: Path | None = None,
+    ) -> None:
+        self._python = python
+        self._model_dir = model_dir
+        self._model_name = model_name
+        self._run = run
+        self._scratch = scratch
+        self.last_run: MlxRun | None = None
+
+    def transcribe(self, source: Path, hints: str | None = None) -> TranscriptionResult:
+        import os
+
+        if self._scratch is not None:
+            self._scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self._scratch) as work:
+            out = Path(work) / "answer.json"
+            request = json.dumps(
+                {
+                    "audio": str(source),
+                    "model": str(self._model_dir),
+                    "out": str(out),
+                    "hints": hints or "",
+                }
+            )
+            env = {name: os.environ[name] for name in _PASSED_ON if name in os.environ}
+            # It can fetch nothing: a name where a folder belongs fails.
+            env.update(
+                HF_HUB_OFFLINE="1",
+                HF_HUB_DISABLE_TELEMETRY="1",
+                HF_HOME=str(Path(work) / "hf-home"),
+            )
+            try:
+                argv = [str(self._python), str(MLX_CHILD)]
+                done = self._run(argv, request, env, MLX_TIMEOUT_S)
+            except (OSError, subprocess.TimeoutExpired) as err:
+                raise TranscriptionUnavailable(
+                    f"MLX Whisper could not be run ({type(err).__name__})"
+                ) from err
+            if done.returncode != 0:
+                tail = (done.stderr or "").strip().splitlines()[-3:]
+                raise TranscriptionUnavailable(
+                    "MLX Whisper stopped without an answer: " + " | ".join(tail)[:400]
+                )
+            try:
+                answer = json.loads(out.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as err:
+                raise TranscriptionUnavailable("MLX Whisper left no answer to read") from err
+        if not isinstance(answer, dict):
+            raise TranscriptionUnavailable("MLX Whisper's answer was not in the form expected")
+        self.last_run = MlxRun(
+            seconds=_finite(answer.get("seconds")),
+            load_seconds=_finite(answer.get("load_seconds")),
+            peak_memory_gb=_finite(answer.get("peak_memory_gb")),
+        )
+        return read_mlx_answer(answer, self._model_name)
+
+
+class WithFallback:
+    """One engine, and the processor behind it.
+
+    Whatever stops the first (its program gone, a model that will not load,
+    a hang), the file is still transcribed: a clip without its words is the
+    worse outcome, and the transcript's `model_name` says which engine wrote it.
+    """
+
+    def __init__(self, first: TranscriptionProvider, then: TranscriptionProvider) -> None:
+        self._first = first
+        self._then = then
+
+    def transcribe(self, source: Path, hints: str | None = None) -> TranscriptionResult:
+        try:
+            return self._first.transcribe(source, hints)
+        except Exception:
+            log.warning("transcription.fell_back_to_processor", exc_info=True)
+            return self._then.transcribe(source, hints)
+
+
 _provider: TranscriptionProvider | None = None
+_processor: TranscriptionProvider | None = None
+
+
+def processor_provider() -> TranscriptionProvider:
+    """faster-whisper on the processor (int8), whatever `compute` says. Cached.
+
+    On an install whose `compute` is the processor this is the one provider
+    there has always been (`get_transcription_provider`), not a second copy
+    of the model beside it.
+    """
+    global _processor
+    if get_settings().compute != "cuda":
+        return get_transcription_provider()
+    if _processor is None:
+        _processor = FasterWhisperProvider(get_settings().whisper_model, "cpu")
+    return _processor
 
 
 def get_transcription_provider() -> TranscriptionProvider:
