@@ -40,6 +40,7 @@ from framefound.db.models import (
     ChatConversation,
     ChatMessage,
     ChatToolCall,
+    Scan,
     Tag,
     User,
 )
@@ -333,7 +334,7 @@ async def test_the_panel_has_every_connector_tool_and_can_be_given_its_own(
 
 
 def test_only_what_changes_the_catalogue_or_spends_asks_first() -> None:
-    assert {"decide_tag", "decide_tags", "start_api_review"} == tools.CONFIRM_FIRST
+    assert {"decide_tag", "decide_tags", "start_api_review", "scan"} == tools.CONFIRM_FIRST
     for name in ("propose_tags", "build_rough_cut", "build_selects", "find_media", "view_media"):
         assert not tools.needs_confirm(name), name
     assert tools.describe("decide_tag", {"id": "1704c870", "tag": "Barn", "accept": True}) == (
@@ -341,6 +342,11 @@ def test_only_what_changes_the_catalogue_or_spends_asks_first() -> None:
     )
     assert "reject it on 2" in tools.describe("decide_tags", {"tag": "Silo", "reject": ["a", "b"]})
     assert "monthly budget" in tools.describe("start_api_review", {"limit": 40})
+    assert tools.describe("scan", {"library": "Intel", "folder": "/To Sort/"}) == (
+        "Scan Intel / To Sort now"
+    )
+    assert tools.describe("scan", {"library": "Intel"}) == "Scan the whole Intel library now"
+    assert tools.describe("scan", {"folder": 7}) == "Scan a library now"
 
 
 async def test_a_tool_claude_asks_for_runs_and_its_answer_is_in_the_next_request(
@@ -647,6 +653,74 @@ async def test_a_read_only_account_cannot_write_even_with_a_yes(chat: Chat) -> N
     (refused,) = results(chat.script.requests[1]["messages"][2])
     assert refused["is_error"] is True and "cannot write tags" in text_of(refused)
     assert (await chat.calls(conversation))[0].state == "failed"
+
+
+async def _scan_rows(chat: Chat) -> list[Scan]:
+    async with chat.db() as db:
+        return list((await db.execute(select(Scan))).scalars())
+
+
+async def test_an_admin_can_start_a_scan_from_the_panel_after_saying_yes(
+    chat: Chat, tmp_path: Path
+) -> None:
+    """The panel offers `scan`. It used to refuse it every time, with advice
+    about a token nobody in the panel holds. The signed-in admin could press
+    Scan now, so here they may start the same scan, once they have said yes."""
+    (tmp_path / "intel" / "To Sort").mkdir(parents=True)
+    (tmp_path / "intel" / "To Sort" / "MVI_5243.MP4").write_bytes(b"a clip")
+    assert "scan" in [spec["name"] for spec in await tools.specs()]
+    conversation = await chat.new()
+    chat.script.then(answer(use("toolu_scan", "scan", library="Intel", folder="to sort")))
+    run = await chat.say(conversation, "Scan To Sort please")
+
+    assert ended(run) == {"reason": "awaiting_confirmation", "message": None}
+    (asked,) = told(run, "confirm")
+    assert asked["summary"] == "Scan Intel / to sort now"
+    assert await _scan_rows(chat) == [], "nothing is queued until the operator says yes"
+
+    chat.script.then(answer(say("Queued.")))
+    run = await chat.decide(conversation, {"toolu_scan": True})
+    assert ended(run)["reason"] == "end"
+    (queued,) = results(chat.script.requests[1]["messages"][2])
+    assert "is_error" not in queued
+    assert text_of(queued).splitlines()[0] == "Queued a scan of Intel / To Sort."
+    (row,) = await _scan_rows(chat)
+    assert (row.status, row.folder) == ("pending", "To Sort")
+    async with chat.db() as db:
+        entry = (
+            await db.execute(select(AuditLog).where(AuditLog.event == "library.scan_requested"))
+        ).scalar_one()
+    assert entry.actor_user_id == chat.user_id
+    assert entry.detail["token"] == "chat panel"
+
+
+@pytest.mark.parametrize("role", ["user", "readonly"])
+async def test_someone_who_is_not_an_admin_is_told_what_applies_in_the_panel(
+    chat: Chat, tmp_path: Path, role: str
+) -> None:
+    """Nobody in the panel holds a token, so "create a token on the Security
+    page" leads nowhere. The refusal says who can start the scan and where."""
+    (tmp_path / "intel" / "To Sort").mkdir(parents=True)
+    conversation = await chat.new()
+    member = engine.Caller(
+        user_id=chat.user_id, email="editor@example.com", role=role, base_url="http://t"
+    )
+    chat.script.then(
+        answer(use("toolu_scan", "scan", library="Intel", folder="To Sort")),
+        answer(say("I cannot start it.")),
+    )
+    run = await engine.send(chat.factory, conversation, member, text="Scan To Sort")
+    await run.wait()
+    run = await engine.confirm(chat.factory, conversation, member, {"toolu_scan": True})
+    await run.wait()
+
+    (refused,) = results(chat.script.requests[1]["messages"][2])
+    said = text_of(refused)
+    assert refused["is_error"] is True
+    assert "cannot start a scan from this chat" in said
+    assert "An admin can press Scan now on the Libraries page." in said
+    assert "token" not in said and "Security page" not in said
+    assert await _scan_rows(chat) == []
 
 
 async def test_a_request_with_arguments_of_the_wrong_kind_still_gets_its_chip(

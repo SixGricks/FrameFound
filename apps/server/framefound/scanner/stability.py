@@ -6,7 +6,8 @@ asset would need reprocessing. Being conservative here costs indexing latency,
 not correctness — False always means "check again next cycle".
 
 Two entry points:
-- `is_file_stable`: two observations taken some seconds apart (watcher path).
+- `is_file_stable`: two observations taken some seconds apart (the watcher
+  and the hot folders).
 - `looks_at_rest`: single observation for initial/reconciliation scans, where
   almost every file has been at rest for a long time.
 
@@ -17,9 +18,20 @@ changes again. Refused for ever, MVI_5243 sat in To Sort at 0 bytes with no
 row in the catalogue and nobody was told (Dec 10). So an empty file nothing
 has touched for `ZERO_LENGTH_QUIET_SECONDS` counts as settled, and the
 scanner catalogues it as damaged (`empty_and_abandoned`, scan.py).
+
+What the two looks cannot see: a copy that sets the file's full length
+first and then stops writing for longer than the quiet period (a stalled
+transfer). Size and date are the same at both looks, so the file is taken
+in with part of its bytes. It puts itself right: when the copy ends the
+date moves, the file is seen as changed, read again, and any "damaged" mark
+is dropped (scan.py `_apply_change`; tests/test_hot_folders.py).
 """
 
 from dataclasses import dataclass
+
+import structlog
+
+log = structlog.get_logger()
 
 # How long an empty file is given to be filled before it is taken for what a
 # failed copy left. Long against the seconds a tool keeps a placeholder
@@ -57,6 +69,14 @@ def is_file_stable(
     before writing content, and only time tells that from a copy that failed.
     The caller checks the size of a stable file: an empty one is catalogued
     as damaged, not processed.
+
+    A file dated ahead of this machine's clock (a camera whose clock runs
+    fast, copied with its date kept) says nothing about how long ago it was
+    written. Held to the rule above it waited until the clock passed its
+    date, which for a camera an hour fast is most of an hour, and nothing
+    said so. For such a file the two looks decide alone: unchanged over
+    looks at least the quiet period apart. It is logged when it is let
+    through, which is once for a file.
     """
     if not later.readable:
         return False  # locked or mid-transfer on some SMB configurations
@@ -64,10 +84,19 @@ def is_file_stable(
         return False
     if later.mtime_epoch != earlier.mtime_epoch:
         return False
-    quiet_for = later.observed_at_epoch - later.mtime_epoch
-    if later.size_bytes == 0:
-        return quiet_for >= empty_quiet_seconds
-    return quiet_for >= min_quiet_seconds
+    needed = empty_quiet_seconds if later.size_bytes == 0 else min_quiet_seconds
+    ahead = later.mtime_epoch - later.observed_at_epoch
+    if ahead > 0:
+        if later.observed_at_epoch - earlier.observed_at_epoch < needed:
+            return False
+        log.info(
+            "stability.dated_ahead_of_clock",
+            ahead_seconds=round(ahead),
+            size_bytes=later.size_bytes,
+            note="taken on two unchanged looks; check the clock of the camera or computer",
+        )
+        return True
+    return -ahead >= needed
 
 
 def looks_at_rest(

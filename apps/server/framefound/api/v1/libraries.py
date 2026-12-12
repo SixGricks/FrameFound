@@ -23,6 +23,7 @@ from framefound.media import capture_time
 from framefound.scanner import scan as scan_engine
 from framefound.scanner.paths import PathValidationError, relative_folder, validate_library_root
 from framefound.scanner.proxies import DEFAULT_PATTERN, ProxyPattern
+from framefound.storage.stores import STORE_MARKERS
 
 log = structlog.get_logger()
 router = APIRouter(prefix="/libraries", tags=["libraries"])
@@ -84,6 +85,45 @@ class LibraryCreate(BaseModel):
     path_mappings: list[PathMappingIn] = []
 
 
+# Settings with no "none": null for one of these was stored as it came, and
+# the row then failed LibraryOut, so every listing of libraries answered 500
+# until the row was mended. Each has the value to send instead. Not here:
+# scan_interval_minutes (null is "manual only"), include_extensions (null is
+# "the usual ones"), time_zone and output_folder (null clears them).
+_NO_NULL = {
+    "name": "Send the library's name, or leave name out.",
+    "exclude_globs": "Send [] to leave nothing out.",
+    "watcher_enabled": "Send true or false.",
+    "enabled": "Send true or false.",
+    "generate_proxies": "Send true or false.",
+    "proxy_resolution": "Send a height from 360 to 2160.",
+    "transcribe_enabled": "Send true or false.",
+    "proxy_pattern": 'Send "" to turn proxy pairing off.',
+    "capture_time_rules": "Send {} for no rules.",
+    "hot_folders": "Send [] to turn hot folders off.",
+}
+
+
+def output_folder_problem(folder: str) -> str | None:
+    """Why timelines cannot be written to `folder`, or None when they can.
+
+    A scan skips a folder that holds an entry named like one of FrameFound's
+    storage markers and flags every file under it missing, and a name that
+    starts with a dot is hidden on a Mac. The builders refuse such a name
+    when a timeline is written (nle/output.py); this is the same rule at the
+    time of saving, when the person who typed it can still be told.
+    """
+    for part in folder.split("/"):
+        if part.startswith(".") or part in STORE_MARKERS:
+            return (
+                f"The output folder cannot hold a folder named '{part}': FrameFound keeps "
+                "names that start with a dot for its own storage, and a scan skips a folder "
+                "that holds one. Enter a folder whose name does not start with a dot, such "
+                "as Timelines"
+            )
+    return None
+
+
 class LibraryUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     include_extensions: list[str] | None = None
@@ -108,6 +148,15 @@ class LibraryUpdate(BaseModel):
     output_folder: str | None = Field(default=None, max_length=1024)
 
     @model_validator(mode="after")
+    def _no_null_where_there_is_no_none(self) -> "LibraryUpdate":
+        # A field left out is "leave it as it is"; only one sent as null is
+        # refused. First of the validators, so this is the reason given.
+        for field, instead in _NO_NULL.items():
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null. {instead}")
+        return self
+
+    @model_validator(mode="after")
     def _proxy_pattern_parses(self) -> "LibraryUpdate":
         if self.proxy_pattern is not None:
             ProxyPattern.parse(self.proxy_pattern)  # ValueError -> 422 with the reason
@@ -125,6 +174,9 @@ class LibraryUpdate(BaseModel):
             self.hot_folders = [relative_folder(f, "A hot folder") for f in self.hot_folders]
         if self.output_folder is not None:
             self.output_folder = relative_folder(self.output_folder, "The output folder", True)
+            problem = output_folder_problem(self.output_folder)
+            if problem:
+                raise ValueError(problem)
         return self
 
 

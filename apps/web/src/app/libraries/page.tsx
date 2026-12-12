@@ -145,7 +145,17 @@ export default function LibrariesPage() {
                   </p>
                 </div>
                 <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
-                  {lib.read_only && <span className="pill" data-tone="ok">read only</span>}
+                  {/* Originals, not the whole share: a timeline FrameFound is
+                      asked to build is a new file in the output folder. */}
+                  {lib.read_only && (
+                    <span
+                      className="pill"
+                      data-tone="ok"
+                      title="FrameFound never changes, moves or deletes a file in this library. Timelines it is asked to build are new files in the output folder."
+                    >
+                      originals read only
+                    </span>
+                  )}
                   {lib.watcher_enabled && <span className="pill">watching</span>}
                   {lib.generate_proxies ? (
                     <span className="pill">proxies {lib.proxy_resolution}p</span>

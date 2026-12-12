@@ -24,9 +24,12 @@ What is checked, cheapest first:
   there a moov box? That is the index saying where every frame and sample is.
   A camera writes it last, so a recording that was interrupted, or a copy
   that stopped before the end, has none, and nothing can play the file.
+  One short box is let pass: padding, or what a camera adds, after a whole
+  index and whole picture data, in a clip the probe read. All of that clip
+  is there.
 - Any other video or sound file: whether the probe could read anything from
-  it at all, and for uncompressed sound, whether the file holds what its own
-  stated length needs.
+  it at all, and for an AIFF or a WAV of uncompressed sound, whether the
+  file holds what its own stated length needs.
 - A photograph in a format Pillow reads: whether it opens, and failing that,
   whether it even begins like a picture.
 
@@ -39,22 +42,27 @@ before. What is deliberately not said:
   bit rate from its size and length, so the two always agree, and for most
   of these it reads the length from how much is there: a cut file looks like
   a shorter one. There is no number in the probe to hold the size against,
-  except for uncompressed sound.
+  except for uncompressed sound in a file that counts its samples.
 - A fragmented MP4 (moof boxes) that stops early. That layout exists so a
   recording survives being interrupted, and what is there plays.
 - A photograph that opens and is cut off further down, and every RAW and
   HEIF format: Pillow cannot read those here, which says nothing about the
   file.
 - Blackmagic RAW, which ffprobe does not read.
+
+A file that could not be looked at (the share dropped, ffprobe ran out of
+time) is a third answer, `NOT_CHECKED`. It is not damage, and it is not a
+clean bill either: a file already marked damaged keeps its mark.
 """
 
+import enum
 import os
 import re
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Final
 
 import structlog
 
@@ -69,6 +77,19 @@ log = structlog.get_logger()
 # file is never re-queued; a fresh copy changes its size or mtime, and the
 # scanner sets it back to "pending".
 DAMAGED_STATUS = "damaged"
+
+
+class NotChecked(enum.Enum):
+    """The one answer of `check_media` that is neither a reason nor None."""
+
+    NOT_CHECKED = "not checked"
+
+
+# What `check_media` answers when it could not look at the file. Kept apart
+# from None ("looked, and nothing is wrong"): for a new file the two mean
+# the same, not known to be damaged. For a file already marked damaged they
+# do not. A second look that read nothing must not wipe the mark.
+NOT_CHECKED: Final = NotChecked.NOT_CHECKED
 
 # The names of the box family (ISO base media, and QuickTime before it)
 # among those FrameFound reads (media/detect.py), with the phone formats of
@@ -104,6 +125,11 @@ TOP_LEVEL_BOXES = frozenset(
     }
 )
 
+# The boxes a clip cannot do without: what kind of file it is, its index, and
+# its picture and sound. Any other box at the top level is padding, or data
+# about the clip, and a clip is all there without the end of one.
+ESSENTIAL_BOXES = frozenset({b"ftyp", b"moov", b"mdat"})
+
 # A whole file has under ten boxes at its top level. Past this many the file
 # is laid out in some way this walk does not know, and it says nothing.
 MAX_BOXES = 2000
@@ -116,6 +142,14 @@ _UNCOMPRESSED = re.compile(r"^pcm_[suf](8|16|24|32|64)(?:le|be)?$")
 # second x channels x bytes a sample: nothing varies), so the margin is only
 # for how a length is rounded.
 SOUND_FLOOR = 0.9
+
+# The sound files that rule is for: one track, and a stated length that is
+# the count of its samples. Matroska, AVI and MXF state where their last
+# timestamp falls, over every track. A recording split into pieces, a clock
+# that starts at an hour, or a second and longer track gives a whole file a
+# length its uncompressed track does not fill, so no size follows from it.
+# (A cut WAV never fails the rule: ffprobe reads it as a shorter file.)
+SAMPLE_COUNTED_EXTENSIONS = frozenset({"aif", "aiff", "wav"})
 
 # What ffprobe says, after the file's name, when it has read the file and
 # cannot make it out as anything. Any other failure (a share that dropped, a
@@ -160,6 +194,9 @@ class _Boxes:
 
     index: bool  # a moov box is there
     short_by: int  # bytes a box claims beyond the end of the file; 0 when none does
+    # The box that runs past the end is not one a clip needs, and a whole
+    # index and at least one whole box of picture data stand before it.
+    spare: bool = False
 
 
 def _amount(count: float) -> str:
@@ -180,6 +217,7 @@ def _read_boxes(handle: BinaryIO, size: int) -> _Boxes | None:
     nothing to say, and what the probe read decides."""
     offset = 0
     index = False
+    media = False  # a whole mdat box has been stepped over
     stepped = 0
     while size - offset >= 8:
         if stepped == MAX_BOXES:
@@ -206,9 +244,15 @@ def _read_boxes(handle: BinaryIO, size: int) -> _Boxes | None:
         if offset + length > size:
             if not known:
                 break
-            return _Boxes(index=index or name == b"moov", short_by=offset + length - size)
+            return _Boxes(
+                index=index or name == b"moov",
+                short_by=offset + length - size,
+                spare=index and media and name not in ESSENTIAL_BOXES,
+            )
         if name == b"moov":
             index = True
+        elif name == b"mdat":
+            media = True
         elif name == b"moof":
             # Fragments from here on. Where the last one ends is where the
             # recording stopped, which is what this layout is for.
@@ -226,8 +270,24 @@ def _probe_read_it(fields: dict[str, Any]) -> bool:
     return any(fields.get(key) for key in ("duration_s", "video_codec", "audio_codec"))
 
 
+def _probe_read_streams(fields: dict[str, Any]) -> bool:
+    """Whether ffprobe found a picture or a sound track in the file."""
+    return bool(fields.get("video_codec") or fields.get("audio_codec"))
+
+
 def _box_problem(boxes: _Boxes, fields: dict[str, Any]) -> str | None:
     if boxes.short_by:
+        if boxes.spare and _probe_read_streams(fields):
+            # The index and the picture data are whole and the probe read
+            # the clip. What is short is padding or a camera's own data
+            # after them, or a line of text whose first bytes read as a box
+            # ("The free space left" is a `free` box of 1.3 GB). Nothing of
+            # the clip is missing, and marking it would cost it its
+            # thumbnail, proxy and transcript. With no whole picture data
+            # before the short box (an export cut in the padding after its
+            # index), the probe reads the streams just the same and there
+            # is not a frame in the file: that stays a cut.
+            return None
         early = f"cut short: it ends at least {_amount(boxes.short_by)} early"
         if boxes.index:
             return f"{early}; the copy stopped partway"
@@ -244,24 +304,32 @@ def _box_problem(boxes: _Boxes, fields: dict[str, Any]) -> str | None:
     return None
 
 
-def _ffprobe_refuses(path: Path) -> bool:
+def _ffprobe_refuses(path: Path) -> bool | None:
     """Ask ffprobe once more, and hear why it fails. The fields the metadata
     stage was given are empty for a file ffprobe cannot make out, and just
     as empty when ffprobe is not installed, timed out on a slow share or
-    could not open the file. Only the first is about the file."""
+    could not open the file. Only the first is about the file.
+
+    True when ffprobe read the file and cannot make it out, False when it
+    read it this time, and None when it could not be asked or failed for a
+    reason of its own: then nothing has looked at the file."""
     if shutil.which("ffprobe") is None:
-        return False
+        return None
     argv = ["ffprobe", "-v", "error", "-show_entries", "format=format_name", str(path)]
     try:
         completed = subprocess.run(  # noqa: S603 - fixed binary, argv form, no shell
             argv, capture_output=True, timeout=SUBPROCESS_TIMEOUT_S, check=False
         )
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    if completed.returncode <= 0:
+        return None
+    if completed.returncode == 0:
         return False
     said = completed.stderr.decode("utf-8", errors="replace").strip()
-    return said.endswith(tuple(f"{path}: {refusal}" for refusal in _REFUSALS))
+    if completed.returncode > 0 and said.endswith(
+        tuple(f"{path}: {refusal}" for refusal in _REFUSALS)
+    ):
+        return True
+    return None
 
 
 def _sound_problem(size: int, fields: dict[str, Any]) -> str | None:
@@ -288,7 +356,7 @@ def _sound_problem(size: int, fields: dict[str, Any]) -> str | None:
     )
 
 
-def _picture_problem(path: Path, head: bytes, fields: dict[str, Any]) -> str | None:
+def _picture_problem(path: Path, head: bytes, fields: dict[str, Any]) -> str | NotChecked | None:
     if "width" in fields:
         return None  # Pillow or ExifTool has already read its size
     if head.startswith(_PICTURE_STARTS) or head[4:8] == b"ftyp":
@@ -296,7 +364,7 @@ def _picture_problem(path: Path, head: bytes, fields: dict[str, Any]) -> str | N
     try:
         from PIL import Image, UnidentifiedImageError
     except ImportError:
-        return None
+        return NOT_CHECKED
     try:
         with Image.open(path):
             return None
@@ -304,10 +372,10 @@ def _picture_problem(path: Path, head: bytes, fields: dict[str, Any]) -> str | N
         kind = extension_of(path.name).upper()
         return f"not a readable {kind} file: it does not begin like a picture of any kind"
     except Exception:  # noqa: BLE001 - too large, or unreadable just now: not a verdict
-        return None
+        return NOT_CHECKED
 
 
-def _check(path: Path, media_type: str, fields: dict[str, Any]) -> str | None:
+def _check(path: Path, media_type: str, fields: dict[str, Any]) -> str | NotChecked | None:
     kind = extension_of(path.name)
     boxed = kind in BOXED_EXTENSIONS
     # Unbuffered: each read asks the share for the few bytes wanted, and not
@@ -327,25 +395,42 @@ def _check(path: Path, media_type: str, fields: dict[str, Any]) -> str | None:
             problem = None if boxes is None else _box_problem(boxes, fields)
             if problem is not None:
                 return problem
-    if not _probe_read_it(fields) and _ffprobe_refuses(path):
-        found = "sound" if media_type == "audio" else "picture or sound"
-        return f"not a readable {kind.upper()} file: no {found} could be found in it"
-    return None if boxed else _sound_problem(size, fields)
+    if not _probe_read_it(fields):
+        refused = _ffprobe_refuses(path)
+        if refused is None:
+            # The probe read nothing and ffprobe cannot say why. Whether
+            # that is the file or this machine is not known.
+            return NOT_CHECKED
+        if refused:
+            found = "sound" if media_type == "audio" else "picture or sound"
+            return f"not a readable {kind.upper()} file: no {found} could be found in it"
+    return _sound_problem(size, fields) if kind in SAMPLE_COUNTED_EXTENSIONS else None
 
 
-def check_media(path: Path, media_type: str, fields: dict[str, Any]) -> str | None:
+def check_media(path: Path, media_type: str, fields: dict[str, Any]) -> str | NotChecked | None:
     """Why `path` cannot be used as it stands, in a few words ("no moov
-    atom"), or None when nothing is wrong with it. `fields` is what
-    `probe_media` read from it. Runs in a worker thread: blocking reads are
-    fine, and it must not raise on a file it cannot read.
+    atom"), or None when it was looked at and nothing is wrong with it.
+    `fields` is what `probe_media` read from it. Runs in a worker thread:
+    blocking reads are fine, and it must not raise on a file it cannot read.
 
-    None also when the file could not be looked at (gone, the share down,
-    not permitted): that is not known to be damage, and the stage that needs
-    the file will say what it found."""
+    `NOT_CHECKED` when the file could not be looked at: gone, the share
+    down, not permitted, or the probe read nothing and ffprobe was missing
+    or ran out of time when asked why. That is not known to be damage, so a
+    new file goes on and the stage that needs it says what it finds. It is
+    not "nothing wrong" either, so a file already marked damaged keeps its
+    mark (the integrity hook in processing/tasks.py)."""
     try:
-        return _check(path, media_type, fields)
+        answer = _check(path, media_type, fields)
     except OSError as err:
         log.info("integrity.not_checked", path=str(path), error=str(err))
+        return NOT_CHECKED
     except Exception:  # noqa: BLE001 - a check must never fail the stage that asked
         log.warning("integrity.check_failed", path=str(path), exc_info=True)
-    return None
+        return NOT_CHECKED
+    if answer is NOT_CHECKED:
+        log.info(
+            "integrity.not_checked",
+            path=str(path),
+            error="the tool that reads this kind of file could not be asked",
+        )
+    return answer

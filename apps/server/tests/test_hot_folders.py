@@ -16,11 +16,12 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 from test_scan import db, make_library, scan_once  # noqa: F401 - fixture
 
-from framefound.config import Settings
+from framefound.config import HOT_FOLDER_SECONDS_MAX, HOT_FOLDER_SECONDS_MIN, Settings
 from framefound.db.models import Asset, Library
 from framefound.processing.integrity import DAMAGED_STATUS
 from framefound.scanner import __main__ as scanner
@@ -89,30 +90,58 @@ async def run_loop(
 # --- the Dec 10 case -----------------------------------------------------------
 
 
+@pytest.mark.parametrize("every", [HOT_FOLDER_SECONDS_MIN, 180, HOT_FOLDER_SECONDS_MAX])
+@pytest.mark.parametrize("turn_costs", [0.0, 2.0, 4.0, 8.0])
 async def test_a_file_copied_into_to_sort_is_catalogued_within_five_minutes(
     db: AsyncSession,  # noqa: F811
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    every: int,
+    turn_costs: float,
 ) -> None:
-    """The brief's done-when. Before, nothing looked at `To Sort` between
-    scheduled scans, so a file copied there from another computer waited up
-    to six hours or for someone to press Scan now. The worst case is
-    taken: the copy ends a second after a pass has just listed the folder."""
+    """The brief's done-when, at every interval the setting allows. Before,
+    nothing looked at `To Sort` between scheduled scans, so a file copied
+    there from another computer waited up to six hours or for someone to
+    press Scan now.
+
+    The loop is modelled as `main()` runs it: a turn does its work, which
+    takes `turn_costs` seconds, and then sleeps five. So turns do not land
+    on the interval, the pass can be a turn late, and the gate needs two
+    more turns after it. Listing the folder over the network takes eight
+    seconds more. The worst case is taken: the copy ends just after a pass
+    has listed the folder, and that pass is itself off the five-second grid.
+    An ideal loop (free turns, passes exactly on the interval) hid that the
+    old maximum of 280 seconds missed five minutes once a turn cost two.
+    """
     library, root = await library_with_to_sort(db, tmp_path)
-    clock = Clock()
+    clock = Clock(T0 + 1.3)
     queue = WatchQueue(clock=clock)
-    folders = HotFolders(Settings().hot_folder_seconds, clock=clock)
+    folders = HotFolders(Settings(hot_folder_seconds=every).hot_folder_seconds, clock=clock)
+    assert folders.every_seconds == every
     enqueued: list[uuid.UUID] = []
+    real = hot.list_folder
+
+    def slow_listing(*args: object) -> hot.Listing:
+        listing = real(*args)  # type: ignore[arg-type]
+        clock.now += 8.0
+        return listing
+
+    monkeypatch.setattr(hot, "list_folder", slow_listing)
 
     await scanner._take_in_new_files(db, queue, enqueued.append, folders)  # lists an empty folder
-    copied_at = clock.now + 1
+    copied_at = clock.now + 0.01
     copy_in(root / "To Sort" / "MVI_5218.MP4", b"canon clip from the road trip", copied_at)
 
-    seen_at = await run_loop(
-        db, clock, queue, folders, enqueued, seconds=300, until="To Sort/MVI_5218.MP4"
-    )
+    seen_at = None
+    while clock.now - copied_at < 400:
+        clock.now += turn_costs + scanner.POLL_SECONDS  # the rest of the turn, then the sleep
+        await scanner._take_in_new_files(db, queue, enqueued.append, folders)
+        if "To Sort/MVI_5218.MP4" in await paths(db):
+            seen_at = clock.now + turn_costs  # the turn it was catalogued in has ended
+            break
 
     assert seen_at is not None, "nobody pressed Scan now, and it was never catalogued"
-    assert seen_at - copied_at < 300
+    assert seen_at - copied_at < 300, f"took {seen_at - copied_at:.1f} s at every={every}"
     asset = (
         await db.execute(select(Asset).where(Asset.relative_path == "To Sort/MVI_5218.MP4"))
     ).scalar_one()
@@ -218,10 +247,15 @@ async def test_the_folders_are_listed_once_per_interval_not_every_turn(
     assert listed == ["To Sort"] * 4, "at 0, 180, 360 and 540 seconds"
 
 
-def test_the_interval_stays_between_two_and_just_under_five_minutes() -> None:
+def test_the_interval_stays_between_two_and_four_minutes() -> None:
+    """Four minutes and not nearer five: the worst case is the interval
+    plus three turns of the loop, and a turn on a busy share is not free
+    (the test above)."""
+    assert (HOT_FOLDER_SECONDS_MIN, HOT_FOLDER_SECONDS_MAX) == (120, 240)
     assert Settings().hot_folder_seconds == 180
     assert Settings(hot_folder_seconds=5).hot_folder_seconds == 120
-    assert Settings(hot_folder_seconds=3600).hot_folder_seconds == 280
+    assert Settings(hot_folder_seconds=280).hot_folder_seconds == 240
+    assert Settings(hot_folder_seconds=3600).hot_folder_seconds == 240
 
 
 # --- what a pass leaves alone ----------------------------------------------------
@@ -358,6 +392,270 @@ async def test_a_file_flagged_missing_that_is_there_comes_back_online(
     await db.refresh(asset)
     assert asset.availability == "online"
     assert len(enqueued) == 2, "unchanged, so nothing is processed again"
+
+
+# --- one bad folder, one bad pass ------------------------------------------------
+
+
+async def two_libraries(db: AsyncSession, tmp_path: Path) -> tuple[Path, Path]:  # noqa: F811
+    """Alpha and Beta, each with a `To Sort`, listed in that order."""
+    roots = []
+    for name in ("Alpha", "Beta"):
+        root = tmp_path / name
+        (root / "To Sort").mkdir(parents=True)
+        copy_in(root / "Sorted" / "old.mp4", b"sorted long ago", T0 - 86400)
+        library = await make_library(db, root)
+        library.name = name
+        roots.append(root)
+    await db.commit()
+    return roots[0], roots[1]
+
+
+async def turn_as_main_does(
+    db: AsyncSession,  # noqa: F811
+    clock: Clock,
+    queue: WatchQueue,
+    folders: HotFolders,
+    enqueued: list[uuid.UUID],
+    *,
+    seconds: int,
+) -> list[Exception]:
+    """`run_loop`, with the scanner's own handling of a turn that fails: it
+    is logged and the loop sleeps and turns again. Returns what was raised."""
+    raised: list[Exception] = []
+    start = clock.now
+    for step in range(0, seconds + 1, int(scanner.POLL_SECONDS)):
+        clock.now = start + step
+        try:
+            await scanner._take_in_new_files(db, queue, enqueued.append, folders)
+        except Exception as error:  # noqa: BLE001 - as main() does
+            raised.append(error)
+            await db.rollback()
+    return raised
+
+
+async def test_a_hot_folder_that_cannot_be_entered_does_not_cost_the_other_libraries(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A folder that shows in its parent's listing and cannot be entered (no
+    rights on the share, or the share dropped at that moment) raised out of
+    the pass. Every library after it in name order was not listed, on every
+    pass, for as long as it lasted."""
+    alpha, beta = await two_libraries(db, tmp_path)
+    clock = Clock()
+    queue = WatchQueue(clock=clock)
+    folders = HotFolders(180, clock=clock)
+    enqueued: list[uuid.UUID] = []
+    copy_in(beta / "To Sort" / "MVI_5301.MP4", b"a clip for the library that is fine", T0 - 60)
+    shut = str(alpha / "To Sort") + os.sep
+    real_stat = os.stat
+
+    def refusing(path: object, *args: object, **kwargs: object) -> os.stat_result:
+        # Root ignores permission bits, so the refusal is put in by hand.
+        if str(path).startswith(shut):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "stat", refusing)
+    with pytest.raises(FolderProblem, match="'To Sort' cannot be read right now."):
+        find_folder(alpha, "To Sort")
+
+    with capture_logs() as logged:
+        raised = await turn_as_main_does(db, clock, queue, folders, enqueued, seconds=600)
+
+    assert raised == []
+    assert await paths(db) == {"To Sort/MVI_5301.MP4"}, "Beta's clip, with nobody pressing Scan now"
+    said = [entry for entry in logged if entry["event"] == "hot.folder_problem"]
+    assert [(e["library"], e["folder"]) for e in said] == [("Alpha", "To Sort")], "said once"
+    assert said[0]["reason"] == "'To Sort' cannot be read right now."
+
+
+async def test_a_fault_in_one_librarys_listing_is_said_once_and_the_rest_are_listed(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever goes wrong while one folder is listed, the next folder and
+    the next library still get their pass."""
+    _alpha, beta = await two_libraries(db, tmp_path)
+    alpha_library = (await db.execute(select(Library).where(Library.name == "Alpha"))).scalar_one()
+    alpha_library.hot_folders = ["To Sort", "Sorted"]
+    await db.commit()
+    copy_in(beta / "To Sort" / "b.mp4", b"clip b", T0 - 60)
+    real = hot.list_folder
+
+    def faulty(root: Path, folder: str, *rest: object) -> hot.Listing:
+        if root.name == "Alpha" and folder == "To Sort":
+            raise RuntimeError("the share answered with something nobody planned for")
+        return real(root, folder, *rest)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(hot, "list_folder", faulty)
+    folders = HotFolders(180, clock=Clock())
+    queue = WatchQueue(clock=Clock())
+    with capture_logs() as logged:
+        for _ in range(3):
+            # Alpha/Sorted (old.mp4) and Beta/To Sort (b.mp4) are still listed.
+            assert await folders.poll(db, queue) == 2
+    said = [entry for entry in logged if entry["event"] == "hot.folder_problem"]
+    assert len(said) == 1 and said[0]["log_level"] == "warning"
+    assert (said[0]["library"], said[0]["folder"]) == ("Alpha", "To Sort")
+    assert "RuntimeError" in said[0]["reason"]
+
+    # Right again: said once more, and listed.
+    monkeypatch.setattr(hot, "list_folder", real)
+    with capture_logs() as logged:
+        await folders.poll(db, queue)
+    assert [e["event"] for e in logged if e["event"].startswith("hot.folder")] == ["hot.folder_ok"]
+
+
+async def test_a_pass_that_fails_is_tried_again_at_the_next_interval_not_every_turn(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass is marked as done before its work. Marked after, a pass that
+    raises (here the database, which is the one thing a pass does not catch
+    for itself) is tried again on every five-second turn of the loop."""
+    await library_with_to_sort(db, tmp_path)
+    clock = Clock()
+    queue = WatchQueue(clock=clock)
+    folders = HotFolders(180, clock=clock)
+    tried: list[float] = []
+
+    async def failing(db: AsyncSession, queue: WatchQueue) -> int:  # noqa: F811
+        tried.append(clock.now - T0)
+        raise OperationalError("SELECT libraries", {}, Exception("the database went away"))
+
+    monkeypatch.setattr(folders, "poll", failing)
+    raised = await turn_as_main_does(db, clock, queue, folders, [], seconds=60)
+    assert tried == [0.0], "once, then not again inside the interval"
+    assert len(raised) == 1
+
+    await turn_as_main_does(db, clock, queue, folders, [], seconds=300)
+    assert tried == [0.0, 180.0, 360.0]
+
+
+async def test_a_database_fault_leaves_the_pass_for_the_caller_to_roll_back(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass shares its session with the loop, and with a scan between
+    its batches. After a database error that session has to be rolled back,
+    and only the caller knows what else it holds (scan.py `_give_way`), so
+    this one fault is not swallowed."""
+    await library_with_to_sort(db, tmp_path)
+    folders = HotFolders(180, clock=Clock())
+
+    async def failing(*args: object) -> int:
+        raise OperationalError("SELECT assets", {}, Exception("the database went away"))
+
+    monkeypatch.setattr(folders, "_poll_folder", failing)
+    with pytest.raises(OperationalError):
+        await folders.poll(db, WatchQueue(clock=Clock()))
+
+
+# --- a date ahead of the clock, a copy that was still running -----------------------
+
+
+async def test_a_file_dated_ahead_of_the_clock_is_still_catalogued_in_time(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """A camera whose clock runs an hour fast, and footage copied with its
+    date kept. The gate asked for a date at least ten seconds old, so the
+    file waited, unsaid, until the server's clock passed the camera's."""
+    _library, root = await library_with_to_sort(db, tmp_path)
+    clock = Clock()
+    queue = WatchQueue(clock=clock)
+    folders = HotFolders(180, clock=clock)
+    enqueued: list[uuid.UUID] = []
+    await scanner._take_in_new_files(db, queue, enqueued.append, folders)  # lists an empty folder
+    copied_at = clock.now + 1
+    copy_in(root / "To Sort" / "MVI_5250.MP4", b"shot ten minutes ago", copied_at + 3000)
+
+    with capture_logs() as logged:
+        seen_at = await run_loop(
+            db, clock, queue, folders, enqueued, seconds=600, until="To Sort/MVI_5250.MP4"
+        )
+
+    assert seen_at is not None, "never catalogued"
+    assert seen_at - copied_at <= 180 + 2 * scanner.WATCH_MIN_AGE_SECONDS, (
+        "an interval and the gate"
+    )
+    asset = (await db.execute(select(Asset))).scalar_one()
+    assert asset.processing_status == "pending" and enqueued == [asset.id]
+    said = [entry for entry in logged if entry["event"] == "stability.dated_ahead_of_clock"]
+    assert len(said) == 1 and 2700 < said[0]["ahead_seconds"] <= 3000
+
+    # Catalogued with its date as it is, so later passes see nothing new.
+    clock.now += 180
+    assert await folders.poll(db, queue) == 0
+
+
+async def test_a_file_catalogued_while_its_copy_was_still_running_is_read_again_when_it_ends(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """The limit of the two-look gate, and how it heals. A copier that sets
+    the full length first and then stalls for the gate's ten seconds looks
+    finished: same size, same date, twice. The file is catalogued with half
+    its bytes, and the damage check may mark it. When the copy ends the size
+    is the same but the date is later, so the next pass sees a changed file:
+    it is read again, loses the mark and goes through processing again."""
+    _library, root = await library_with_to_sort(db, tmp_path)
+    clock = Clock()
+    queue = WatchQueue(clock=clock)
+    folders = HotFolders(180, clock=clock)
+    enqueued: list[uuid.UUID] = []
+    clip = root / "To Sort" / "MVI_5249.MP4"
+    whole = bytes(range(256)) * 16 * 1024  # 4 MiB: past the two ends the hash reads
+    half = whole[: len(whole) // 2] + bytes(len(whole) // 2)  # full length, second half unwritten
+    copy_in(clip, half, clock.now - 30)
+
+    await run_loop(db, clock, queue, folders, enqueued, seconds=20)  # the stall
+    asset = (await db.execute(select(Asset))).scalar_one()
+    assert asset.size_bytes == len(whole), "catalogued at its full length, half written"
+    hash_of_the_half = asset.partial_hash
+    # What the metadata stage does with an MP4 whose index has not arrived.
+    asset.damaged = "the file ends before its index"
+    asset.processing_status = DAMAGED_STATUS
+    await db.commit()
+
+    copy_in(clip, whole, clock.now + 40)  # the copy ends: same size, a later date
+    clock.now += 45
+    await run_loop(db, clock, queue, folders, enqueued, seconds=220)
+
+    await db.refresh(asset)
+    assert asset.size_bytes == len(whole)
+    assert asset.partial_hash and asset.partial_hash != hash_of_the_half, "read again"
+    assert (asset.damaged, asset.processing_status) == (None, "pending")
+    assert enqueued == [asset.id, asset.id], "processed again, as the whole file"
+
+
+async def test_the_catalogue_is_asked_for_the_folder_as_it_is_spelled(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bare LIKE takes `to sort/` for `To Sort/` on SQLite (these tests)
+    and not on PostgreSQL (production). The exact prefix is asked for as
+    well, so both databases pick the same rows (media/folders.py `under`)."""
+    _library, root = await library_with_to_sort(db, tmp_path)
+    copy_in(root / "To Sort" / "a.mp4", b"clip a", T0 - 60)
+    asked: list[str] = []
+    real = db.execute
+
+    async def spying(statement: object, *args: object, **kwargs: object) -> object:
+        asked.append(str(statement))
+        return await real(statement, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(db, "execute", spying)
+    assert await HotFolders(180, clock=Clock()).poll(db, WatchQueue(clock=Clock())) == 1
+    (of_assets,) = [text for text in asked if "FROM assets" in text]
+    assert "LIKE" in of_assets and "substr(assets.relative_path" in of_assets
 
 
 # --- letter case ---------------------------------------------------------------

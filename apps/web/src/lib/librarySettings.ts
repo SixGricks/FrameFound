@@ -86,6 +86,88 @@ export function settingsPatch(library: Partial<StoredSettings>, draft: SettingsD
   return patch;
 }
 
+/** The form: its boxes, and the stored values they were made from. */
+export interface SettingsForm {
+  /** What the server held when the boxes were last set from it. */
+  base: StoredSettings;
+  draft: SettingsDraft;
+}
+
+function storedOf(library: Partial<StoredSettings>): StoredSettings {
+  return {
+    time_zone: library.time_zone ?? null,
+    hot_folders: [...(library.hot_folders ?? [])],
+    output_folder: library.output_folder ?? null,
+  };
+}
+
+/** The form for a library as it is stored: nothing typed yet. */
+export function formOf(library: Partial<StoredSettings>): SettingsForm {
+  return { base: storedOf(library), draft: draftOf(library) };
+}
+
+/**
+ * The form after the page hands it the library again, which it does after
+ * every change made beside the form (the schedule, the look box) and may
+ * carry settings changed somewhere else: another tab, or
+ * `framefound ops fix_capture_times --zone`, which stores the zone.
+ *
+ * A box nobody typed in shows the stored value again. A box that was typed
+ * in keeps what was typed. What changed is then worked out against the
+ * values the boxes were made from (`base`), so a setting changed elsewhere
+ * is never read as a change typed here: the form once sent `time_zone: ""`
+ * with an unrelated save and cleared a zone that had just been set.
+ *
+ * The same object comes back when the three stored values are as they
+ * were, so the caller can tell there is nothing to set.
+ */
+export function followStored(form: SettingsForm, library: Partial<StoredSettings>): SettingsForm {
+  const now = storedOf(library);
+  const { base } = form;
+  if (
+    now.time_zone === base.time_zone &&
+    now.output_folder === base.output_folder &&
+    now.hot_folders.length === base.hot_folders.length &&
+    now.hot_folders.every((folder, index) => folder === base.hot_folders[index])
+  ) {
+    return form;
+  }
+  const typed = settingsPatch(base, form.draft);
+  const fresh = draftOf(now);
+  return {
+    base: now,
+    draft: {
+      zone: "time_zone" in typed ? form.draft.zone : fresh.zone,
+      hot: "hot_folders" in typed ? form.draft.hot : fresh.hot,
+      output: "output_folder" in typed ? form.draft.output : fresh.output,
+    },
+  };
+}
+
+/**
+ * Why timelines cannot be written to the folder in the output box, or ""
+ * when they can: the server's rule (api/v1/libraries.py), said before the
+ * save is sent.
+ *
+ * A scan skips a folder that holds an entry named like one of FrameFound's
+ * storage markers, and every one of those names starts with a dot; a
+ * timeline written into such a folder once made a whole library read as
+ * missing. `.` and `..` are left to the server, which has its own sentence
+ * about a path that leaves the library.
+ */
+export function outputFolderProblem(output: string): string {
+  for (const part of output.trim().replace(/\\/g, "/").split("/")) {
+    if (part.startsWith(".") && part !== "." && part !== "..") {
+      return (
+        `The output folder cannot hold a folder named '${part}': FrameFound keeps names that ` +
+        "start with a dot for its own storage, and a scan skips a folder that holds one. " +
+        "Enter a folder whose name does not start with a dot, such as Timelines."
+      );
+    }
+  }
+  return "";
+}
+
 /**
  * The time-zone names this browser knows, for the box's suggestions. None
  * where the browser cannot list them: the box still takes any name, and the
@@ -181,15 +263,25 @@ export function validationReasons(detail: unknown): string[] {
   return reasons;
 }
 
+/** What the form says when the save got no answer at all. */
+export const NOT_REACHED = "Could not reach the server; nothing was saved.";
+
 /**
- * The sentence for a save the server refused: its reasons when it gave
+ * The sentence for a save that failed: the server's reasons when it gave
  * them (a 422), else its own message, else `fallback` for an answer that
- * had no sentence in it or a server that was not reached.
+ * had no sentence in it.
+ *
+ * Only an answer from the server is quoted: it carries a status (`ApiError`
+ * in api.ts). When the server was not reached `fetch` throws a TypeError
+ * whose text is the browser's own ("Failed to fetch", "Load failed"), which
+ * tells the person nothing: that case gets NOT_REACHED. Anything else that
+ * is not an answer gets `fallback`.
  */
 export function saveProblem(err: unknown, fallback = "Could not save these settings."): string {
-  const detail =
-    err && typeof err === "object" && "detail" in err ? (err as { detail: unknown }).detail : null;
-  const reasons = validationReasons(detail);
+  const answered =
+    err !== null && typeof err === "object" && typeof (err as { status?: unknown }).status === "number";
+  if (!answered) return err instanceof TypeError ? NOT_REACHED : fallback;
+  const reasons = validationReasons((err as { detail?: unknown }).detail);
   if (reasons.length > 0) return reasons.join(" ");
   const message = err instanceof Error ? err.message.trim() : "";
   if (!message || FILLER.test(message)) return fallback;

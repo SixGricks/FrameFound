@@ -43,6 +43,13 @@ one library stops walking it for those minutes: a deleted folder of five
 hundred clips would otherwise hold each queue for hours, one full search
 per clip.
 
+A stage that gave up is not lost. Whoever re-binds the row afterwards (a
+scan, the watch queue, or a later job's search here) queues again each stage
+whose last job was skipped for want of the file (`run_stages_given_up`).
+Before, the row was put right and the stage never ran: no sweep queues a
+proxy, so a clip sorted while its worker was not searching had none until
+somebody pressed Reprocess.
+
 Only the server does any of this. A worker on another machine never decides
 a file is missing (storage/worker_roots.py), and does not decide where one
 went either. An empty file is never looked for: every empty file has the
@@ -59,7 +66,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -70,12 +77,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.config import get_settings
-from framefound.db.models import Asset, Library
+from framefound.db.models import Asset, Job, Library
 from framefound.media.detect import extension_of
 from framefound.scanner.identity import partial_hash
 from framefound.scanner.paths import PathValidationError, safe_join
-from framefound.scanner.scan import _excluded, include_extensions
-from framefound.storage.stores import STORE_MARKERS
+from framefound.scanner.scan import _excluded, holds_store_marker, include_extensions
 from framefound.storage.worker_roots import UnmappedRoot, is_remote_worker, local_root
 
 log = structlog.get_logger()
@@ -84,6 +90,24 @@ log = structlog.get_logger()
 # given here opens with it, so the Processing page reads as it did and the
 # detail follows.
 GONE = "Original file is not reachable"
+# The stages a job runs through the task shell (processing/tasks.py
+# `_with_asset`), by the name their job rows carry, which is also the name of
+# each one's task in that module. These are the stages that can give up on a
+# file that is not at its path, and so the ones `run_stages_given_up` queues
+# again once the row has been re-bound. A test holds the list to the shell.
+STAGES = (
+    "extract_metadata",
+    "generate_derivatives",
+    "generate_proxy",
+    "sample_frames",
+    "embed_frames",
+    "analyze_motion",
+    "describe_shots",
+    "transcribe_asset",
+    "verify_content_hash",
+)
+# The stage that queues the others when it ends.
+METADATA_STAGE = "extract_metadata"
 # How many folders a process remembers finding moved files in, per library.
 LANDING_PLACES = 16
 # A process that has spent this many time budgets on walks that found
@@ -296,12 +320,14 @@ def _search(wanted: _Wanted, clock: Callable[[], float] = time.monotonic) -> _Se
         try:
             with os.scandir(wanted.root.joinpath(*parts)) as listing:
                 entries = sorted(listing, key=lambda entry: entry.name)
+            # FrameFound's own output is never footage (scan.py `_walk`):
+            # the marker file in a folder's listing rules out it and
+            # everything under it. A folder of a marker's name does not.
+            own_storage = holds_store_marker(entries)
         except OSError:
             unreadable += 1
             continue
-        # FrameFound's own output is never footage (scan.py `_walk`): the
-        # marker in a folder's listing rules out it and everything under it.
-        if any(entry.name in STORE_MARKERS for entry in entries):
+        if own_storage:
             continue
         for entry in entries:
             if entry.name.startswith("."):
@@ -401,6 +427,107 @@ def _not_found(was: str, searched: _Searched) -> str:
         f"{_folders(searched.folders)}{took} without finding it. If it was moved, a scan of "
         "the folder it is in now re-binds it."
     )
+
+
+def _when(moment: datetime | None) -> float:
+    """A job's time as a number to sort by. A job with no end is still
+    running, which makes it the latest."""
+    if moment is None:
+        return float("inf")
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+
+
+async def stages_given_up(
+    db: AsyncSession, asset_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[str]]:
+    """For each of these assets, the stages to queue again now that its row
+    is bound to where the file is: those whose latest job was skipped
+    because the file was not reachable (every such reason opens with `GONE`).
+
+    The latest job decides. A stage that has run since, is running now, or
+    was skipped for another reason (a damaged file, an editing proxy) is
+    left alone. When the metadata stage is among them only it is named,
+    because it queues the others as it ends; and while a metadata job is
+    running nothing is named, for the same reason."""
+    latest: dict[tuple[uuid.UUID, str], tuple[tuple[float, float], str, str | None]] = {}
+    wanted = list(dict.fromkeys(asset_ids))
+    for start in range(0, len(wanted), 500):
+        rows = await db.execute(
+            select(
+                Job.asset_id, Job.task_name, Job.status, Job.error, Job.started_at, Job.finished_at
+            ).where(Job.asset_id.in_(wanted[start : start + 500]), Job.task_name.in_(STAGES))
+        )
+        for asset_id, stage, status, error, started, finished in rows:
+            if asset_id is None:  # the column allows it; the filter above does not
+                continue
+            # Started first, then ended: SQLite keeps a start to the second.
+            order = (_when(started), _when(finished))
+            held = latest.get((asset_id, stage))
+            if held is None or order >= held[0]:
+                latest[(asset_id, stage)] = (order, status, error)
+    lost: dict[uuid.UUID, list[str]] = {}
+    for asset_id in wanted:
+        gave_up = [
+            stage
+            for stage in STAGES
+            if (held := latest.get((asset_id, stage))) is not None
+            and held[1] == "skipped"
+            and (held[2] or "").startswith(GONE)
+        ]
+        metadata = latest.get((asset_id, METADATA_STAGE))
+        if METADATA_STAGE in gave_up:
+            gave_up = [METADATA_STAGE]
+        elif metadata is not None and metadata[1] == "running":
+            gave_up = []
+        if gave_up:
+            lost[asset_id] = gave_up
+    return lost
+
+
+def _queue_again(
+    lost: Mapping[uuid.UUID, Sequence[str]], enqueue: Callable[[uuid.UUID], None] | None
+) -> int:
+    """Queue each stage named. A queue that is down is logged and costs the
+    caller nothing: the row is right either way, and Reprocess still works."""
+    queued = 0
+    for asset_id, stages in lost.items():
+        done: list[str] = []
+        for stage in stages:
+            try:
+                if stage == METADATA_STAGE and enqueue is not None:
+                    enqueue(asset_id)
+                else:
+                    # Imported when used: that module registers every Celery
+                    # task as it loads, and it imports this one.
+                    from framefound.processing import tasks
+
+                    getattr(tasks, stage).delay(str(asset_id))
+            except Exception:
+                log.warning(
+                    "relocate.stage_not_queued", asset_id=str(asset_id), stage=stage, exc_info=True
+                )
+                continue
+            done.append(stage)
+        if done:
+            log.info("relocate.stages_queued_again", asset_id=str(asset_id), stages=done)
+        queued += len(done)
+    return queued
+
+
+async def run_stages_given_up(
+    db: AsyncSession,
+    asset_ids: Sequence[uuid.UUID],
+    enqueue: Callable[[uuid.UUID], None] | None = None,
+) -> int:
+    """Queue again the stages that gave up on these assets while their files
+    were not at their paths. Call it once the re-bound rows are saved.
+    Returns how many jobs were queued.
+
+    `enqueue` is the caller's own way of queueing an asset from the top (the
+    scanner's); without it the metadata task is queued like any other."""
+    if not asset_ids:
+        return 0
+    return _queue_again(await stages_given_up(db, asset_ids), enqueue)
 
 
 async def look_for(db: AsyncSession, asset: Asset, library: Library, root: Path) -> Lookup:
@@ -563,6 +690,10 @@ async def look_for(db: AsyncSession, asset: Asset, library: Library, root: Path)
         folders=searched.folders,
         seconds=round(searched.seconds, 2),
     )
+    # A stage that gave up on this file earlier (in another worker process,
+    # whose own search was paused or stopped short) has nobody else to queue
+    # it: the row is right from here on, so no scan will see a move.
+    await run_stages_given_up(db, [asset.id])
     return Lookup(searched.path)
 
 

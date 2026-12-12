@@ -20,9 +20,13 @@ import { test } from "node:test";
 import {
   DEFAULT_HOT_FOLDER,
   DEFAULT_OUTPUT_FOLDER,
+  NOT_REACHED,
   draftOf,
   fixTimesCommand,
+  followStored,
+  formOf,
   hotFoldersFrom,
+  outputFolderProblem,
   ruleLines,
   saveProblem,
   settingsPatch,
@@ -32,6 +36,9 @@ import {
 
 const SRC = join(import.meta.dirname, "..", "src");
 const source = (path) => readFileSync(join(SRC, path), "utf8");
+// The server's own source, for the values the form repeats.
+const SERVER = join(SRC, "..", "..", "server", "framefound");
+const server = (path) => readFileSync(join(SERVER, path), "utf8");
 
 const stored = (more = {}) => ({
   time_zone: "America/New_York",
@@ -136,11 +143,130 @@ test("the order of the hot folders is theirs to change", () => {
   });
 });
 
-test("the defaults named on the form are the server's", () => {
-  // The server's nle/output.py writes to `_framefound`, and a new library
-  // starts with `To Sort`.
-  assert.equal(DEFAULT_OUTPUT_FOLDER, "_framefound");
-  assert.equal(DEFAULT_HOT_FOLDER, "To Sort");
+test("the defaults named on the form are the server's, read from the server", () => {
+  // This compared each constant with a copy of itself typed here, so the
+  // server could change where it writes and the form would go on naming
+  // the old folder. The server's two values are read where it keeps them.
+  const folder = server("nle/output.py").match(/^DEFAULT_FOLDER = "([^"]+)"$/m)?.[1];
+  assert.ok(folder, "nle/output.py names the folder timelines go to");
+  assert.equal(DEFAULT_OUTPUT_FOLDER, folder);
+  // A new library's hot folders, on the model and in the migration that
+  // gave them to the libraries already there.
+  const models = server("db/models.py");
+  const first = models.match(/^\s+hot_folders: Mapped\[list\[str\]\] = mapped_column\(JSON, default=lambda: (\[.*\])\)$/m)?.[1];
+  assert.ok(first, "db/models.py gives a new library its hot folders");
+  assert.deepEqual(JSON.parse(first), [DEFAULT_HOT_FOLDER]);
+  const migration = readFileSync(
+    join(SERVER, "..", "migrations", "versions", "0037_december_fixes.py"),
+    "utf8",
+  );
+  assert.ok(migration.includes(`server_default='${JSON.stringify([DEFAULT_HOT_FOLDER])}'`));
+});
+
+// ---- a library that changes while the form is open ------------------------
+
+test("a zone set somewhere else is not offered back as a change, and a save does not clear it", () => {
+  // The Libraries tab was open with no zone. `fix_capture_times --zone
+  // America/New_York --apply` stored one; changing the rescan schedule in
+  // the tab then brought the library back with it. The box still held the
+  // empty draft made when the form opened, so Save was lit for a change
+  // nobody typed, and saving a hot folder sent time_zone "" with it: the
+  // zone was cleared and new Canon clips were placed as UTC again.
+  const opened = stored({ time_zone: null });
+  let form = formOf(opened);
+  form = { ...form, draft: { ...form.draft, hot: "To Sort\nIncoming" } };
+  const now = stored({ time_zone: "America/New_York" });
+  form = followStored(form, now);
+  assert.deepEqual(settingsPatch(form.base, form.draft), { hot_folders: ["To Sort", "Incoming"] });
+  // The untouched box shows what is stored now; the typed one is kept.
+  assert.deepEqual(form.draft, { zone: "America/New_York", hot: "To Sort\nIncoming", output: "" });
+});
+
+test("boxes nobody touched follow what is stored, and Save stays unlit", () => {
+  const form = followStored(
+    formOf(stored({ time_zone: null })),
+    stored({ time_zone: "America/New_York", hot_folders: ["To Sort", "Cards"], output_folder: "Timelines" }),
+  );
+  assert.deepEqual(form.draft, { zone: "America/New_York", hot: "To Sort\nCards", output: "Timelines" });
+  assert.deepEqual(settingsPatch(form.base, form.draft), {});
+});
+
+test("a box that was typed in keeps what was typed, whatever changed elsewhere", () => {
+  let form = formOf(stored({ time_zone: null }));
+  form = { ...form, draft: { ...form.draft, zone: "Europe/Paris", output: "_cuts" } };
+  form = followStored(form, stored({ time_zone: "America/New_York", hot_folders: [] }));
+  assert.deepEqual(form.draft, { zone: "Europe/Paris", hot: "", output: "_cuts" });
+  assert.deepEqual(settingsPatch(form.base, form.draft), { time_zone: "Europe/Paris", output_folder: "_cuts" });
+  // What was typed is already what is stored now: nothing is left to send.
+  form = followStored(form, stored({ time_zone: "Europe/Paris", hot_folders: [], output_folder: "_cuts" }));
+  assert.deepEqual(settingsPatch(form.base, form.draft), {});
+});
+
+test("a library that comes back with the same three settings leaves the form as it is", () => {
+  // The page polls and merges answers all the time; the form is the same
+  // object, so nothing is set and nothing is drawn again.
+  let form = formOf(stored());
+  form = { ...form, draft: { ...form.draft, zone: "America/Chic" } }; // half typed
+  assert.equal(followStored(form, stored()), form);
+  assert.equal(followStored(form, { ...stored(), name: "Renamed", scan_interval_minutes: 60 }), form);
+  // A library from an older server has none of the three.
+  const bare = formOf({});
+  assert.equal(followStored(bare, {}), bare);
+  assert.deepEqual(bare.draft, { zone: "", hot: "", output: "" });
+});
+
+// ---- an output folder FrameFound keeps for itself -------------------------
+
+const OWN_FOLDER = (name) =>
+  `The output folder cannot hold a folder named '${name}': FrameFound keeps names that start ` +
+  "with a dot for its own storage, and a scan skips a folder that holds one. Enter a folder " +
+  "whose name does not start with a dot, such as Timelines.";
+
+test("an output folder with a name FrameFound keeps for its own storage is refused before saving", () => {
+  // A timeline written into `.framefound-incoming` put a folder of that
+  // name on the share, and a scan skips whatever holds one: the whole
+  // library was flagged missing. The server refuses the setting; the form
+  // says so before sending it.
+  // The names are read from the server: the set the scanner goes by
+  // (STORE_MARKERS in storage/stores.py) and the value of each member.
+  const stores = server("storage/stores.py");
+  const values = Object.fromEntries(
+    [...(stores + server("storage/worker_roots.py")).matchAll(/^([A-Z_]+_MARKER) = "([^"]+)"$/gm)].map((m) => [m[1], m[2]]),
+  );
+  const members = stores.match(/^STORE_MARKERS = frozenset\(\s*\{([^}]+)\}\s*\)$/m)?.[1].match(/[A-Z_]+/g) ?? [];
+  assert.ok(members.length >= 4, "storage/stores.py lists its markers");
+  const markers = members.map((name) => values[name]);
+  for (const marker of markers) {
+    // The form's rule is "starts with a dot": true of every marker.
+    assert.ok(marker?.startsWith("."), String(marker));
+    assert.equal(outputFolderProblem(marker), OWN_FOLDER(marker));
+    assert.equal(outputFolderProblem(`Timelines/${marker}`), OWN_FOLDER(marker));
+  }
+  assert.equal(outputFolderProblem(".hidden"), OWN_FOLDER(".hidden"));
+  assert.equal(outputFolderProblem(" /Timelines\\.built\\Dec/ "), OWN_FOLDER(".built"));
+});
+
+test("an ordinary output folder, an empty box and what the server words itself are left alone", () => {
+  for (const folder of ["", "  ", "Timelines", "Timelines/Built", "Timelines/v1.2 built", "_framefound", "/"]) {
+    assert.equal(outputFolderProblem(folder), "", folder);
+  }
+  // `..` and `.` get the server's sentence about a plain path, as before.
+  assert.equal(outputFolderProblem(".."), "");
+  assert.equal(outputFolderProblem("Timelines/./Built"), "");
+});
+
+test("the form and the server say the same sentence about such a folder", () => {
+  // The server's answer to output_folder ".framefound-incoming", copied whole.
+  const answer = refused(
+    422,
+    "Invalid request",
+    said(
+      "Value error, The output folder cannot hold a folder named '.framefound-incoming': FrameFound keeps " +
+        "names that start with a dot for its own storage, and a scan skips a folder that holds one. Enter " +
+        "a folder whose name does not start with a dot, such as Timelines",
+    ),
+  );
+  assert.equal(saveProblem(answer), outputFolderProblem(".framefound-incoming"));
 });
 
 // ---- the zone --------------------------------------------------------------
@@ -262,10 +388,28 @@ test("an answer with no sentence in it, or none at all, gets the form's own word
   // in the server's place: it explains nothing to the person reading.
   assert.equal(saveProblem(refused(502, "Request failed (502)")), "Could not save these settings.");
   assert.equal(saveProblem(refused(422, "Invalid request", [])), "Invalid request.");
+  assert.equal(saveProblem(refused(500, "")), "Could not save these settings.");
   assert.equal(saveProblem(new Error("")), "Could not save these settings.");
   assert.equal(saveProblem("nothing useful"), "Could not save these settings.");
   assert.equal(saveProblem(null), "Could not save these settings.");
   assert.equal(saveProblem(null, "Could not save."), "Could not save.");
+});
+
+test("a save that never reached the server says so, not the browser's own words", () => {
+  // The server was restarting when Save was pressed. `fetch` throws a
+  // TypeError whose text is the browser's ("Failed to fetch" in Chrome,
+  // "Load failed" in Safari), and the form showed it as it was.
+  assert.equal(NOT_REACHED, "Could not reach the server; nothing was saved.");
+  for (const words of ["Failed to fetch", "Load failed", "NetworkError when attempting to fetch resource."]) {
+    assert.equal(saveProblem(new TypeError(words)), NOT_REACHED, words);
+    // The caller's own fallback is for an answer with no sentence in it.
+    assert.equal(saveProblem(new TypeError(words), "Could not save."), NOT_REACHED, words);
+  }
+  // An error that is not an answer from the server is never shown raw.
+  assert.equal(saveProblem(new Error("Unexpected token < in JSON at position 0")), "Could not save these settings.");
+  // What the server did say is still shown in its words.
+  assert.equal(saveProblem(refused(404, "Library not found")), "Library not found.");
+  assert.equal(saveProblem(refused(403, "Admin access required")), "Admin access required.");
 });
 
 // ---- the client and the form, in their source ------------------------------
@@ -297,9 +441,26 @@ test("a refusal is shown as an alert in the server's words, and Save waits for a
   const form = source("components/LibrarySettingsEditor.tsx");
   assert.ok(form.includes("setProblem(saveProblem(err));"));
   assert.ok(form.includes('role="alert"'));
-  assert.ok(form.includes("disabled={busy || !changed}"));
+  assert.ok(form.includes("disabled={busy || !changed || Boolean(outputProblem)}"));
   // After a save the boxes show what the server kept, not what was typed.
-  assert.ok(form.includes("setDraft(draftOf(updated));"));
+  assert.ok(form.includes("setHeld(formOf(updated));"));
+});
+
+test("the form works out what changed against what its boxes were made from, and follows the library", () => {
+  // Against the live library, a setting changed elsewhere read as a change
+  // typed here (see the tests of followStored above).
+  const form = source("components/LibrarySettingsEditor.tsx");
+  assert.ok(form.includes("useState<SettingsForm>(() => formOf(library))"));
+  assert.ok(form.includes("const form = followStored(held, library);"));
+  assert.ok(form.includes("const patch = settingsPatch(form.base, form.draft);"));
+  assert.ok(!form.includes("settingsPatch(library,"));
+});
+
+test("the form says why an output folder cannot be used, beside the box, and does not send it", () => {
+  const form = source("components/LibrarySettingsEditor.tsx");
+  assert.ok(form.includes("const outputProblem = outputFolderProblem(form.draft.output);"));
+  assert.ok(form.includes("if (!changed || busy || outputProblem) return;"));
+  assert.match(form, /\{outputProblem && \(\s*<small role="alert"[^>]*>\s*\{outputProblem\}\s*<\/small>\s*\)\}/);
 });
 
 test("every library on the page has the form, and a save keeps the count the list already has", () => {
@@ -308,4 +469,18 @@ test("every library on the page has the form, and a save keeps the count the lis
   const page = source("app/libraries/page.tsx");
   assert.ok(page.includes("<LibrarySettingsEditor"));
   assert.ok(page.includes("asset_count: each.asset_count"));
+});
+
+test("the pill on a library says what is read only: its originals", () => {
+  // "read only" was shown on every library, while a timeline FrameFound is
+  // asked to build is now a new file in the library's output folder.
+  const page = source("app/libraries/page.tsx").replace(/\s+/g, " ");
+  assert.ok(!page.includes(">read only<"));
+  assert.ok(page.includes("originals read only"));
+  assert.ok(
+    page.includes(
+      'title="FrameFound never changes, moves or deletes a file in this library. ' +
+        'Timelines it is asked to build are new files in the output folder."',
+    ),
+  );
 });

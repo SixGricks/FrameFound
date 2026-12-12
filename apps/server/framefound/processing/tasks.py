@@ -129,6 +129,11 @@ async def _hand_back(job: Job, reason: str) -> NoReturn:
 # Named rather than repeated so the two cannot drift into a comparison that
 # silently never matches.
 METADATA_TASK = "extract_metadata"
+# The stages that read a file's bytes to say what it is, and make nothing
+# from its picture or sound. They are the ones that still run on a file
+# marked damaged: the metadata stage is what looks at it again, and the hash
+# is how the Duplicates page shows that two damaged copies are one file.
+BYTE_ONLY_TASKS = frozenset({METADATA_TASK, "verify_content_hash"})
 
 
 def _as_epoch(when: datetime | None) -> float:
@@ -168,18 +173,21 @@ async def _with_asset(task_name: str, asset_id: uuid.UUID, handler: LoadedHandle
                 if asset.proxy_of_id is not None:
                     # A paired editing proxy is decoded on its original's
                     # behalf (_sample_frames) and is never a subject itself:
-                    # no second transcript, embedding or tag pass.
-                    asset.processing_status = PAIRED_PROXY_STATUS
+                    # no second transcript, embedding or tag pass. One that
+                    # a failed copy has since emptied keeps saying damaged:
+                    # the next pairing pass lets it go (scanner/proxies.py).
+                    if asset.damaged is None:
+                        asset.processing_status = PAIRED_PROXY_STATUS
                     job.status = "skipped"
                     job.error = "Editing proxy of another asset"
                     return
-                if asset.damaged is not None and task_name != METADATA_TASK:
+                if asset.damaged is not None and task_name not in BYTE_ONLY_TASKS:
                     # The metadata stage (or the scanner, for an empty file)
                     # found this file broken (processing/integrity.py). No
-                    # other stage works on it, whoever queued the job: a
-                    # reprocess, an ops tool, a stage queued before the file
-                    # was replaced by a bad copy. The metadata stage itself
-                    # runs, because it is what looks at the file again.
+                    # stage that makes something from it works on it,
+                    # whoever queued the job: a reprocess, an ops tool, a
+                    # stage queued before the file was replaced by a bad
+                    # copy. The stages that only read its bytes still run.
                     job.status = "skipped"
                     job.error = f"Damaged file, not processed: {asset.damaged}"[:500]
                     return
@@ -291,6 +299,23 @@ async def _extract(db: AsyncSession, asset: Asset, library: Library, path: Path)
     # --- end capture-time hook ---
     # --- integrity hook (processing/integrity.py) ---
     problem = await asyncio.to_thread(integrity.check_media, path, asset.media_type, fields)
+    if problem is integrity.NOT_CHECKED:
+        if asset.damaged is not None:
+            # A second look at a file already marked damaged (Reprocess
+            # sends it here), and this time nothing could look: a read error
+            # on the share, ffprobe out of time. That says nothing new about
+            # the file, so the mark stays and nothing is queued. Clearing it
+            # turned one bad moment on the share into a damaged file
+            # processed as a whole one.
+            asset.processing_status = integrity.DAMAGED_STATUS
+            await db.commit()
+            log.warning(
+                "metadata.damage_not_rechecked", asset_id=str(asset.id), reason=asset.damaged
+            )
+            return
+        # A first look that could not be made: not known to be damaged, and
+        # the stage that needs the file will say what it finds.
+        problem = None
     if problem is not None:
         # Catalogued so it can be reported, and nothing downstream runs on
         # it: a proxy or a transcript of half a file is worse than none.
@@ -538,7 +563,15 @@ async def _editing_proxy_path(db: AsyncSession, asset: Asset, library: Library) 
         (
             await db.execute(
                 select(Asset)
-                .where(Asset.proxy_of_id == asset.id, Asset.availability == "online")
+                .where(
+                    Asset.proxy_of_id == asset.id,
+                    Asset.availability == "online",
+                    # Not a proxy that a failed copy left empty or cut: the
+                    # row stays linked until the next pairing pass, and
+                    # frames decoded from it would be none, or half.
+                    Asset.damaged.is_(None),
+                    Asset.size_bytes > 0,
+                )
                 .order_by(Asset.relative_path)
                 .limit(1)
             )

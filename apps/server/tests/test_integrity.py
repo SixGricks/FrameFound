@@ -26,6 +26,7 @@ import pytest
 from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from test_integrity_from_bytes import SHORT_TAILS
 
 from framefound.config import get_settings
 from framefound.db.base import Base
@@ -33,9 +34,15 @@ from framefound.db.models import Asset, Job, Library
 from framefound.media.detect import media_type_for
 from framefound.processing import integrity
 from framefound.processing import tasks as task_module
-from framefound.processing.integrity import DAMAGED_STATUS, NO_INDEX_REASON, check_media
+from framefound.processing.integrity import (
+    DAMAGED_STATUS,
+    NO_INDEX_REASON,
+    NOT_CHECKED,
+    check_media,
+)
 from framefound.processing.probe import probe_media
 from framefound.scanner import __main__ as scanner
+from framefound.scanner.identity import full_hash
 
 pytestmark = pytest.mark.skipif(
     shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="needs ffmpeg"
@@ -283,6 +290,58 @@ def test_what_a_camera_appends_after_the_last_box_is_not_a_cut(
     assert _checked(clip) is None
 
 
+@pytest.mark.parametrize("tail", SHORT_TAILS.values(), ids=SHORT_TAILS.keys())
+@pytest.mark.parametrize("kind", ["mp4", "faststart"])
+def test_a_short_box_after_a_whole_clip_is_not_a_cut(
+    whole: dict[str, Path], tmp_path: Path, kind: str, tail: bytes
+) -> None:
+    """A clip with its index and all its picture data, which FFmpeg plays to
+    the end, followed by a padding box a few bytes short or by a line of
+    text that happens to read as one. It was marked cut short, one of them
+    by 1.3 GB, and got no thumbnail, proxy or transcript."""
+    clip = tmp_path / "C0012.MP4"
+    clip.write_bytes(whole[kind].read_bytes() + tail)
+
+    fields = probe_media(clip, "video")
+    assert fields["duration_s"] == pytest.approx(SECONDS, abs=0.1), "it plays"
+    assert check_media(clip, "video", fields) is None
+
+
+def test_an_export_cut_before_its_picture_data_is_still_cut_short(
+    whole: dict[str, Path], tmp_path: Path
+) -> None:
+    """The index at the front, then padding that stops short, and no
+    picture data at all. FFmpeg reads the streams from the index and reports
+    the full length, so only the boxes say that nothing is there."""
+    data = whole["faststart"].read_bytes()
+    cut = tmp_path / "export.mp4"
+    cut.write_bytes(
+        data[: _boxes(data)[b"moov"][1]] + SHORT_TAILS["a free box cut after its header"]
+    )
+
+    fields = probe_media(cut, "video")
+    assert fields.get("video_codec") == "h264", "the probe sees nothing wrong"
+    assert check_media(cut, "video", fields) == (
+        "cut short: it ends at least 8 bytes early; the copy stopped partway"
+    )
+
+
+def test_a_cut_inside_an_index_at_the_front_is_caught(
+    whole: dict[str, Path], tmp_path: Path
+) -> None:
+    """The other layout of the same loss: an export that stopped while its
+    index was still being copied."""
+    data = whole["faststart"].read_bytes()
+    index = _boxes(data)[b"moov"]
+    cut = tmp_path / "export.mp4"
+    cut.write_bytes(data[: index[0] + 200])
+
+    assert _checked(cut) == (
+        f"cut short: it ends at least {_kb(index[1] - index[0] - 200)} early; "
+        "the copy stopped partway"
+    )
+
+
 def test_an_index_ffmpeg_found_is_believed(whole: dict[str, Path], tmp_path: Path) -> None:
     """FFmpeg finds an index in places this walk does not look. A file it
     read the streams of has one, whatever the walk saw."""
@@ -383,11 +442,12 @@ def test_a_file_under_the_wrong_name_is_not_damaged(whole: dict[str, Path], tmp_
 
 def test_a_file_that_cannot_be_read_is_not_called_damaged(tmp_path: Path) -> None:
     """Not there, or not a file: nothing is known about what is in it, and
-    the stage that needs it says what it found. The check never raises."""
-    assert check_media(tmp_path / "gone.mp4", "video", {}) is None
-    assert check_media(tmp_path / "gone.jpg", "image", {}) is None
+    the stage that needs it says what it found. The check never raises. It
+    says that it could not look, which is not the same as nothing wrong."""
+    assert check_media(tmp_path / "gone.mp4", "video", {}) is NOT_CHECKED
+    assert check_media(tmp_path / "gone.jpg", "image", {}) is NOT_CHECKED
     (tmp_path / "folder.mov").mkdir()
-    assert check_media(tmp_path / "folder.mov", "video", {}) is None
+    assert check_media(tmp_path / "folder.mov", "video", {}) is NOT_CHECKED
 
 
 # --- what ffprobe's silence does and does not mean ----------------------------
@@ -432,7 +492,9 @@ def test_a_probe_that_failed_for_another_reason_is_not_damage(
     clip.write_bytes(NOTE)
     _ffprobe_says(monkeypatch, returncode, said)
 
-    assert check_media(clip, "video", {}) is None
+    # ffprobe ending well read the file after all. Any other ending is a
+    # look that was not made.
+    assert check_media(clip, "video", {}) is (None if returncode == 0 else NOT_CHECKED)
 
 
 def test_a_probe_that_ran_out_of_time_is_not_damage(
@@ -444,7 +506,7 @@ def test_a_probe_that_ran_out_of_time_is_not_damage(
     clip.write_bytes(NOTE)
     _ffprobe_says(monkeypatch, 1, raises=subprocess.TimeoutExpired("ffprobe", 60))
 
-    assert check_media(clip, "video", {}) is None
+    assert check_media(clip, "video", {}) is NOT_CHECKED
 
 
 def test_nothing_is_read_into_an_empty_probe_without_ffprobe(
@@ -456,7 +518,7 @@ def test_nothing_is_read_into_an_empty_probe_without_ffprobe(
     for name in ("notes.mkv", "notes.wav", "notes.mp4"):
         note = tmp_path / name
         note.write_bytes(NOTE)
-        assert check_media(note, media_type_for(name) or "", {}) is None
+        assert check_media(note, media_type_for(name) or "", {}) is NOT_CHECKED
 
 
 def test_ffprobe_is_not_asked_again_about_a_file_it_read(
@@ -494,6 +556,64 @@ def test_uncompressed_sound_too_small_for_its_length_is_cut_short(
         f"cut short: it holds {_kb(kept)}, and {SECONDS} s of uncompressed sound "
         f"needs {_kb(needed)}"
     )
+
+
+@pytest.fixture(scope="module")
+def recordings(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """Uncompressed sound in Matroska files that are whole and play to the
+    end, written the ways that give a file a length other than its own
+    track's: a long recording split into pieces, a clock that starts at an
+    hour, a trim that keeps its old timestamps, a second and longer track."""
+    out = tmp_path_factory.mktemp("recordings")
+    pcm = ["-c:a", "pcm_s16le"]
+    _ffmpeg(
+        *["-f", "lavfi", "-i", "sine=frequency=440:duration=6"],
+        *pcm,
+        *["-f", "segment", "-segment_time", "2"],
+        str(out / "rec_%02d.mkv"),
+    )
+    _ffmpeg(*SOUND, *pcm, "-output_ts_offset", "3600", str(out / "pcm_offset.mkv"))
+    _ffmpeg(*SOUND, *pcm, str(out / "whole.mkv"))
+    _ffmpeg(
+        *["-ss", "2", "-i", str(out / "whole.mkv")],
+        *["-c", "copy", "-copyts"],
+        str(out / "trim_copyts.mkv"),
+    )
+    _ffmpeg(
+        *["-f", "lavfi", "-i", "sine=frequency=440:duration=1"],
+        *["-f", "lavfi", "-i", "sine=frequency=220:duration=20"],
+        *["-map", "0:a", "-map", "1:a", "-c:a:0", "pcm_s16le", "-c:a:1", "aac"],
+        str(out / "two_tracks.mkv"),
+    )
+    return {path.name: path for path in out.iterdir()}
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["rec_01.mkv", "rec_02.mkv", "pcm_offset.mkv", "trim_copyts.mkv", "two_tracks.mkv"],
+)
+def test_uncompressed_sound_in_matroska_is_not_judged_by_its_size(
+    recordings: dict[str, Path], name: str
+) -> None:
+    """A three-minute recording split into one-minute files: every file
+    after the first was marked cut short and got no waveform or transcript,
+    though each plays to its end. A Matroska file's length runs to its last
+    timestamp, over every track. It is not a count of one track's samples,
+    so no size follows from it."""
+    recording = recordings[name]
+    fields = probe_media(recording, "video")
+    assert (fields.get("video_codec"), fields["audio_codec"]) == (None, "pcm_s16le")
+    needed = fields["duration_s"] * fields["sample_rate"] * fields["channels"] * 2
+    assert recording.stat().st_size < needed * integrity.SOUND_FLOOR, "its length is not its own"
+
+    assert check_media(recording, "video", fields) is None
+
+
+@pytest.mark.parametrize("name", ["rec_00.mkv", "whole.mkv"])
+def test_a_whole_matroska_recording_is_not_called_damaged(
+    recordings: dict[str, Path], name: str
+) -> None:
+    assert _checked(recordings[name]) is None
 
 
 def test_compressed_sound_is_not_judged_by_its_size(tmp_path: Path) -> None:
@@ -677,6 +797,33 @@ async def test_a_fresh_copy_of_a_damaged_clip_goes_through(
     assert sent["sample_frames"] == [str(asset.id)]
 
 
+async def test_a_second_look_that_could_not_be_made_keeps_the_mark(
+    db: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: dict[str, list[str]]
+) -> None:
+    """Reprocess on a damaged file looks at it again. When the share stalls
+    at that moment and ffprobe gives up after its minute, nothing has been
+    looked at. The mark was wiped all the same, and the file went down the
+    whole pipeline as a good one."""
+    library = await _library(db, tmp_path / "GELCO")
+    asset = await _asset(db, library, "To Sort/MVI_5242.MP4")
+    _in_to_sort(library, asset).write_bytes(NOTE)
+    await task_module._with_asset("extract_metadata", asset.id, task_module._extract)
+    await db.refresh(asset)
+    marked = "not a readable MP4 file: no picture or sound could be found in it"
+    assert (asset.damaged, asset.processing_status) == (marked, DAMAGED_STATUS)
+
+    def stalled(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        raise subprocess.TimeoutExpired(argv, 60)
+
+    monkeypatch.setattr(subprocess, "run", stalled)
+    await task_module._with_asset("extract_metadata", asset.id, task_module._extract)
+
+    await db.refresh(asset)
+    assert (asset.damaged, asset.processing_status) == (marked, DAMAGED_STATUS)
+    assert sent == {name: [] for name in sent}
+    assert [job[:2] for job in await _jobs(db, asset)] == [("extract_metadata", "succeeded")] * 2
+
+
 async def test_a_damaged_file_is_not_queued_again_by_the_sweeps(
     db: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -771,6 +918,42 @@ async def test_no_other_stage_works_on_a_damaged_file_whoever_queued_it(
     await db.refresh(asset)
     assert (asset.processing_status, asset.damaged) == (DAMAGED_STATUS, NO_INDEX_REASON)
     assert asset.availability == "online", "damaged is not the same as missing"
+
+
+async def test_a_damaged_file_is_still_hashed(
+    db: AsyncSession, whole: dict[str, Path], tmp_path: Path
+) -> None:
+    """One stage besides the metadata stage does work on a damaged file:
+    the hash the Duplicates page asks for, which reads bytes and makes
+    nothing from them. It was skipped with the rest while the page said it
+    was queued, so two copies of one cut clip could not be shown to be the
+    same file. The proxy of that same clip is still refused."""
+    library = await _library(db, tmp_path / "GELCO")
+    asset = await _asset(
+        db,
+        library,
+        "To Sort/MVI_5243.MP4",
+        processing_status=DAMAGED_STATUS,
+        damaged=NO_INDEX_REASON,
+    )
+    clip = _in_to_sort(library, asset)
+    clip.write_bytes(whole["mp4"].read_bytes()[:4000])
+    worked: list[Path] = []
+
+    async def work(_db: AsyncSession, _asset: Asset, _library: Library, path: Path) -> None:
+        worked.append(path)
+
+    await task_module._with_asset("verify_content_hash", asset.id, task_module._verify_hash)
+    await task_module._with_asset("generate_proxy", asset.id, work)
+
+    await db.refresh(asset)
+    assert asset.content_hash == full_hash(clip)
+    assert worked == []
+    assert sorted(await _jobs(db, asset)) == [
+        ("generate_proxy", "skipped", f"Damaged file, not processed: {NO_INDEX_REASON}"),
+        ("verify_content_hash", "succeeded", None),
+    ]
+    assert (asset.processing_status, asset.damaged) == (DAMAGED_STATUS, NO_INDEX_REASON)
 
 
 async def test_the_metadata_stage_still_looks_at_a_damaged_file(

@@ -19,6 +19,7 @@ from sqlalchemy import select
 from structlog.testing import capture_logs
 from test_mcp import _text, connect, env, serving  # noqa: F401  (env is a fixture)
 
+from framefound.auth import panel_tokens
 from framefound.db.models import AuditLog, Library, Scan, User
 
 pytest.importorskip("mcp.server.mcpserver")
@@ -55,12 +56,64 @@ async def test_a_token_without_the_scan_scope_is_told_how_to_get_one(scanning: d
 
     assert refused.is_error
     said = _text(refused)
-    assert "lacks the 'scan' scope" in said and "Security page" in said
-    assert await _scans(scanning) == []
+    # The box on the Security page is labelled "Allow starting scans"; the
+    # refusal names it as the page does, and says whose token it must be.
+    assert "is not allowed to start scans" in said
+    assert "Security page" in said and "'Allow starting scans' ticked" in said
+    assert "admin" in said
+    assert await _nothing_was_queued_or_audited(scanning)
+
+
+async def _nothing_was_queued_or_audited(scanning: dict) -> bool:
     async with scanning["factory"]() as db:
-        assert (
+        asked = (
             await db.execute(select(AuditLog).where(AuditLog.event == "library.scan_requested"))
-        ).scalar_one_or_none() is None
+        ).scalar_one_or_none()
+    return await _scans(scanning) == [] and asked is None
+
+
+async def _token_of(scanning: dict, role: str) -> str:
+    """A token with the scan scope, made by an account of `role` for itself
+    (the Security page lets any signed-in account tick the box)."""
+    async with scanning["factory"]() as db:
+        member = User(email=f"{role}@example.com", password_hash="x", role=role)
+        db.add(member)
+        await db.flush()
+        minted = await panel_tokens.mint(
+            db, user=member, name=f"{role}'s own", host="mcp", scopes=["read", "scan"]
+        )
+        await db.commit()
+    return minted.plaintext
+
+
+async def test_an_ordinary_accounts_token_cannot_start_a_scan_even_with_the_box_ticked(
+    scanning: dict,
+) -> None:
+    """Scan now in the web app is for admins only. A token must not let an
+    ordinary account start what its owner could not start in a browser, and
+    the refusal has to say that the account is what is missing, not the box:
+    told to tick it again, the owner would go round in a circle."""
+    token = await _token_of(scanning, "user")
+    async with serving(scanning["app"]), connect(scanning["app"], token) as session:
+        refused = await session.call_tool("scan", {"library": "Intel"})
+
+    assert refused.is_error
+    said = _text(refused)
+    assert "does not belong to an admin account" in said
+    assert "Ask an admin" in said and "Scan now on the Libraries page" in said
+    assert "lacks" not in said and "Create one" not in said, "the box is ticked already"
+    assert await _nothing_was_queued_or_audited(scanning)
+
+
+async def test_a_read_only_accounts_token_cannot_start_a_scan(scanning: dict) -> None:
+    """The same rule for the account that may change nothing at all."""
+    token = await _token_of(scanning, "readonly")
+    async with serving(scanning["app"]), connect(scanning["app"], token) as session:
+        refused = await session.call_tool("scan", {"library": "Intel", "folder": "To Sort"})
+
+    assert refused.is_error
+    assert "does not belong to an admin account" in _text(refused)
+    assert await _nothing_was_queued_or_audited(scanning)
 
 
 async def test_with_the_scope_a_folder_scan_is_queued_and_who_asked_is_recorded(

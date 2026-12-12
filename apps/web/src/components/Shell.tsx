@@ -334,10 +334,19 @@ export default function Shell({ children }: { children: ReactNode }) {
           <div className="alertbar" data-level={alert.level} role="status" key={alert.title}>
             <strong>{alert.title}</strong>
             {/* An alert about a failing stage carries the command that
-                mends it, which the server writes between backticks. */}
+                mends it, which the server writes between backticks in
+                `fix`. Only `fix` is read for commands: `detail` quotes the
+                job's error, whose own backticks are words of the error. A
+                warning has no fix, and an older server sends none. */}
             <span>
-              {codeParts(alert.detail).map(([part, isCommand], index) =>
-                isCommand ? <code key={index}>{part}</code> : part,
+              {alert.detail}
+              {alert.fix && (
+                <>
+                  {" "}
+                  {codeParts(alert.fix).map(([part, isCommand], index) =>
+                    isCommand ? <code key={index}>{part}</code> : part,
+                  )}
+                </>
               )}
             </span>
             {!pathname.startsWith(alert.href) && <Link href={alert.href}>Details →</Link>}

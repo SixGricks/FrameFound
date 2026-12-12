@@ -26,17 +26,18 @@ import os
 import time
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
 
 import anyio
 import structlog
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.db.models import PAIRED_PROXY_STATUS, Asset, Library, Scan
+from framefound.media import folders
 from framefound.media.detect import (
     SUPPORTED_EXTENSIONS,
     extension_of,
@@ -56,6 +57,9 @@ log = structlog.get_logger()
 Enqueue = Callable[[uuid.UUID], None]
 # What the scanner's loop does between a scan's batches (see `run_scan`).
 BetweenBatches = Callable[[], Awaitable[None]]
+# Told the relative path of each file a scan left out because it had only
+# just changed (see `run_scan`). Called from a thread.
+Deferred = Callable[[str], None]
 
 ACTIVE_STATUSES = ("pending", "running", "paused")
 BATCH_SIZE = 500
@@ -94,6 +98,19 @@ def differs(known_size: int, known_mtime: datetime, size: int, mtime_epoch: floa
     """Whether a file on disk is no longer the one a row describes: another
     size, or a modification time more than a second off (shares round it)."""
     return known_size != size or abs(_as_utc(known_mtime).timestamp() - mtime_epoch) > 1.0
+
+
+def holds_store_marker(entries: Iterable["os.DirEntry[str]"]) -> bool:
+    """Whether a folder's listing shows it to be FrameFound's own storage:
+    it holds one of the marker files a store is given (storage/stores.py
+    `mark_store`, storage/worker_roots.py `write_marker`).
+
+    A marker is always a file. A *folder* of the same name marks nothing; it
+    is only a hidden folder, which is not walked. Going by the name alone,
+    a folder called `.framefound-incoming` at the top of a library made a
+    scan walk nothing, finish as completed and flag every file in the
+    library missing. Raises OSError when an entry cannot be looked at."""
+    return any(entry.name in STORE_MARKERS and entry.is_file() for entry in entries)
 
 
 class FolderProblem(ValueError):
@@ -142,9 +159,10 @@ def find_folder(root: Path, folder: str, exclude_globs: Sequence[str] = ()) -> s
                 for entry in entries
                 if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False)
             )
+            own_storage = holds_store_marker(entries)
         except OSError:
             raise FolderProblem(f"{here} cannot be listed right now.") from None
-        if any(entry.name in STORE_MARKERS for entry in entries):
+        if own_storage:
             raise FolderProblem(f"{here} is FrameFound's own storage, which is never catalogued.")
         if part in names:
             chosen = part
@@ -168,7 +186,16 @@ def find_folder(root: Path, folder: str, exclude_globs: Sequence[str] = ()) -> s
         raise FolderProblem(
             f"'{resolved}' is excluded by this library's settings, so it is not scanned."
         )
-    if any((current / marker).exists() for marker in STORE_MARKERS):
+    # A marker is a file (`holds_store_marker`); a folder of that name is not one.
+    try:
+        own_storage = any((current / marker).is_file() for marker in STORE_MARKERS)
+    except OSError:
+        # Listed by its parent and not to be entered (no rights on the share,
+        # or the share dropped just now). `is_file` passes that on, and
+        # unguarded it ended the hot-folder pass for every library after
+        # this one.
+        raise FolderProblem(f"'{resolved}' cannot be read right now.") from None
+    if own_storage:
         raise FolderProblem(f"'{resolved}' is FrameFound's own storage, which is never catalogued.")
     return resolved
 
@@ -247,8 +274,9 @@ def _walk(
                 entries = list(listing)
             # FrameFound's own output (a data or proxy store somebody placed
             # inside a library's share) is never footage: seeing the marker
-            # in a folder's listing skips that folder and everything under it.
-            if any(entry.name in STORE_MARKERS for entry in entries):
+            # file in a folder's listing skips that folder and everything
+            # under it.
+            if holds_store_marker(entries):
                 continue
             for entry in entries:
                 if entry.name.startswith("."):
@@ -290,9 +318,15 @@ async def _index_new_file(
     rel: str,
     st: os.stat_result,
     scan_time: datetime,
+    rebound: list[uuid.UUID] | None = None,
 ) -> tuple[Asset | None, str]:
     """Insert a new asset — or re-bind a moved one (same size + partial hash,
     old path gone). Returns (asset needing processing | None, action).
+    A re-bound row's id is added to `rebound`, for the caller to hand to
+    `run_stages_given_up` once the row is saved.
+    The action is "new", "moved", "damaged", "deferred" (could not be read
+    just now), or "known": the catalogue turned out to hold this file at
+    this path already, and nothing is to be done or queued.
 
     An empty file gets a row and nothing else (action "damaged"): there is
     nothing in it to hash or to process, and it is never looked up as a
@@ -320,6 +354,20 @@ async def _index_new_file(
         .scalars()
         .all()
     )
+    # A job that found this file where it was moved to can re-bind its row to
+    # this very path while the hash above is being read (relocate.py), after
+    # this scan took the path for one the catalogue does not hold. The row is
+    # then already right. Looked for before any candidate is weighed: taken
+    # for "a duplicate, its file is still there", it got a second row
+    # inserted beside it, and a leftover row with the same bytes met first
+    # was re-bound onto the path it holds. Either way the database refused
+    # and the scan died there.
+    for held in matches:
+        if held.library_id == library.id and held.relative_path == rel:
+            held.availability = "online"
+            held.last_verified_at = scan_time
+            return None, "known"
+
     # Prefer a candidate from this library: within one library the same bytes
     # at a vanished path is almost certainly the very same file.
     candidates = sorted(matches, key=lambda c: c.library_id != library.id)
@@ -352,6 +400,8 @@ async def _index_new_file(
                 into=library.name,
                 path=rel,
             )
+        if rebound is not None:
+            rebound.append(candidate.id)
         return None, "moved"
 
     media_type = media_type_for(rel)
@@ -374,6 +424,19 @@ async def _index_new_file(
     db.add(asset)
     await db.flush()
     return asset, "new"
+
+
+async def run_stages_given_up(
+    db: AsyncSession, asset_ids: Sequence[uuid.UUID], enqueue: Enqueue
+) -> None:
+    """Queue again the stages that gave up on files this scanner has just
+    re-bound (relocate.py `run_stages_given_up`). A job that ran while its
+    file was somewhere the catalogue did not know was skipped, and nothing
+    else comes back for it: the row being put right is the moment to."""
+    # Imported when used: relocate.py imports this module.
+    from framefound.scanner import relocate
+
+    await relocate.run_stages_given_up(db, asset_ids, enqueue)
 
 
 def _damaged_status() -> str:
@@ -471,7 +534,9 @@ async def _proxies_under(db: AsyncSession, library: Library, folder: str) -> lis
                 select(Asset).where(
                     Asset.library_id == library.id,
                     Asset.media_type == "video",
-                    Asset.relative_path.startswith(f"{folder}/", autoescape=True),
+                    # Exact on both databases: a bare LIKE ignores capitals
+                    # on SQLite and not on PostgreSQL (media/folders.py).
+                    *folders.under(folder),
                 )
             )
         )
@@ -521,6 +586,29 @@ async def _await_while_paused(
         await anyio.sleep(PAUSE_POLL_SECONDS)
 
 
+async def _name_too_fresh(deferred: Deferred, rels: Sequence[str], library: Library) -> None:
+    """Tell the scan's caller of the files a batch left out for having just
+    changed. From a thread: what the scanner does with a name is look at the
+    file on the share. A name the caller could not take is logged and the
+    rest are still told; none of it costs the scan, which has nothing
+    unsaved at this point."""
+
+    def tell() -> int:
+        failed = 0
+        for rel in rels:
+            try:
+                deferred(rel)
+            except Exception:
+                failed += 1
+        return failed
+
+    failed = await anyio.to_thread.run_sync(tell)
+    if failed:
+        log.warning(
+            "scan.too_fresh_not_handed_on", library=library.name, files=failed, of=len(rels)
+        )
+
+
 async def _fail(db: AsyncSession, scan: Scan, error: str) -> None:
     scan.status = "failed"
     scan.error = error[:500]
@@ -537,9 +625,19 @@ async def run_scan(
     batch_size: int = BATCH_SIZE,
     min_quiet_seconds: float = 60.0,
     between_batches: BetweenBatches | None = None,
+    deferred: Deferred | None = None,
 ) -> None:
     """Execute one scan/reconciliation over a library, or over one folder of
     it (`scan.folder`). Safe to re-run.
+
+    `deferred` is told each file the scan left out because it changed within
+    the last `min_quiet_seconds` (an empty one: the last five minutes) and
+    may still be being copied. A scan looks once, so by itself it can only
+    count such a file and leave it for the next scan, which for a folder
+    somebody asked for is the scheduled one, hours away. The scanner passes a
+    function that puts the file in the watch queue, whose two looks take it
+    in once it has stopped changing. Called from a thread, after each batch
+    is saved.
 
     `between_batches` is awaited before every batch, and every two seconds
     while the scan is paused. The scanner has one loop, and a scan of a large
@@ -588,6 +686,7 @@ async def run_scan(
     walker = _walk(root, include_extensions(library), exclude_globs, unreadable, start=folder or "")
     scan_time = scan.started_at
     to_enqueue: list[uuid.UUID] = []
+    rebound: list[uuid.UUID] = []
 
     while True:
         status = await _await_while_paused(db, scan, library, between_batches)
@@ -609,6 +708,7 @@ async def run_scan(
         ).scalars()
         existing = {a.relative_path: a for a in existing_rows}
         now_epoch = time.time()
+        too_fresh: list[str] = []
 
         for rel, st in batch:
             scan.files_seen += 1
@@ -616,13 +716,16 @@ async def run_scan(
             if asset is None:
                 if not _settled(st, now_epoch, min_quiet_seconds):
                     scan.files_deferred += 1
+                    too_fresh.append(rel)
                     continue
-                new_asset, action = await _index_new_file(db, library, root, rel, st, scan_time)
+                new_asset, action = await _index_new_file(
+                    db, library, root, rel, st, scan_time, rebound
+                )
                 if action in ("new", "damaged"):
                     scan.files_new += 1
                 elif action == "moved":
                     scan.files_moved += 1
-                else:
+                elif action != "known":  # known: seen, and nothing else
                     scan.files_deferred += 1
                 if new_asset is not None and not is_proxy_path(rel, library):
                     # Editing proxies wait for the pairing pass at the end:
@@ -634,6 +737,7 @@ async def run_scan(
                 if differs(asset.size_bytes, asset.mtime, st.st_size, st.st_mtime):
                     if not _settled(st, now_epoch, min_quiet_seconds):
                         scan.files_deferred += 1
+                        too_fresh.append(rel)
                         continue
                     updated = await _apply_change(db, root, asset, st, scan_time)
                     if updated is None:
@@ -655,6 +759,11 @@ async def run_scan(
         for asset_id in to_enqueue:
             enqueue(asset_id)
         to_enqueue.clear()
+        if rebound:
+            await run_stages_given_up(db, rebound, enqueue)
+            rebound.clear()
+        if deferred is not None and too_fresh:
+            await _name_too_fresh(deferred, too_fresh, library)
 
     # Anything online that this scan never touched is gone from disk: flag,
     # never delete — the catalog survives NAS hiccups and human mistakes.
@@ -671,12 +780,17 @@ async def run_scan(
             Asset.availability == "online",
             (Asset.last_verified_at.is_(None)) | (Asset.last_verified_at < scan_time),
         ]
+        # Folders are compared exactly (`folders.under`), so `To Sort` and
+        # `to sort` are two folders here as they are on the share. A bare
+        # LIKE ignores capitals on SQLite, which the tests run on, and not on
+        # PostgreSQL: a scan of `To Sort` flagged `to sort` missing in the
+        # tests and not in production.
         if folder is not None:
             # Only what was walked: a file outside the folder was not looked
             # for, which is not the same as not being there.
-            conditions.append(Asset.relative_path.startswith(f"{folder}/", autoescape=True))
+            conditions.extend(folders.under(folder))
         for prefix in unreadable:
-            conditions.append(~Asset.relative_path.startswith(f"{prefix}/", autoescape=True))
+            conditions.append(~and_(*folders.under(prefix)))
         missing = await db.execute(update(Asset).where(*conditions).values(availability="missing"))
         scan.files_missing = int(missing.rowcount or 0)  # type: ignore[attr-defined]
     # After the missing check, so an original deleted since the last scan has

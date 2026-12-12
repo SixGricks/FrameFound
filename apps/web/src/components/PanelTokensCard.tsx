@@ -112,9 +112,11 @@ export default function PanelTokensCard() {
 
       <p className="faint" style={{ maxWidth: "62ch" }}>
         How the Premiere panel, the Lightroom plugin and Claude sign in. Each
-        token is for one machine, is read-only unless you widen it, and can
-        never write to your library or touch an original. Revoke one here and
-        that machine stops working immediately.
+        token is for one machine and is read-only unless you widen it. No
+        token can change, move, overwrite or delete a file in a library. The
+        only thing a token can add there is a new timeline file, and only
+        with Export ticked. Revoke one here and that machine stops working
+        immediately.
       </p>
 
       {error && <div className="empty">{error}</div>}
@@ -214,8 +216,13 @@ export default function PanelTokensCard() {
           <span>
             Allow export{" "}
             <span className="faint">
-              — writing an FCP7 bin from Premiere, and grabbing full-size video frames for a
-              Lightroom listing. Searching and adding files in place need only read.
+              For a panel: writing an FCP7 bin from Premiere, and grabbing full-size video
+              frames for a Lightroom listing. For Claude: writing timeline files. Timelines
+              Claude builds are written as new files into the library&apos;s output folder, or
+              a folder Claude names inside the library. Nothing is overwritten and no original
+              is touched. Without it a timeline is kept in FrameFound&apos;s own data folder on
+              the server, never in a library. Searching and adding files in place need only
+              read.
             </span>
           </span>
         </label>
@@ -228,7 +235,7 @@ export default function PanelTokensCard() {
           <span>
             Allow tagging{" "}
             <span className="faint">
-              — Claude may queue tag <em>suggestions</em> for you to judge on the Tags page,
+              Claude may queue tag <em>suggestions</em> for you to judge on the Tags page,
               and record your yes or no when you give it in chat. Never a file, never an
               original, and nothing becomes a fact until you decide.
             </span>
@@ -243,9 +250,10 @@ export default function PanelTokensCard() {
           <span>
             Allow starting scans{" "}
             <span className="faint">
-              — Claude may ask the scanner to look at a library, or one folder of it, now
+              Claude may ask the scanner to look at a library, or one folder of it, now
               instead of at the next scheduled scan. Files are read and catalogued, never
-              changed. Off unless you tick it.
+              changed. It works only for an admin&apos;s token: the server refuses a scan
+              asked for with anyone else&apos;s. Off unless you tick it.
             </span>
           </span>
         </label>

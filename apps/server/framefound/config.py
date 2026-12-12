@@ -14,10 +14,16 @@ from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 HOT_FOLDER_SECONDS_MIN = 120
-# Twenty seconds short of five minutes: a file that lands just after a pass
-# waits a whole interval and then the stability gate's second look, and it
-# has to be in the catalogue inside five minutes at any setting.
-HOT_FOLDER_SECONDS_MAX = 280
+# Four minutes, which leaves one for everything after the interval. A file
+# that lands just after a pass waits a whole interval; the pass can then be
+# one turn of the scanner's loop late, and the stability gate needs two more
+# turns for its second look. So the worst case is about the interval plus
+# three turns, and a turn is its five-second sleep plus whatever the loop
+# did, which on a busy share is seconds, not nothing. At 280 a turn that
+# cost two seconds already missed five minutes. During a whole-library scan
+# the pass runs between the scan's batches, so the worst case there is the
+# interval, ten seconds, and one batch.
+HOT_FOLDER_SECONDS_MAX = 240
 
 
 class Settings(BaseSettings):
@@ -106,11 +112,11 @@ class Settings(BaseSettings):
     # a tag that does not spread is just a label.
     tag_autosuggest: bool = True
     # How often the scanner lists each library's hot folders (scanner/hot.py),
-    # in seconds. Kept between two and just under five minutes (120 to 280)
-    # whatever is set: sooner walks the share more often for little gain (the
-    # stability gate waits for a copy to finish either way), and later breaks
-    # the promise that new footage is in the catalogue inside five minutes
-    # without anyone pressing Scan now.
+    # in seconds. Kept between two and four minutes (120 to 240) whatever is
+    # set: sooner walks the share more often for little gain (the stability
+    # gate waits for a copy to finish either way), and later breaks the
+    # promise that new footage is in the catalogue inside five minutes
+    # without anyone pressing Scan now (HOT_FOLDER_SECONDS_MAX).
     hot_folder_seconds: int = 180
     # A job whose file is no longer where the catalogue says looks for where
     # it was moved to before calling it missing (scanner/relocate.py). One
@@ -156,7 +162,7 @@ class Settings(BaseSettings):
 
     @field_validator("hot_folder_seconds")
     @classmethod
-    def _hot_folders_every_two_to_five_minutes(cls, value: int) -> int:
+    def _hot_folders_every_two_to_four_minutes(cls, value: int) -> int:
         # Clamped, not refused: a slip in the env file should not keep the
         # scanner from starting.
         return max(HOT_FOLDER_SECONDS_MIN, min(HOT_FOLDER_SECONDS_MAX, value))

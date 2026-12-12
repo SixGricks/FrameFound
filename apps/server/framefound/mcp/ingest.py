@@ -9,9 +9,10 @@ person at the keyboard to press Scan now, which only an admin can do in the
 web app; this is that button, for one folder or the whole library.
 
 It queues the same scan the schedule runs. Files are read and catalogued;
-nothing on the share is changed. It needs the `scan` scope, which a token
-gets on the Security page, and every request is written to the audit log
-with who asked.
+nothing on the share is changed. Like that button it is for admins: the
+token needs the `scan` scope ("Allow starting scans" on the Security page)
+and has to belong to an admin account, checked on every call. Every request
+is written to the audit log with who asked.
 """
 
 import structlog
@@ -19,6 +20,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult
 
+from framefound.auth import panel_tokens
 from framefound.auth import service as auth_service
 from framefound.db.models import Library, Scan
 from framefound.mcp import compact
@@ -28,14 +30,48 @@ from framefound.scanner import scan as scan_engine
 log = structlog.get_logger()
 
 
+# What a caller is told while it cannot start a scan: the footage it is
+# probably asking about arrives without one.
+_MEANWHILE = (
+    "Until then new files in a hot folder such as To Sort still arrive by themselves "
+    "within a few minutes."
+)
+# The name `chat.tools.principal_for` gives the web chat panel's caller.
+# Nobody in the panel holds a token, so advice about tokens leads nowhere there.
+CHAT_PANEL = "chat panel"
+
+
 def _require_scan_scope(who: Principal) -> None:
-    if not who.can_scan:
+    """Refuse a caller that may not start scans, saying which of the two
+    things is missing and what to do about that one. "Allow starting scans"
+    is the label of the box on the Security page."""
+    if who.can_scan:
+        return
+    admin = who.role == "admin"
+    if who.token_name == CHAT_PANEL:
         raise ToolError(
-            "This token lacks the 'scan' scope, so it cannot start a scan. Create one on "
-            "the Security page with 'scan' ticked (and not for a read-only account). "
-            "Until then new files in a hot folder such as To Sort still arrive by "
-            "themselves within a few minutes, and an admin can press Scan now."
+            "This account cannot start a scan from this chat, because only an admin may "
+            "start one. An admin can press Scan now on the Libraries page. New files in a "
+            "hot folder such as To Sort still arrive by themselves within a few minutes."
         )
+    if panel_tokens.SCAN not in who.scopes and admin:
+        raise ToolError(
+            "This token is not allowed to start scans: 'Allow starting scans' is not ticked "
+            "on it. Signed in as an admin, make a new token on the Security page with "
+            "'Allow starting scans' ticked and connect with that one. " + _MEANWHILE
+        )
+    if panel_tokens.SCAN not in who.scopes:
+        raise ToolError(
+            "This token is not allowed to start scans: it needs 'Allow starting scans' "
+            "ticked and it has to belong to an admin account. Ask an admin to make a token "
+            "on the Security page with 'Allow starting scans' ticked, or to press Scan now "
+            "on the Libraries page. " + _MEANWHILE
+        )
+    raise ToolError(
+        "This token has 'Allow starting scans' ticked but does not belong to an admin "
+        "account, and only an admin may start a scan. Ask an admin to make the token on "
+        "the Security page, or to press Scan now on the Libraries page. " + _MEANWHILE
+    )
 
 
 def _what(library: Library, folder: str | None) -> str:
@@ -65,7 +101,8 @@ def register(server: MCPServer) -> None:
         to press Scan now. New and changed files are catalogued and
         processed; nothing on the share is changed. Hot folders such as To
         Sort are already listed every few minutes, so use this for anywhere
-        else, or when that is not soon enough. Needs the 'scan' scope."""
+        else, or when that is not soon enough. Needs the 'scan' scope on an
+        admin's token."""
         from framefound.mcp.server import _libraries, _library_id
 
         who = principal()
@@ -126,8 +163,12 @@ def register(server: MCPServer) -> None:
         return compact.table(
             f"Queued a scan of {_what(found, wanted)}.",
             [
-                f"{when} A file that has not changed for a minute is catalogued; "
-                "one still being copied waits for the next look.",
+                # True of any folder: the scan hands a file it finds too fresh to
+                # the scanner's watch queue (scanner/__main__.py
+                # `_watch_what_a_scan_leaves`).
+                f"{when} A file that has not changed for a minute is catalogued. One that "
+                "changed more recently is looked at again every few seconds and catalogued "
+                "once it has stopped changing.",
                 "processing_status shows what has arrived and what is being worked on.",
             ],
         )

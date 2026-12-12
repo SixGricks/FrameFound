@@ -379,6 +379,11 @@ class Alert(BaseModel):
     title: str
     detail: str
     href: str
+    # What to do about it, apart from `detail`: the bar draws commands in
+    # backticks here as commands, and nowhere else. A job's error is in
+    # `detail` and can hold backticks of its own (`beam_size`), which are
+    # words of the error, not something to run.
+    fix: str | None = None
 
 
 @router.get("/alerts", response_model=list[Alert])
@@ -425,11 +430,11 @@ async def system_alerts(_user: CurrentUser, db: DbDep, settings: SettingsDep) ->
         alerts.append(
             Alert(
                 level="error",
-                title=f"{failing.label} is failing",
-                detail=(
-                    f'{stage_checks.counts(failing)}. Error: "{failing.error}". '
-                    + (failing.fix or "The Processing page lists each failure.")
-                ),
+                # The library or kind of file is in the title where only
+                # that part fails; one alert a stage, so titles stay apart.
+                title=stage_checks.title(failing),
+                detail=f'{stage_checks.counts(failing)}. Error: "{failing.error}".',
+                fix=stage_checks.what_to_do(failing),
                 href="/processing",
             )
         )
@@ -481,6 +486,9 @@ class StageHealth(BaseModel):
 
     stage: str  # the task name: "transcribe_asset"
     label: str  # in plain words: "Transcribing speech"
+    # Which files, when the stage fails on only some: "in GELCO", "for
+    # videos". "" when it fails on whatever it is given.
+    where: str = ""
     failed: int  # files whose newest attempt failed, in the window looked at
     of: int  # files in that window that finished either way
     # The window is this many hours back; None: the stage's files since it
@@ -558,8 +566,13 @@ async def damaged_files(
     db: AsyncSession, limit: int = DAMAGED_LISTED
 ) -> tuple[list[DamagedFile], int]:
     """Catalogued files marked damaged, newest first, and how many there
-    are in all."""
-    damaged = (Asset.damaged.is_not(None), catalogued())
+    are in all.
+
+    Not a file that has since been deleted or moved away: a scan marks its
+    row missing and leaves the reason on it, and "copy the file again" would
+    stay on the page for good. The reason is kept, so the same file put
+    back is listed again. A file whose share is away is still listed."""
+    damaged = (Asset.damaged.is_not(None), Asset.availability != "missing", catalogued())
     total = int(
         (await db.execute(select(func.count()).select_from(Asset).where(*damaged))).scalar_one()
     )
@@ -646,6 +659,7 @@ async def processing_report(
             StageHealth(
                 stage=alert.stage,
                 label=alert.label,
+                where=alert.where,
                 failed=alert.failed,
                 of=alert.of,
                 window_hours=alert.window_hours,

@@ -7,11 +7,13 @@
 
 /** The boxes on the form. Every token can read; that has no box. */
 export interface ScopeChoice {
-  /** Write an FCP7 bin, grab full-size frames. */
+  /** Write an FCP7 bin, grab full-size frames; and have a timeline Claude
+   *  builds written as a new file into a library. */
   export: boolean;
   /** Queue tag suggestions and record a yes or no given in chat. */
   tag: boolean;
-  /** Ask the scanner to look at a library or one folder now. */
+  /** Ask the scanner to look at a library or one folder now. The server
+   *  honours it only on a token whose account is an admin. */
   scan: boolean;
 }
 

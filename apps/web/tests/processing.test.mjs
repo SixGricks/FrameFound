@@ -31,6 +31,11 @@ import {
 
 const SRC = join(import.meta.dirname, "..", "src");
 const source = (path) => readFileSync(join(SRC, path), "utf8");
+// The server's side of the same words (processing/health.py).
+const HEALTH = readFileSync(
+  join(SRC, "..", "..", "server", "framefound", "processing", "health.py"),
+  "utf8",
+);
 
 // A reader in New York on the afternoon of 2026-12-11. Node writes the gap
 // before "AM" as a narrow space; the tests read it as a plain one.
@@ -131,6 +136,33 @@ test("the page counts in the words of the server's banner, up to the moment", ()
     "Error: \"open() got an unexpected keyword argument 'metadata_errors'\".";
   const [counts] = stageCounts(transcribing(), READER).split(" since ");
   assert.ok(banner.startsWith(`${counts} since `));
+  // The banner above was typed here, so the server's own wording is read
+  // too: `counts` in processing/health.py builds the clause from these.
+  const serverCounts = HEALTH.slice(HEALTH.indexOf("def counts("), HEALTH.indexOf("def title("));
+  for (const words of [
+    'window = f"in the last {alert.window_hours} hours"',
+    'f"{alert.failed:,} of {alert.of:,} files failed {window}"',
+    'f"{alert.failed:,} of the last {alert.of:,} files failed"',
+    "{alert.in_a_row:,} in a row\"",
+    "{'at least ' if alert.more else ''}",
+    'f" since {',
+  ]) {
+    assert.ok(serverCounts.includes(words), words);
+  }
+  const short = transcribing({ failed: 5, of: 5, window_hours: null, in_a_row: 5, more: true, since: null });
+  assert.equal(stageCounts(short, READER), "5 of the last 5 files failed, at least 5 in a row");
+});
+
+test("one failure in a row is said by the banner and left out by the page, on purpose", () => {
+  // The one place the two wordings part. The server writes the run from the
+  // first file (`if alert.in_a_row:`); the page says it from two up, because
+  // "1 in a row" tells the reader nothing the count has not.
+  const serverCounts = HEALTH.slice(HEALTH.indexOf("def counts("), HEALTH.indexOf("def title("));
+  assert.ok(serverCounts.includes("if alert.in_a_row:"));
+  const once = transcribing({ failed: 6, of: 10, in_a_row: 1, since: "2026-12-11T10:00:00Z" });
+  assert.equal(stageCounts(once, READER), "6 of 10 files failed in the last 24 hours");
+  const twice = transcribing({ failed: 6, of: 10, in_a_row: 2, since: "2026-12-11T10:00:00Z" });
+  assert.ok(stageCounts(twice, READER).startsWith("6 of 10 files failed in the last 24 hours, 2 in a row since "));
 });
 
 test("a stage that has not seen a day's worth of files is counted by its last files, not by a day", () => {
@@ -201,8 +233,19 @@ test("'listed below' is said only when the failure list holds one of the stage's
   assert.equal(listedBelow(indexing(), { recent_failures: [] }), false);
 });
 
-test("a stage with no recorded fix says so in one plain sentence", () => {
-  assert.equal(NO_FIX, "No fix is recorded for this error.");
+test("a stage with no recorded fix says so in the server's sentence, and only when there is no fix", () => {
+  // This compared the constant with a copy of itself. The sentence is the
+  // one the server's banner and the connector use, read from the server.
+  const sentence = HEALTH.match(/^NO_FIX = "([^"]+)"$/m)?.[1];
+  assert.ok(sentence, "processing/health.py has the sentence");
+  assert.equal(NO_FIX, sentence);
+  // The page draws it in one place: where the stage carries no fix. A fix
+  // is drawn in its stead, never beside it.
+  const page = source("app/processing/page.tsx");
+  assert.equal(page.match(/\bNO_FIX\b/g)?.length, 2); // the import, and here:
+  assert.ok(page.includes("{stage.fix ? <Said text={stage.fix} /> : NO_FIX}"));
+  // "Listed below" follows only when no fix is known and the list has them.
+  assert.ok(page.includes("{!stage.fix && listedBelow(stage, report) && ("));
 });
 
 // ---- damaged files ---------------------------------------------------------
@@ -280,10 +323,35 @@ test("a damaged file's size and age keep their names when the table becomes bloc
   assert.ok(source("app/globals.css").includes(".damaged-files td[data-label]::before"));
 });
 
-test("the alert bar draws a command as a command too", () => {
+test("the alert bar draws a command in the fix as a command, and the error as it is", () => {
   // The same fix reaches every page through the bar, backticks and all.
+  // The bar read the whole alert for commands, the job's error included:
+  // `beam_size` in an error was drawn as a command to run, and an odd
+  // backtick in an error swapped command and text in the fix after it.
+  // The server now sends the fix apart from the error.
   const shell = source("components/Shell.tsx");
   assert.ok(shell.includes('import { codeParts } from "@/lib/processing";'));
-  assert.ok(shell.includes("codeParts(alert.detail)"));
-  assert.ok(!shell.includes("<span>{alert.detail}</span>"));
+  assert.ok(shell.includes("codeParts(alert.fix)"));
+  assert.ok(!shell.includes("codeParts(alert.detail)"));
+  // The detail is a text node, and the fix is drawn only when there is one:
+  // a warning has none, and a server older than this sends none.
+  assert.match(shell, /<span>\s*\{alert\.detail\}\s*\{alert\.fix && \(/);
+  assert.match(source("lib/api.ts"), /export interface SystemAlert \{[^}]*\n  fix\?: string \| null;\n\}/);
+});
+
+test("an error's own backticks are not commands once the fix is read apart from it", () => {
+  // The alert the server wrote for 25 failed transcriptions, as it is sent.
+  const alert = {
+    detail:
+      '25 of 25 files failed in the last 24 hours, 25 in a row since 2026-12-11 16:49 UTC. ' +
+      'Error: "ValueError: `beam_size` must be positive, got <n>".',
+    fix: "No fix is recorded for this error. The Processing page lists the newest failures.",
+  };
+  assert.deepEqual(codeParts(alert.fix), [[alert.fix, false]]);
+  // What the bar did: a word of the error came out as a command.
+  assert.deepEqual(codeParts(alert.detail)[1], ["beam_size", true]);
+  // An error with one backtick no longer reaches into the fix after it.
+  const known = "PyAV 19 removed an argument faster-whisper passes. Run `framefound update`: it brings the release.";
+  assert.deepEqual(codeParts(known)[1], ["framefound update", true]);
+  assert.deepEqual(codeParts(`near \`x". ${known}`)[1], [`x". PyAV 19 removed an argument faster-whisper passes. Run `, true]);
 });

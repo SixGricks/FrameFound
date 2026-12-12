@@ -21,14 +21,17 @@ import { api, type Library } from "@/lib/api";
 import {
   DEFAULT_HOT_FOLDER,
   DEFAULT_OUTPUT_FOLDER,
-  draftOf,
   fixTimesCommand,
+  followStored,
+  formOf,
   hotFoldersFrom,
+  outputFolderProblem,
   ruleLines,
   saveProblem,
   settingsPatch,
   zoneNames,
   type SettingsDraft,
+  type SettingsForm,
 } from "@/lib/librarySettings";
 
 export default function LibrarySettingsEditor({
@@ -40,7 +43,8 @@ export default function LibrarySettingsEditor({
   onSaved: (updated: Library) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<SettingsDraft>(() => draftOf(library));
+  // The boxes, and the stored values they were made from.
+  const [held, setHeld] = useState<SettingsForm>(() => formOf(library));
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   // The server's reason for refusing a save, until the next try.
@@ -49,17 +53,31 @@ export default function LibrarySettingsEditor({
   // Four hundred names: listed only once the form is open.
   const zones = useMemo(() => (open ? zoneNames() : []), [open]);
 
-  const patch = settingsPatch(library, draft);
+  // The page hands the library over again after each change made beside
+  // this form, and it can carry a setting changed somewhere else. Boxes
+  // nobody typed in then show what is stored now, and a change is counted
+  // against what the boxes were made from: counted against the library as
+  // it is now, a zone set elsewhere read as one cleared here, and the next
+  // save cleared it (lib/librarySettings.ts, followStored). Set while
+  // drawing, so no frame shows the old boxes.
+  const form = followStored(held, library);
+  if (form !== held) setHeld(form);
+  const draft = form.draft;
+
+  const patch = settingsPatch(form.base, form.draft);
   const changed = Object.keys(patch).length > 0;
+  // Said beside the box before anything is sent; the server refuses the
+  // same folder in the same words.
+  const outputProblem = outputFolderProblem(form.draft.output);
   const rules = ruleLines(library.capture_time_rules);
 
   function edit(change: Partial<SettingsDraft>) {
-    setDraft((current) => ({ ...current, ...change }));
+    setHeld((current) => ({ ...current, draft: { ...current.draft, ...change } }));
     setNote("");
   }
 
   async function save() {
-    if (!changed || busy) return;
+    if (!changed || busy || outputProblem) return;
     setBusy(true);
     setNote("");
     setProblem("");
@@ -67,7 +85,7 @@ export default function LibrarySettingsEditor({
       const updated = await api.updateLibrary(library.id, patch);
       // The boxes again from what was stored: the server tidies a folder
       // (`To Sort/` is kept as `To Sort`), and the boxes show what it kept.
-      setDraft(draftOf(updated));
+      setHeld(formOf(updated));
       onSaved(updated);
       setNote("Saved.");
     } catch (err) {
@@ -168,10 +186,19 @@ export default function LibrarySettingsEditor({
           {DEFAULT_OUTPUT_FOLDER}. Nothing there is overwritten: a name already taken gets a
           number.
         </small>
+        {outputProblem && (
+          <small role="alert" style={{ color: "var(--ember)" }}>
+            {outputProblem}
+          </small>
+        )}
       </label>
 
       <div className="toolbar">
-        <button className="btn btn-primary" disabled={busy || !changed} onClick={save}>
+        <button
+          className="btn btn-primary"
+          disabled={busy || !changed || Boolean(outputProblem)}
+          onClick={save}
+        >
           {busy ? "Saving…" : "Save"}
         </button>
         {note && (

@@ -20,7 +20,9 @@ The walk applies the rules a scan applies (hidden entries, the library's
 exclusions, FrameFound's own stores) and stops at `MAX_FILES_PER_FOLDER`.
 A folder that is not there, or a share that is down, is skipped and tried
 again next time; it is logged when that starts and when it ends, not every
-few minutes in between.
+few minutes in between. The same goes for a folder that cannot be listed for
+a reason nobody planned for: it is said once and the other folders and
+libraries still get their pass.
 """
 
 import asyncio
@@ -34,9 +36,11 @@ from pathlib import Path
 
 import structlog
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.db.models import Asset, Library
+from framefound.media.folders import under
 from framefound.scanner.scan import (
     FolderProblem,
     _walk,
@@ -103,6 +107,13 @@ def _names(setting: object) -> list[str]:
     return list(seen)
 
 
+def _unplanned(fault: Exception) -> str:
+    """A fault nobody planned for, as the reason in the log. The same fault
+    gives the same words, so it is said once and not at every pass."""
+    what = f"{type(fault).__name__}: {fault}"[:200]
+    return f"Could not be listed ({what}). It is tried again at the next pass."
+
+
 class HotFolders:
     """The hot-folder pass, and what it remembers between passes: when it
     last ran, what was wrong with each folder, and what it last offered (so
@@ -146,14 +157,31 @@ class HotFolders:
             if not folders:
                 continue
             root = Path(library.root_path)
-            # 1: an empty root counts as a share that did not mount. A new
-            # library with nothing in it has no hot folder to list either.
-            down = await asyncio.to_thread(unreachable_reason, root, 1)
+            try:
+                # 1: an empty root counts as a share that did not mount. A new
+                # library with nothing in it has no hot folder to list either.
+                down = await asyncio.to_thread(unreachable_reason, root, 1)
+            except Exception as fault:
+                self._report(library, "", _unplanned(fault), serious=True)
+                continue
             self._report(library, "", down, serious=True)
             if down is not None:
                 continue
             for folder in folders:
-                offered += await self._poll_folder(db, queue, library, root, folder)
+                # One folder or one library that cannot be listed must not
+                # cost the others their pass: they are listed in name order,
+                # and a fault here used to end the pass for every library
+                # after this one, at every interval. A database error is the
+                # exception. The session is shared with the scanner's loop
+                # and with a scan between its batches, it has to be rolled
+                # back, and only the caller knows what else it holds
+                # (scan.py `_give_way`).
+                try:
+                    offered += await self._poll_folder(db, queue, library, root, folder)
+                except SQLAlchemyError:
+                    raise
+                except Exception as fault:
+                    self._report(library, folder, _unplanned(fault), serious=True)
         return offered
 
     async def _poll_folder(
@@ -188,7 +216,9 @@ class HotFolders:
                     Asset.availability,
                 ).where(
                     Asset.library_id == library.id,
-                    Asset.relative_path.startswith(f"{listing.folder}/", autoescape=True),
+                    # Exact on both databases: a bare LIKE ignores capitals
+                    # on SQLite and not on PostgreSQL (media/folders.py).
+                    *under(listing.folder),
                 )
             )
         ).all()

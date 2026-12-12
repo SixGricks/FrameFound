@@ -51,15 +51,26 @@ async def db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[A
     get_settings.cache_clear()
 
 
-async def _file(db: AsyncSession) -> Asset:
-    name = f"MVI_{uuid.uuid4().hex[:6]}.MP4"
+async def _library(db: AsyncSession, name: str) -> uuid.UUID:
+    """A second library beside the fixture's GELCO."""
+    library = Library(name=name, root_path=f"/Volumes/{name}")
+    db.add(library)
+    await db.flush()
+    return uuid.UUID(str(library.id))
+
+
+async def _file(
+    db: AsyncSession, library: uuid.UUID | None = None, media_type: str = "video"
+) -> Asset:
+    extension = "jpg" if media_type == "image" else "mp4"
+    name = f"MVI_{uuid.uuid4().hex[:6]}.{extension.upper()}"
     asset = Asset(
-        library_id=db.info["library_id"],
+        library_id=library or db.info["library_id"],
         relative_path=f"To Sort/{name}",
         filename=name,
-        extension="mp4",
-        media_type="video",
-        audio_codec="aac",
+        extension=extension,
+        media_type=media_type,
+        audio_codec="aac" if media_type == "video" else None,
         size_bytes=1000,
         mtime=NOW,
         availability="online",
@@ -79,16 +90,22 @@ async def _history(
     step: timedelta = timedelta(minutes=2),
     error: str = AV_ERROR,
     attempts: int = 1,
+    library: uuid.UUID | None = None,
+    media_type: str = "video",
+    files: list[Asset] | None = None,
 ) -> list[Asset]:
     """A stage's history, oldest first, one file a letter: `F` a file whose
     job failed (`attempts` times), `S` one whose job succeeded; then one
     row each of the kinds that count neither way for `x` (skipped), `a`
     (abandoned) and `r` (still running). The last letter's job started at
-    `newest`, each earlier one `step` before the one after it."""
+    `newest`, each earlier one `step` before the one after it. The files
+    are new ones in `library` (GELCO unless given), or `files`: the same
+    files given to the stage again, as a retry sweep does."""
+    again = files
     files = []
     for index, letter in enumerate(outcomes):
         started = newest - step * (len(outcomes) - 1 - index)
-        asset = await _file(db)
+        asset = again[index] if again else await _file(db, library, media_type)
         files.append(asset)
         status = {
             "F": "failed",
@@ -259,6 +276,202 @@ async def test_the_days_count_is_only_given_for_a_whole_day(
     )
 
 
+# --- retries, lucky runs, and one library or kind failing ------------------------
+
+
+async def _failed_posters(db: AsyncSession, files: list[Asset], error: str) -> None:
+    """What the thumbnail stage leaves when ffmpeg cannot make a poster: the
+    reason on the derivative, and a job that ended `succeeded`."""
+    for asset in files:
+        db.add(
+            Derivative(
+                asset_id=asset.id,
+                kind="poster",
+                relative_path=f"derivatives/{asset.id}/poster.jpeg",
+                media_format="jpeg",
+                status="failed",
+                error=error,
+            )
+        )
+    await db.flush()
+
+
+async def test_a_retry_of_files_that_had_already_failed_is_not_a_new_run(
+    db: AsyncSession,
+) -> None:
+    """Five recordings scattered through a batch of 105 cannot be decoded:
+    5%, never two in a row, no alert. Then the scanner's transcript sweep
+    hands the stage exactly those five again, one after another. The newest
+    five rows were five files failing in a row, and the banner said the
+    stage was failing, for good. A file the stage had already failed on
+    before it last worked says nothing new about the stage."""
+    bad: list[Asset] = []
+    for batch in range(5):
+        files = await _history(
+            db,
+            "S" * 10 + "F" + "S" * 10,
+            newest=NOW - timedelta(hours=3) + timedelta(minutes=21 * batch),
+            step=timedelta(minutes=1),
+            error="Invalid data found when processing input",
+        )
+        bad.append(files[10])
+    assert await health.stage_alerts(db, now=NOW) == []
+
+    await _history(
+        db,
+        "FFFFF",
+        files=bad,
+        newest=NOW - timedelta(minutes=20),
+        error="Invalid data found when processing input",
+    )
+    assert await health.stage_alerts(db, now=NOW) == []
+
+    # Five files the stage has not met before, failing after them, are new.
+    await _history(db, "FFFFF", newest=NOW - timedelta(minutes=5))
+    [alert] = await health.stage_alerts(db, now=NOW)
+    assert alert.in_a_row == 5
+    assert alert.since == NOW - timedelta(minutes=13)
+
+
+async def test_a_retry_of_files_no_poster_can_be_made_from_is_not_a_new_run(
+    db: AsyncSession,
+) -> None:
+    """The same for thumbnails, where the failure is on the derivative: the
+    visual repair sweep queues every ready file with no thumbnail an hour
+    after it was indexed, so five odd clips in a batch came back together."""
+    bad: list[Asset] = []
+    for batch in range(5):
+        files = await _history(
+            db,
+            "S" * 21,
+            stage="generate_derivatives",
+            newest=NOW - timedelta(hours=3) + timedelta(minutes=21 * batch),
+            step=timedelta(minutes=1),
+        )
+        bad.append(files[10])
+    await _failed_posters(db, bad, "The file could not be processed")
+    assert await health.stage_alerts(db, now=NOW) == []
+
+    await _history(
+        db, "SSSSS", stage="generate_derivatives", files=bad, newest=NOW - timedelta(minutes=20)
+    )
+    assert await health.stage_alerts(db, now=NOW) == []
+    # A month later, with nothing new processed, it is still not an alert.
+    assert await health.stage_alerts(db, now=NOW + timedelta(days=30)) == []
+
+    fresh = await _history(
+        db, "SSSSS", stage="generate_derivatives", newest=NOW - timedelta(minutes=5)
+    )
+    await _failed_posters(db, fresh, "ffmpeg is not installed")
+    [alert] = await health.stage_alerts(db, now=NOW)
+    assert (alert.label, alert.in_a_row) == ("Making thumbnails", 5)
+    assert alert.error == "ffmpeg is not installed"
+
+
+async def test_a_retry_whose_first_attempt_is_older_than_the_rows_read_is_still_a_retry(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the newest rows of a stage are read. In a batch larger than
+    that, the first failure of a retried file lies further back, and the
+    retry must not pass for a file the stage has just met."""
+    monkeypatch.setattr(health, "PROBE_ROWS", 12)
+    bad = await _history(db, "FFFFF", newest=NOW - timedelta(hours=5))
+    await _history(db, "S" * 20, newest=NOW - timedelta(hours=3))
+    await _history(db, "FFFFF", files=bad, newest=NOW - timedelta(minutes=20))
+    assert await health.stage_alerts(db, now=NOW) == []
+
+
+async def test_most_of_a_batch_failing_is_not_hidden_by_one_lucky_run(db: AsyncSession) -> None:
+    """26 of 34 files failed in 70 minutes, with five in a row getting
+    through in the middle. Those five wiped the 20 failures before them,
+    and the nine files after were one short of a batch: no alert, with
+    three files in four failing."""
+    await _history(db, "F" * 20 + "SSSSS" + "FFSFFSFFS")
+    [alert] = await health.stage_alerts(db, now=NOW)
+    assert (alert.failed, alert.of) == (26, 34)
+    assert alert.window_hours == 24
+
+
+async def test_a_library_whose_every_file_fails_is_reported_and_named(db: AsyncSession) -> None:
+    """Two libraries processed at once: every one of GELCO's 30 files
+    fails, between three of Intel's that succeed. Never five in a row and a
+    quarter of the day's files, so nothing was said about a library that
+    got no transcripts at all."""
+    intel = await _library(db, "Intel")
+    start = NOW - timedelta(hours=4)
+    for index in range(30):
+        at = start + timedelta(minutes=6 * index)
+        await _history(db, "F", newest=at)
+        await _history(db, "SSS", library=intel, newest=at + timedelta(minutes=4))
+    [alert] = await health.stage_alerts(db, now=NOW)
+    assert alert.stage == "transcribe_asset"
+    assert alert.where == "in GELCO"
+    assert (alert.failed, alert.of, alert.in_a_row) == (30, 30, 30)
+    [line] = health.alert_lines([alert])
+    assert line.startswith(
+        "Transcribing speech is failing in GELCO: 30 of 30 files failed in the last 24 hours"
+    )
+
+
+async def test_successes_in_another_library_do_not_clear_a_librarys_alert(
+    db: AsyncSession,
+) -> None:
+    """40 files of one import failed. Five files of any other library then
+    went through and every sign of the 40 was gone."""
+    await _history(db, "F" * 40, newest=NOW - timedelta(minutes=30), step=timedelta(minutes=1))
+    intel = await _library(db, "Intel")
+    await _history(db, "SSSSS", library=intel, newest=NOW - timedelta(minutes=5))
+    [alert] = await health.stage_alerts(db, now=NOW)
+    assert alert.where == "in GELCO"
+    assert (alert.failed, alert.of, alert.in_a_row) == (40, 40, 40)
+
+    # Five of the library's own files going through is what clears it.
+    await _history(db, "SSSSS", newest=NOW - timedelta(minutes=1), step=timedelta(seconds=10))
+    assert await health.stage_alerts(db, now=NOW) == []
+
+
+async def test_a_stage_failing_in_every_library_is_not_pinned_on_one(db: AsyncSession) -> None:
+    """The workers are shared: when both libraries fail, or the other has
+    not been given a file since the failures began, no library is named."""
+    intel = await _library(db, "Intel")
+    await _history(db, "SSSSS", library=intel, newest=NOW - timedelta(days=20))
+    await _history(db, "FFFFF", newest=NOW - timedelta(minutes=30))
+    [alert] = await health.stage_alerts(db, now=NOW)
+    assert alert.where == ""
+    assert health.alert_lines([alert])[0].startswith("Transcribing speech is failing: ")
+
+    await _history(db, "FFFFF", library=intel, newest=NOW - timedelta(minutes=5))
+    [alert] = await health.stage_alerts(db, now=NOW)
+    assert alert.where == ""
+    assert alert.in_a_row == 10
+
+
+async def test_stills_going_through_do_not_clear_an_alert_about_videos(db: AsyncSession) -> None:
+    """Posters come from ffmpeg and stills go through Pillow. With ffmpeg
+    broken, six photographs in a row cleared the alert while every video of
+    the batch had no thumbnail."""
+    videos = await _history(
+        db,
+        "S" * 80,
+        stage="generate_derivatives",
+        newest=NOW - timedelta(minutes=30),
+        step=timedelta(minutes=1),
+    )
+    await _failed_posters(db, videos, "ffmpeg is not installed")
+    await _history(
+        db,
+        "SSSSSS",
+        stage="generate_derivatives",
+        media_type="image",
+        newest=NOW - timedelta(minutes=5),
+    )
+    [alert] = await health.stage_alerts(db, now=NOW)
+    assert alert.where == "for videos"
+    assert (alert.failed, alert.of) == (80, 80)
+    [line] = health.alert_lines([alert])
+    assert line.startswith("Making thumbnails is failing for videos: 80 of 80 files failed")
+
+
 # --- the error, grouped, and the fix --------------------------------------------
 
 
@@ -338,8 +551,45 @@ async def test_an_error_nobody_has_met_says_where_to_look(db: AsyncSession) -> N
     [line] = health.alert_lines([alert])
     assert line.startswith("Sampling frames is failing: 5 of 5 files failed")
     assert line.endswith(
-        "No fix is recorded for this error; the Processing page lists each failure."
+        "No fix is recorded for this error. The Processing page lists the newest failures."
     )
+
+
+async def test_no_list_is_promised_for_a_stage_whose_failures_are_not_failed_jobs(
+    db: AsyncSession,
+) -> None:
+    """A thumbnail or proxy that could not be made is written on the file
+    it would have been, and its job ends `succeeded`. The Processing page
+    lists failed jobs, so "The Processing page lists each failure" sent the
+    reader to a list that held none of them."""
+    files = await _history(db, "SSSSSS", stage="generate_derivatives")
+    await _failed_posters(db, files, "ffmpeg exited 1: moov atom not found")
+    [alert] = await health.stage_alerts(db, now=NOW)
+    assert health.what_to_do(alert) == "No fix is recorded for this error."
+    [line] = health.alert_lines([alert])
+    assert line.endswith('Error: "ffmpeg exited <n>: moov atom not found". ' + health.NO_FIX)
+    assert "Processing page" not in line
+
+
+async def test_a_fix_several_stages_share_is_given_once(db: AsyncSession) -> None:
+    """A full preview disk stops three stages with one error. The same 190
+    bytes of fix were printed on each line, in every `overview`."""
+    low = "Only 3.2 GB free for previews; generation pauses below 5 GB"
+    for stage in ("generate_derivatives", "generate_proxy", "sample_frames"):
+        await _history(db, "FFFFF", stage=stage, error=low)
+    await _history(db, "FFFFF")  # and one with a cause, and a fix, of its own
+    lines = health.alert_lines(await health.stage_alerts(db, now=NOW))
+    assert [line.split(" is failing")[0] for line in lines] == [
+        "Making thumbnails",
+        "Making video proxies",
+        "Sampling frames",
+        "Transcribing speech",
+    ]
+    assert "Fix: The disk that holds previews is below its free-space floor" in lines[0]
+    assert lines[1].endswith("Fix: the same as for Making thumbnails.")
+    assert lines[2].endswith("Fix: the same as for Making thumbnails.")
+    assert "".join(lines).count("FRAMEFOUND_MIN_FREE_GB") == 1
+    assert "Fix: PyAV 19 removed" in lines[3]
 
 
 async def test_a_full_preview_disk_is_named_as_the_cause(db: AsyncSession) -> None:

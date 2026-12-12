@@ -33,7 +33,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -184,6 +184,14 @@ class WatchQueue:
             for candidate in ready:
                 del self._items[(candidate.library_id, candidate.relative_path)]
             return ready
+
+    def put_back(self, candidates: Sequence[Candidate]) -> None:
+        """Return candidates `due` handed out and nobody got to. Each keeps
+        its first look and its place in the queue; one whose path has been
+        offered again since is left to the newer entry."""
+        with self._lock:
+            for candidate in candidates:
+                self._items.setdefault((candidate.library_id, candidate.relative_path), candidate)
 
     def requeue(self, candidate: Candidate, observation: FileObservation) -> None:
         """Still unstable: keep watching with the fresher observation."""

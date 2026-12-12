@@ -1186,8 +1186,12 @@ export interface HealthReport {
 export interface SystemAlert {
   level: "error" | "warning";
   title: string;
+  /** What is wrong. For a failing stage: the counts and the job's error. */
   detail: string;
   href: string;
+  /** What to do, where there is something to do: commands in backticks.
+   *  Absent from a server older than the field. */
+  fix?: string | null;
 }
 
 // --- The chat panel (`/chat`). docs/chat.md says what the server does. ---
