@@ -14,12 +14,15 @@ import structlog
 from fastapi import APIRouter
 from pydantic import BaseModel
 from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound import __version__
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep
-from framefound.db.models import Asset, Derivative, Job
+from framefound.config import Settings
+from framefound.db.models import Asset, Derivative, Job, Library, catalogued
 from framefound.local_models import availability as local_ai_availability
 from framefound.local_models import jobs as local_ai_jobs
+from framefound.processing import health as stage_checks
 from framefound.storage import stores
 from framefound.storage.reachability import unreachable_reason
 
@@ -376,6 +379,11 @@ class Alert(BaseModel):
     title: str
     detail: str
     href: str
+    # What to do about it, apart from `detail`: the bar draws commands in
+    # backticks here as commands, and nowhere else. A job's error is in
+    # `detail` and can hold backticks of its own (`beam_size`), which are
+    # words of the error, not something to run.
+    fix: str | None = None
 
 
 @router.get("/alerts", response_model=list[Alert])
@@ -411,6 +419,23 @@ async def system_alerts(_user: CurrentUser, db: DbDep, settings: SettingsDep) ->
                 title=f"{', '.join(full)} is out of space",
                 detail="Previews and derivatives are paused until space is freed.",
                 href="/health",
+            )
+        )
+    # A stage that fails on everything it is given. Every transcription
+    # failed for a month in 2026-11 and the only sign was the list on the
+    # Processing page, which nobody had a reason to open.
+    for failing in await stage_checks.stage_alerts(db):
+        if full and failing.cause == stage_checks.LOW_SPACE:
+            continue  # the line above says why, once; not again per stage
+        alerts.append(
+            Alert(
+                level="error",
+                # The library or kind of file is in the title where only
+                # that part fails; one alert a stage, so titles stay apart.
+                title=stage_checks.title(failing),
+                detail=f'{stage_checks.counts(failing)}. Error: "{failing.error}".',
+                fix=stage_checks.what_to_do(failing),
+                href="/processing",
             )
         )
     from framefound.api.watchdog import last_stall
@@ -456,6 +481,43 @@ class FailedJob(BaseModel):
 SERVER_WORKER_LABEL = "server"
 
 
+class StageHealth(BaseModel):
+    """One stage that is failing now (processing/health.py has the rules)."""
+
+    stage: str  # the task name: "transcribe_asset"
+    label: str  # in plain words: "Transcribing speech"
+    # Which files, when the stage fails on only some: "in GELCO", "for
+    # videos". "" when it fails on whatever it is given.
+    where: str = ""
+    failed: int  # files whose newest attempt failed, in the window looked at
+    of: int  # files in that window that finished either way
+    # The window is this many hours back; None: the stage's files since it
+    # last worked, whatever their age.
+    window_hours: int | None
+    in_a_row: int  # files failed one after another, up to the newest
+    more: bool  # the run reaches further back than was read
+    since: datetime | None  # the first failure of that run
+    error: str  # the commonest error, ids, paths and numbers taken out
+    error_files: int  # how many of the failed files carry it
+    fix: str | None  # what to do, where the cause is a known one
+
+
+class DamagedFile(BaseModel):
+    """A file found unusable at ingest (`assets.damaged`)."""
+
+    id: uuid.UUID
+    filename: str
+    library: str
+    path: str  # inside its library
+    reason: str
+    size_bytes: int
+    first_indexed_at: datetime
+
+
+# The Processing page lists the newest; `damaged_total` says how many there are.
+DAMAGED_LISTED = 50
+
+
 class ProcessingReport(BaseModel):
     queue_depths: dict[str, int]  # live broker depths; -1 = broker unreachable
     assets_by_status: dict[str, int]
@@ -465,12 +527,19 @@ class ProcessingReport(BaseModel):
     # until a worker runs on another machine (docs/remote-workers.md).
     workers_last_hour: dict[str, dict[str, int]] = {}
     recent_failures: list[FailedJob]
+    # Stages failing on most of what they are given, in pipeline order.
+    stage_health: list[StageHealth] = []
+    # Files found unusable at ingest, newest first, at most DAMAGED_LISTED.
+    damaged: list[DamagedFile] = []
+    damaged_total: int = 0
 
 
-@router.get("/processing", response_model=ProcessingReport)
-async def processing_report(
-    _user: CurrentUser, db: DbDep, settings: SettingsDep
-) -> ProcessingReport:
+async def queue_depths(db: AsyncSession, settings: Settings) -> dict[str, int]:
+    """Messages waiting in each queue, as the broker counts them now; -1
+    for every queue when the broker cannot be reached. A job a worker has
+    already taken is not in its queue, so an idle queue can still have work
+    running. Shared with the connector's `processing_status`, so the page
+    and Claude are told the same numbers."""
     depths: dict[str, int] = {}
     try:
         import redis.asyncio as aioredis
@@ -490,6 +559,53 @@ async def processing_report(
     # can run: the containers' page gains no tile for work that never happens.
     if local_ai_availability(settings).ok:
         depths["local_ai"] = await local_ai_jobs.depth(db)
+    return depths
+
+
+async def damaged_files(
+    db: AsyncSession, limit: int = DAMAGED_LISTED
+) -> tuple[list[DamagedFile], int]:
+    """Catalogued files marked damaged, newest first, and how many there
+    are in all.
+
+    Not a file that has since been deleted or moved away: a scan marks its
+    row missing and leaves the reason on it, and "copy the file again" would
+    stay on the page for good. The reason is kept, so the same file put
+    back is listed again. A file whose share is away is still listed."""
+    damaged = (Asset.damaged.is_not(None), Asset.availability != "missing", catalogued())
+    total = int(
+        (await db.execute(select(func.count()).select_from(Asset).where(*damaged))).scalar_one()
+    )
+    if not total:
+        return [], 0
+    rows = (
+        await db.execute(
+            select(Asset, Library.name)
+            .join(Library, Library.id == Asset.library_id)
+            .where(*damaged)
+            .order_by(Asset.first_indexed_at.desc(), Asset.id)
+            .limit(limit)
+        )
+    ).all()
+    return [
+        DamagedFile(
+            id=asset.id,
+            filename=asset.filename,
+            library=library_name,
+            path=asset.relative_path,
+            reason=asset.damaged or "",
+            size_bytes=asset.size_bytes,
+            first_indexed_at=asset.first_indexed_at,
+        )
+        for asset, library_name in rows
+    ], total
+
+
+@router.get("/processing", response_model=ProcessingReport)
+async def processing_report(
+    _user: CurrentUser, db: DbDep, settings: SettingsDep
+) -> ProcessingReport:
+    depths = await queue_depths(db, settings)
 
     assets_by_status = {
         status: count
@@ -531,6 +647,7 @@ async def processing_report(
         .scalars()
         .all()
     )
+    damaged, damaged_total = await damaged_files(db)
     return ProcessingReport(
         queue_depths=depths,
         assets_by_status=assets_by_status,
@@ -538,4 +655,23 @@ async def processing_report(
         jobs_last_hour=jobs_last_hour,
         workers_last_hour=workers_last_hour,
         recent_failures=[FailedJob.model_validate(j) for j in failures],
+        stage_health=[
+            StageHealth(
+                stage=alert.stage,
+                label=alert.label,
+                where=alert.where,
+                failed=alert.failed,
+                of=alert.of,
+                window_hours=alert.window_hours,
+                in_a_row=alert.in_a_row,
+                more=alert.more,
+                since=alert.since,
+                error=alert.error,
+                error_files=alert.error_files,
+                fix=alert.fix,
+            )
+            for alert in await stage_checks.stage_alerts(db)
+        ],
+        damaged=damaged,
+        damaged_total=damaged_total,
     )

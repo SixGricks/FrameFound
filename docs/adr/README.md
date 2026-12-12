@@ -31,3 +31,4 @@ deleted — superseded ADRs are marked as such.
 | [0022](0022-native-mac-install.md) | Native install on the Mac mini (launchd agents, movable proxy store, one-command migration); workers on another machine as an option | Accepted |
 | [0023](0023-managed-model-runtimes.md) | Local AI models and the software that runs them managed from the UI (versioned runtimes, one model server, one gate, one lane) | Accepted |
 | [0024](0024-compare-measures-agreement-not-quality.md) | Compare measures agreement with decisions already made, not quality (counts with their denominators, a frozen sample and truth, the owner decides) | Accepted |
+| [0025](0025-capture-time-zones.md) | A capture time is placed by the file's own offset, else by what its camera is known to write, else as a wall clock in the library's time zone (rule kept on the asset; corrections by an ops tool that reports first) | Accepted |

@@ -727,6 +727,7 @@ async def export_fcp7(body: ExportRequest, _user: PanelPrincipal, db: DbDep) -> 
                 width=asset.width,
                 height=asset.height,
                 has_audio=asset.audio_codec is not None or asset.media_type == "audio",
+                frame_count=asset.frame_count,
             )
         )
 

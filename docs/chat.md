@@ -21,8 +21,8 @@ Three rules hold whatever Claude is asked:
 - **Nothing writes to an original.** The panel can do what the connector
   can, and the connector cannot reach a file.
 - **A change waits for your yes.** Deciding a tag, deciding many, starting
-  a paid review, and starting a review of a folder by the local model are
-  shown to you first and run only when you agree, one request at a time.
+  a paid review, starting a scan, and starting a review of a folder by
+  the local model are shown to you first and run only when you agree, one request at a time.
 - **The monthly budget is checked before every request to Anthropic**, not
   once per question. A question can take a dozen requests.
 
@@ -42,7 +42,26 @@ tag, search or selection on it, is passed along with what you type, so
 "this clip" and "these" mean what is on your screen.
 
 A **timeline** Claude builds arrives as a download in the panel, not as
-text in the conversation.
+text in the conversation. The download is the only place it goes: the
+panel writes nothing to a library, and nothing to FrameFound's data
+folder either. Claude is told "The timeline is handed over as a download
+in this chat; nothing was written to the library." The panel cannot use
+`output_path`; Claude is refused and told to call again without it. To
+have timelines land in a library's output folder on the share, use the
+connector with a token that has **Allow export**
+([mcp.md](mcp.md#timelines-are-written-to-a-file)).
+
+Two tools arrived with the December fixes. `processing_status` works in
+the panel as it does in the connector: what has arrived, what each file
+still waits for, and any stage that is failing. `scan` works for an
+admin: the panel acts as a token with the read and tag permissions, plus
+the scan permission when the signed-in account is an admin, the same rule
+as **Scan now** on the Libraries page. It asks first
+([below](#what-asks-first)). Anyone else who agrees to the request is
+told: "This account cannot start a scan from this chat, because only an
+admin may start one. An admin can press Scan now on the Libraries page.
+New files in a hot folder such as To Sort still arrive by themselves
+within a few minutes."
 
 ### A draft from the local Editor
 
@@ -247,10 +266,15 @@ pictures in it, start it with pictures off.
 | `decide_tags` | Tag *X*: confirm it on *n*, reject it on *m* |
 | `start_api_review` | Start a paid Claude tag review of *n* items |
 | `start_folder_review` | Review *library / folder* (or all of a library) with the local model, starting now or tonight |
+| `scan` | Scan *library / folder* now (or: Scan the whole *library* library now) |
 
 These change what the catalogue holds as fact (a decided tag teaches the
-learner), spend from the budget, or set the Mac to hours of work. Claude's request is shown with a yes
-and a no; nothing happens until you answer. **No** is told to Claude, and
+learner), spend from the budget, set the Mac to hours of work, or set the
+server to reading a share. `scan` is for admins only: anyone else sees
+the request too, and after a yes is told that an admin can press **Scan
+now** on the Libraries page. An approved scan is in the audit log as
+`library.scan_requested`, with `via` "mcp" and `token` "chat panel".
+Claude's request is shown with a yes and a no; nothing happens until you answer. **No** is told to Claude, and
 it is asked not to try again. **Typing a new message instead of answering
 counts as no.** When one answer from Claude holds several such requests,
 each gets its own yes or no.
@@ -268,8 +292,9 @@ Not asked about, on purpose:
 - `propose_tags`: a proposal is only a suggestion in the review queue,
   which is where a yes or no is asked anyway.
 - `build_rough_cut` and `build_selects`: they write cut history (so the
-  next cut can avoid repeating a shot) and hand you a file. They do not
-  change the catalogue.
+  next cut can avoid repeating a shot) and hand you a file as a download.
+  From the panel they write nothing to a library. They do not change the
+  catalogue, and they touch no original.
 - `local_cut_draft`: a draft from the local Editor costs nothing and is
   only a draft on the Cuts page, which marks no shot as used until you
   download it.
@@ -277,7 +302,7 @@ Not asked about, on purpose:
 The tools keep their own rules as well. A **read-only account** cannot use
 the panel at all (it can read conversations it already had). Starting a
 paid review is still **administrators only**, with or without a yes, and
-so is starting a review by the local model.
+so are starting a scan and starting a review by the local model.
 
 ---
 

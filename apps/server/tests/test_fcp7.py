@@ -32,12 +32,23 @@ def test_pal_and_film_rates_are_not_ntsc() -> None:
 
 @pytest.mark.parametrize(
     ("fps", "expected"),
-    [(29.97, (30, True)), (23.976, (24, True)), (59.94, (60, True)), (119.88, (120, True))],
+    [
+        (29.97, (30, True)),
+        (23.976, (24, True)),
+        (59.94, (60, True)),
+        (119.88, (120, True)),
+        # Missing from the table until 2026-12: a 47.952 file was declared
+        # as timebase 48 with ntsc FALSE, which drifts a frame every 21 s.
+        (47.952, (48, True)),
+        (239.76, (240, True)),
+    ],
 )
 def test_ntsc_rates_declare_the_integer_timebase_plus_a_flag(
     fps: float, expected: tuple[int, bool]
 ) -> None:
-    """Writing `timebase 29` produces a file that imports and then drifts."""
+    """Writing `timebase 29` produces a file that imports and then drifts.
+    This is the rate a `<file>` declares; what a clip of a high-frame-rate
+    file declares is in test_fcp7_high_frame_rate.py."""
     assert rate_for(fps) == expected
 
 

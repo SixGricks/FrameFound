@@ -193,6 +193,25 @@ class Library(Base):
     # review of ten years of footage (migration 0034).
     look_at_ingest: Mapped[bool] = mapped_column(Boolean, default=False)
     look_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # The zone this library's cameras' clocks are set to (an IANA name such as
+    # America/New_York). A capture time a file gives without an offset is wall
+    # clock in this zone, daylight saving included (media/capture_time.py,
+    # ADR-0025). None: no rule, and such a time is taken as UTC, as before
+    # migration 0037.
+    time_zone: Mapped[str | None] = mapped_column(String(64), default=None)
+    # Exceptions to the zone above: {"folders": {"<relative folder>": "<zone>"},
+    # "cameras": {"<make model>": "wall-clock" | "utc"}}. Empty: the built-in
+    # per-camera defaults and the library's zone everywhere.
+    capture_time_rules: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # Folders (relative to the root) where new footage lands. The scanner
+    # lists them every few minutes whatever the watcher reports, because a
+    # network share says nothing about what another computer copied onto it
+    # (scanner/hot.py). An empty list turns the polling off.
+    hot_folders: Mapped[list[str]] = mapped_column(JSON, default=lambda: ["To Sort"])
+    # Where FrameFound writes what it builds for this library (timelines now;
+    # plans and renders later), relative to the root. None: `_framefound`.
+    # Nothing there is ever overwritten (nle/output.py).
+    output_folder: Mapped[str | None] = mapped_column(String(1024), default=None)
 
     assets: Mapped[list["Asset"]] = relationship(back_populates="library")
     path_mappings: Mapped[list["PathMapping"]] = relationship(
@@ -256,6 +275,17 @@ class Asset(Base):
     channels: Mapped[int | None] = mapped_column(default=None)
     bitrate: Mapped[int | None] = mapped_column(BigInteger, default=None)
     orientation: Mapped[int | None] = mapped_column(default=None)
+    # The number of video frames the container says it holds (ffprobe's
+    # nb_frames), counted rather than worked out from the duration: a
+    # duration times a rate lands a frame short about half the time, and a
+    # container's duration covers its audio, which can run past the last
+    # picture. None until probed, and for a container that does not say.
+    frame_count: Mapped[int | None] = mapped_column(default=None)
+    # Why this file cannot be used as it stands ("zero length", "no moov
+    # atom", ...), found at ingest (processing/integrity.py). None: nothing
+    # found wrong. A damaged file is catalogued so it can be reported, and no
+    # later stage runs on it; a fresh copy clears this.
+    damaged: Mapped[str | None] = mapped_column(String(200), default=None)
 
     # Capture metadata.
     camera_make: Mapped[str | None] = mapped_column(String(100), default=None)
@@ -276,6 +306,17 @@ class Asset(Base):
     captured_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None, index=True
     )
+    # The capture time as the file gives it, before any zone is applied (no
+    # offset), and the rule that turned it into `captured_at`: "offset:-05:00"
+    # (the file's own), "utc" (a camera that writes UTC), "zone:<name>" (wall
+    # clock in the library's zone), "folder:<name>" (a folder's override),
+    # "no-zone" (a wall clock with no zone set anywhere: stored as if UTC,
+    # as it was before, until a zone is set).
+    # Kept so a changed zone can be re-applied without reading the file
+    # again (media/capture_time.py). Both None for rows probed before
+    # migration 0037.
+    captured_wall: Mapped[datetime | None] = mapped_column(DateTime(timezone=False), default=None)
+    captured_rule: Mapped[str | None] = mapped_column(String(80), default=None)
 
     # Curation.
     rating: Mapped[int | None] = mapped_column(default=None)
@@ -468,6 +509,10 @@ class Scan(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     library_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"))
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    # A scan of one folder (relative to the root) and what is under it; None
+    # is the whole library. A folder scan flags missing only inside that
+    # folder: what it did not walk it has no evidence about.
+    folder: Mapped[str | None] = mapped_column(String(2048), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

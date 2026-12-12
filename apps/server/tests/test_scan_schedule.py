@@ -148,3 +148,112 @@ async def test_a_scan_interrupted_by_a_restart_runs_again(db: AsyncSession, tmp_
     assert sorted(rows) == [("completed", 9000, 0), ("paused", 10, 0), ("pending", 0, 0)], (
         "the interrupted scan starts over; a pause is the operator's and stays"
     )
+
+
+# --- a scan of one folder is not the scheduled scan ------------------------------
+
+
+async def test_a_folder_scan_does_not_postpone_the_scheduled_scan(
+    db: AsyncSession, tmp_path: Path
+) -> None:
+    """The schedule measures from the latest attempt. A scan of `To Sort`
+    asked for a minute ago counted as that attempt, so each one pushed the
+    next read of the rest of the share a whole interval away."""
+    library = await _library(
+        db, tmp_path / "gelco", reachable=True, last_scan=datetime.now(UTC) - timedelta(days=2)
+    )
+    db.add(
+        Scan(
+            library_id=library.id,
+            status="completed",
+            folder="To Sort",
+            created_at=datetime.now(UTC) - timedelta(minutes=1),
+        )
+    )
+    await db.commit()
+
+    await scanner._schedule_due_scans(db)
+
+    whole = (
+        await db.execute(select(Scan).where(Scan.library_id == library.id, Scan.folder.is_(None)))
+    ).scalars()
+    assert [scan.status for scan in whole] == ["pending"]
+
+
+async def test_a_folder_scan_waiting_to_run_does_not_hold_the_scheduled_scan_back(
+    db: AsyncSession, tmp_path: Path
+) -> None:
+    library = await _library(
+        db, tmp_path / "gelco", reachable=True, last_scan=datetime.now(UTC) - timedelta(days=2)
+    )
+    db.add(Scan(library_id=library.id, status="pending", folder="To Sort"))
+    await db.commit()
+
+    await scanner._schedule_due_scans(db)
+    await scanner._schedule_due_scans(db)
+
+    rows = (
+        await db.execute(select(Scan.folder, Scan.status).where(Scan.library_id == library.id))
+    ).all()
+    assert sorted(rows, key=lambda row: row[0] or "") == [
+        (None, "pending"),
+        ("To Sort", "pending"),
+    ], "one whole-library scan is queued beside the folder scan, and only one"
+
+
+async def test_a_failed_folder_scan_is_not_taken_for_a_share_coming_back(
+    db: AsyncSession, tmp_path: Path
+) -> None:
+    """A whole-library scan that failed is retried as soon as the share can
+    be read again. A folder scan that failed because the folder was mistyped
+    says nothing about the share, and must not set that hurry off."""
+    library = await _library(
+        db, tmp_path / "gelco", reachable=True, last_scan=datetime.now(UTC) - timedelta(hours=2)
+    )
+    db.add(
+        Scan(
+            library_id=library.id,
+            status="failed",
+            folder="To Srot",
+            error="No folder 'To Srot' in the library's top folder.",
+            created_at=datetime.now(UTC) - timedelta(minutes=10),
+        )
+    )
+    await db.commit()
+
+    await scanner._schedule_due_scans(db)
+    assert await _scans(db, library) == 1
+
+
+async def test_pending_scans_run_in_the_order_they_were_asked_for(
+    db: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A library can now have a folder scan and a whole-library scan waiting
+    at once. Without an order the database chose, and the one pressed first
+    could run last."""
+    library = await _library(db, tmp_path / "intel", reachable=True, last_scan=None)
+    (tmp_path / "intel" / "To Sort").mkdir()
+    now = datetime.now(UTC)
+    db.add(Scan(library_id=library.id, status="pending", created_at=now))
+    db.add(
+        Scan(
+            library_id=library.id,
+            status="pending",
+            folder="To Sort",
+            created_at=now - timedelta(minutes=5),
+        )
+    )
+    await db.commit()
+    ran: list[str | None] = []
+
+    async def fake_run_scan(
+        _db: AsyncSession, scan: Scan, _library: Library, _enqueue: object, **_kwargs: object
+    ) -> None:
+        ran.append(scan.folder)
+        scan.status = "completed"
+        await _db.commit()
+
+    monkeypatch.setattr(scanner.scan_engine, "run_scan", fake_run_scan)
+    await scanner._run_pending_scans(db, lambda _id: None)
+
+    assert ran == ["To Sort", None]

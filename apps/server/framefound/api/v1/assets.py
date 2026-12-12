@@ -833,8 +833,19 @@ async def reprocess_asset(asset_id: uuid.UUID, db: DbDep, _user: CurrentUser) ->
     if asset is None:
         raise HTTPException(404, "Asset not found")
     try:
-        from framefound.processing.tasks import generate_derivatives, generate_proxy
+        from framefound.processing.tasks import (
+            extract_metadata,
+            generate_derivatives,
+            generate_proxy,
+        )
 
+        if asset.damaged is not None:
+            # A file marked damaged gets its metadata stage again and nothing
+            # else: that stage looks at the file afresh, clears the mark if a
+            # good copy is there now, and queues the other stages itself. The
+            # other stages skip a damaged file (processing/tasks.py).
+            extract_metadata.delay(str(asset_id))
+            return {"status": "queued"}
         generate_derivatives.delay(str(asset_id))
         if asset.media_type == "video":
             generate_proxy.delay(str(asset_id))

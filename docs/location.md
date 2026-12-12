@@ -84,6 +84,32 @@ infer_locations.delay(str(library_id))
 It requires embeddings on both sides, so it should run after visual indexing
 has finished. It is idempotent: re-running fills only what is still empty.
 
+### After capture times are corrected
+
+The time signal is `captured_at`. Until 2026-12-11 a camera that writes its
+own clock's time (the Canon) was stored as if that time were UTC: five hours
+early for a shoot in Eastern time, while the drone beside it was stored
+correctly ([ADR-0025](adr/0025-capture-time-zones.md)). Such a clip was
+compared with whatever had GPS five hours earlier, so it may have borrowed
+the wrong position, or none.
+
+`framefound ops fix_capture_times --apply` corrects the times
+([mac.md](mac.md#capture-times-and-frame-counts)). It does not redo the
+positions; its report says how many in the library were lent. To match
+them again by the corrected times, clear the lent positions of that
+library:
+
+```sql
+UPDATE assets SET gps_lat = NULL, gps_lon = NULL, gps_source = NULL,
+                  gps_confidence = NULL, gps_inferred_from = NULL
+WHERE gps_source = 'inferred' AND library_id = '<the library id>';
+```
+
+Then queue `infer_locations` for that library, as above. Only lent
+positions are cleared; what a camera recorded is untouched. This changes
+the live catalogue, so on the production server it waits for the owner's
+decision, like the `--apply` before it. It has not been done anywhere yet.
+
 ---
 
 ## Places

@@ -16,8 +16,12 @@ makes. The session layer reached the same conclusion.
 editor. It never needs to write to the catalogue and it must never be able to
 touch an original, so the default scope grants neither. The one catalogue
 write any scope grants is `tag` — tag suggestions and decisions through the
-MCP connector, which is what makes Claude's second opinion possible — and
-no scope will ever reach an original.
+MCP connector, which is what makes Claude's second opinion possible. The one
+write to a library any scope grants is `export`: a *new* timeline file
+(`.xml`) that the MCP builders put in a library's output folder or a folder
+the caller names inside a library. It never replaces a file that is there,
+and no scope will ever change, move or remove an original. A token without
+`export` writes nothing into a library.
 
 **Revocable, and visibly so.** Every token is listed with its prefix, its host,
 and when it was last used, next to the sessions on the Security page. A
@@ -44,14 +48,24 @@ TOKEN_BYTES = 32
 PREFIX_SHOWN = 10
 
 READ = "read"
+# Have the server produce a new file: an FCP7 bin or a full-size frame for a
+# panel, and through the MCP connector a built timeline written into a
+# library (`build_rough_cut`, `build_selects`). New files only: nothing that
+# exists is replaced, and an original is never touched. Without it the
+# builders keep their file in FrameFound's own data folder. The connector
+# does not honour it for a read-only account's token (mcp/auth.py).
 EXPORT = "export"
 # Propose and decide tags (the MCP connector). Suggestions only, plus the
 # operator's own yes/no relayed through Claude; never a file, never an
 # original. Not granted to a read-only account's token (mcp/auth.py).
 TAG = "tag"
+# Ask the scanner to look at a library or one folder now (the MCP `scan`
+# tool). It starts the same scan the schedule runs: files are read and
+# catalogued, never changed. Not granted to a read-only account's token.
+SCAN = "scan"
 # The complete set. Deliberately short: every scope here is a promise about
 # what a stolen token cannot do, and a long list makes that promise unreadable.
-SCOPES = (READ, EXPORT, TAG)
+SCOPES = (READ, EXPORT, TAG, SCAN)
 
 # Informational labels, never permissions. "mcp" is Claude through the
 # connector (docs/mcp.md).

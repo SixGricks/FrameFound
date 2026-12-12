@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.db.models import Asset, Derivative, Library
@@ -178,11 +178,40 @@ def _abs(data_dir: Path, derivative: Derivative) -> Path:
     return path
 
 
+def is_sound_only(asset: Asset) -> bool:
+    """A file catalogued as video by its name that holds sound and no
+    picture: a voice memo saved as .mp4, a sound-only .mov. Said only when
+    the probe read a sound codec; with neither codec the probe did not run,
+    and nothing is known about the file. Never of Blackmagic RAW, whose
+    picture ffprobe cannot name where no BRAW decoder is installed."""
+    return (
+        asset.media_type == "video"
+        and asset.extension != "braw"
+        and asset.video_codec is None
+        and asset.audio_codec is not None
+    )
+
+
 async def generate_visuals(db: AsyncSession, data_dir: Path, asset: Asset, source: Path) -> None:
-    """Thumbnail/preview (image), poster+thumbnail (video), waveform (audio)."""
+    """Thumbnail/preview (image), poster+thumbnail (video), waveform (audio,
+    and a video file with sound and no picture)."""
     import asyncio
 
     ensure_space(data_dir)
+
+    sound = asset.media_type == "audio" or is_sound_only(asset)
+    if sound and asset.media_type == "video":
+        # No poster can be made from a file with no picture, and a failed
+        # one made thumbnails look like a failing stage for a healthy file
+        # (processing/health.py). One an earlier release left is taken off
+        # the row; a failed derivative has no file behind it.
+        await db.execute(
+            delete(Derivative).where(
+                Derivative.asset_id == asset.id,
+                Derivative.kind.in_(("poster", "thumbnail")),
+                Derivative.status == "failed",
+            )
+        )
 
     if asset.media_type == "image":
         for kind, edge in (("thumbnail", THUMBNAIL_EDGE), ("preview", PREVIEW_EDGE)):
@@ -193,6 +222,15 @@ async def generate_visuals(db: AsyncSession, data_dir: Path, asset: Asset, sourc
                 await _finish(db, derivative, target, size_hint=size)
             except ThumbnailError as err:
                 await _fail(db, derivative, str(err))
+
+    elif sound:
+        derivative = await _upsert(db, asset.id, "waveform", "png")
+        target = _abs(data_dir, derivative)
+        try:
+            await asyncio.to_thread(ffmpeg.render_waveform, source, target)
+            await _finish(db, derivative, target)
+        except ffmpeg.FfmpegError as err:
+            await _fail(db, derivative, str(err))
 
     elif asset.media_type == "video" and asset.extension == "braw":
         from framefound.processing.braw import braw_decoder, extract_poster_braw
@@ -246,15 +284,6 @@ async def generate_visuals(db: AsyncSession, data_dir: Path, asset: Asset, sourc
             await _finish(db, thumb, thumb_path, size_hint=size)
         except ThumbnailError as err:
             await _fail(db, thumb, str(err))
-
-    elif asset.media_type == "audio":
-        derivative = await _upsert(db, asset.id, "waveform", "png")
-        target = _abs(data_dir, derivative)
-        try:
-            await asyncio.to_thread(ffmpeg.render_waveform, source, target)
-            await _finish(db, derivative, target)
-        except ffmpeg.FfmpegError as err:
-            await _fail(db, derivative, str(err))
 
 
 async def generate_video_proxy(

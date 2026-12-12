@@ -94,6 +94,40 @@ export interface Library {
   look_at_ingest: boolean;
   /** When that was switched on (UTC); null while it is off. */
   look_since: string | null;
+  /** The zone the cameras' clocks are set to, as an IANA name
+   *  ("America/New_York"). A capture time a file gives without an offset is
+   *  read as wall-clock time there. null: none set, and such a time is read
+   *  as UTC. */
+  time_zone: string | null;
+  /** Exceptions to the zone, by camera and by folder. */
+  capture_time_rules: CaptureTimeRules;
+  /** Folders new footage is copied into, relative to the root. The scanner
+   *  lists them every few minutes; an empty list turns that off. */
+  hot_folders: string[];
+  /** Where built timelines are written, relative to the root. null: the
+   *  server's own choice, `_framefound`. */
+  output_folder: string | null;
+}
+
+/** A library's exceptions to its time zone (the server's
+ *  media/capture_time.py checks them). Either part may be absent. */
+export interface CaptureTimeRules {
+  /** "Make Model" of a camera -> whether its clock shows local time
+   *  ("wall-clock") or its files are right as they stand ("utc"). */
+  cameras?: Record<string, "wall-clock" | "utc">;
+  /** A folder, relative to the root -> the zone its footage was shot in. */
+  folders?: Record<string, string>;
+}
+
+/** What a library's settings form can change. Only the fields sent are
+ *  changed. `time_zone` and `output_folder` take "" for "none". */
+export interface LibraryPatch {
+  scan_interval_minutes?: number | null;
+  look_at_ingest?: boolean;
+  time_zone?: string;
+  capture_time_rules?: CaptureTimeRules;
+  hot_folders?: string[];
+  output_folder?: string;
 }
 
 export interface AssetSummary {
@@ -1057,6 +1091,51 @@ export interface EditState {
   edited: boolean;
 }
 
+/** One stage that is failing now. The server decides (processing/health.py):
+ *  the last five files it was given all failed, or more than half of at
+ *  least ten in the last day. */
+export interface StageHealth {
+  /** The task name jobs carry: "transcribe_asset". */
+  stage: string;
+  /** In plain words: "Transcribing speech". */
+  label: string;
+  /** Which part is failing, when it is not the whole stage: "in GELCO". */
+  where?: string;
+  /** Files whose newest attempt failed, of the files that finished either
+   *  way, in the window looked at. */
+  failed: number;
+  of: number;
+  /** The window is this many hours back; null: the stage's files since it
+   *  last worked, whatever their age. */
+  window_hours: number | null;
+  /** Files that failed one after another, up to the newest. */
+  in_a_row: number;
+  /** That run reaches further back than the server read: "at least". */
+  more: boolean;
+  /** The first failure of that run (UTC). */
+  since: string | null;
+  /** The commonest error, with ids, paths and numbers taken out. */
+  error: string;
+  /** How many of the failed files carry it. */
+  error_files: number;
+  /** What to do, where the cause is a known one. Commands in it are
+   *  between backticks. */
+  fix: string | null;
+}
+
+/** A file found unusable when it arrived: zero length, cut short, no index. */
+export interface DamagedFile {
+  id: string;
+  filename: string;
+  /** Its library's name. */
+  library: string;
+  /** Inside that library. */
+  path: string;
+  reason: string;
+  size_bytes: number;
+  first_indexed_at: string;
+}
+
 export interface ProcessingReport {
   queue_depths: Record<string, number>;
   assets_by_status: Record<string, number>;
@@ -1072,6 +1151,13 @@ export interface ProcessingReport {
     started_at: string;
     worker?: string | null;
   }>;
+  /** Stages failing on most of what they are given, in pipeline order.
+   *  Absent from a server older than stage health. */
+  stage_health?: StageHealth[];
+  /** Files found unusable when they arrived, newest first; the server
+   *  lists at most 50 and `damaged_total` says how many there are. */
+  damaged?: DamagedFile[];
+  damaged_total?: number;
 }
 
 export interface VolumeStatus {
@@ -1102,8 +1188,12 @@ export interface HealthReport {
 export interface SystemAlert {
   level: "error" | "warning";
   title: string;
+  /** What is wrong. For a failing stage: the counts and the job's error. */
   detail: string;
   href: string;
+  /** What to do, where there is something to do: commands in backticks.
+   *  Absent from a server older than the field. */
+  fix?: string | null;
 }
 
 // --- The chat panel (`/chat`). docs/chat.md says what the server does. ---
@@ -2900,6 +2990,10 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** What else the server's answer carried. For a 422 it is a list with
+     *  one entry per thing wrong, the reason in each entry's `msg`: the
+     *  message itself only says "Invalid request". */
+    public detail: unknown = null,
   ) {
     super(message);
   }
@@ -2943,7 +3037,11 @@ async function refusal(resp: Response, path: string): Promise<ApiError> {
     const next = here.startsWith("/login") ? "" : `?next=${encodeURIComponent(here)}`;
     window.location.assign(`/login${next}`);
   }
-  return new ApiError(resp.status, body?.error?.message ?? `Request failed (${resp.status})`);
+  return new ApiError(
+    resp.status,
+    body?.error?.message ?? `Request failed (${resp.status})`,
+    body?.error?.detail ?? null,
+  );
 }
 
 /**
@@ -3083,13 +3181,24 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(mappings),
     }),
-  scanLibrary: (id: string) => request<unknown>(`/libraries/${id}/scan`, { method: "POST" }),
+  /** Queue a scan of the whole library or, with `folder` (relative to its
+   *  root), of that folder and everything under it. */
+  scanLibrary: (id: string, folder?: string) =>
+    request<unknown>(
+      `/libraries/${id}/scan`,
+      folder
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ folder }),
+          }
+        : { method: "POST" },
+    ),
   /** Switching `look_at_ingest` on where models cannot run is refused (409)
-   *  with the sentence to show, and nothing in the patch is applied. */
-  updateLibrary: (
-    id: string,
-    patch: { scan_interval_minutes?: number | null; look_at_ingest?: boolean },
-  ) =>
+   *  with the sentence to show, and nothing in the patch is applied. A time
+   *  zone or folder the server will not take is refused (422) with the
+   *  reason in the error's `detail`, and again nothing is applied. */
+  updateLibrary: (id: string, patch: LibraryPatch) =>
     request<Library>(`/libraries/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },

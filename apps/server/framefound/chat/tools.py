@@ -7,7 +7,8 @@ those same functions through the `MCPServer` object rather than over HTTP:
 signed-in user bound as the caller (`principal_for`). So a tool behaves in
 the panel exactly as it does for a panel token with the read and tag
 scopes: a read-only account cannot write, and `start_api_review` is still
-admin only.
+admin only. An admin also has the scan scope, because an admin could press
+Scan now on the Libraries page.
 
 Three things differ from the connector, all about the answer rather than
 the tool:
@@ -15,7 +16,10 @@ the tool:
 - `CONFIRM_FIRST` names the tools that change the catalogue or spend
   money. The engine does not run them until the operator says yes.
 - A timeline (`ARTIFACT_FIELDS`) is taken out of the answer and handed to
-  the operator as a download. Claude is told its file name.
+  the operator as a download. Claude is told its file name. The builders
+  write the timeline to the library's output folder and leave the XML out
+  of their answer unless asked, so the panel asks (`return_xml`): the
+  download is made from that text.
 - With pictures switched off, a preview is shown to the operator and not
   sent to Claude.
 
@@ -59,8 +63,9 @@ log = structlog.get_logger()
 # (a decided tag teaches the learner) or spend from the monthly budget.
 # `propose_tags` is not here: a proposal is a suggestion in the review
 # queue, which is where a yes or no is asked for anyway. Nor are the
-# timeline builders: they write cut history, not the catalogue.
-CONFIRM_FIRST = frozenset({"decide_tag", "decide_tags", "start_api_review"})
+# timeline builders: they write cut history, not the catalogue. `scan` is:
+# it sets the server to reading a share, and one scan runs at a time.
+CONFIRM_FIRST = frozenset({"decide_tag", "decide_tags", "start_api_review", "scan"})
 
 # tool -> the field of its answer that is a whole file for the operator.
 ARTIFACT_FIELDS = {"build_rough_cut": "xml", "build_selects": "xml"}
@@ -176,12 +181,21 @@ def principal_for(*, user_id: uuid.UUID, email: str, role: str, base_url: str) -
     from framefound.auth import panel_tokens
     from framefound.mcp.auth import Principal
 
+    scopes = {panel_tokens.READ, panel_tokens.TAG}
+    if role == "admin":
+        # The same rule as Scan now on the Libraries page. The panel offers
+        # the `scan` tool to everyone; without this an admin was refused and
+        # told to make a token, which changes nothing in the panel. The
+        # operator is still asked first (CONFIRM_FIRST).
+        scopes.add(panel_tokens.SCAN)
     return Principal(
         user_id=user_id,
         email=email,
         role=role,
+        # `mcp.ingest.CHAT_PANEL` is this name: it words the scan refusal
+        # for someone who holds no token.
         token_name="chat panel",  # noqa: S106 - a label for logs, not a credential
-        scopes=frozenset({panel_tokens.READ, panel_tokens.TAG}),
+        scopes=frozenset(scopes),
         base_url=base_url,
     )
 
@@ -248,6 +262,14 @@ def _describe(name: str, args: dict[str, Any]) -> str:
         limit = args.get("limit") or 0
         what = f"{len(chosen)} chosen items" if chosen else f"up to {limit or 'a batch of'} items"
         return f"Start a paid Claude tag review of {what} (spends from the monthly budget)"
+    if name == "scan":
+        library = args.get("library")
+        folder = args.get("folder")
+        named = library.strip() if isinstance(library, str) else ""
+        inside = folder.strip("/ ") if isinstance(folder, str) else ""
+        if not named:
+            return "Scan a library now"
+        return f"Scan {named} / {inside} now" if inside else f"Scan the whole {named} library now"
     return f"Run {name}"
 
 
@@ -394,6 +416,10 @@ async def run(name: str, args: Any, *, pictures: bool) -> ToolOutcome:
 
     from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
+    if name in ARTIFACT_FIELDS:
+        # The operator's download is made from the XML, which these tools
+        # only put in their answer when asked to.
+        args = {**args, "return_xml": True}
     try:
         result = await _server().call_tool(name, args)
     except UnexpectedToolError as exc:

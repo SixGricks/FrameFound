@@ -207,9 +207,11 @@ async def stream_message(request: dict[str, Any], api_key: str) -> AsyncIterator
     """
     sdk = _sdk()
     final: Any = None
+    streaming = False  # an event has come down: the request was accepted
     try:
         async with _client(sdk, api_key) as client, client.messages.stream(**request) as stream:
             async for event in stream:
+                streaming = True
                 kind = event.type
                 heard: dict[str, Any] | None = None
                 if kind == "text":
@@ -241,6 +243,12 @@ async def stream_message(request: dict[str, Any], api_key: str) -> AsyncIterator
         )
         raise _explain(exc) from None
     except sdk.APIConnectionError as exc:
+        if streaming:
+            # Newer SDKs raise their own timeout for a stream that goes
+            # quiet part-way; older ones let the HTTP client's through
+            # (below). Either way the answer was lost, not the request.
+            log.warning("chat.stream_lost", error=type(exc).__name__)
+            raise ClaudeUnavailable(LOST) from None
         log.warning("chat.api_unreachable", error=type(exc).__name__)
         raise ClaudeUnavailable(
             "FrameFound could not reach Anthropic. Check this server's internet connection "

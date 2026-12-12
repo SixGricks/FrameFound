@@ -12,6 +12,9 @@ pointing at the original. That row is how the original gets decoded from the
 smaller file (processing/tasks.py), and it is otherwise out of the catalogue.
 A proxy whose original is *not* there is the only copy of that footage, so it
 stays an ordinary asset — and becomes one again if its original later goes.
+A proxy file that is damaged (empty, or cut short) is never paired, and is
+let go if it was: it stays in the catalogue as the damaged file it is, to be
+reported, and nothing is decoded from it.
 
 The rule lives here, once, for the scanner, the watcher and the backfill
 (`ops/pair_proxies.py`). Nothing here touches a file: pairing is a fact about
@@ -128,7 +131,8 @@ class Pair:
 class PairingPlan:
     library: Library
     link: list[Pair] = field(default_factory=list)  # newly paired
-    unlink: list[Asset] = field(default_factory=list)  # original gone: back in the catalogue
+    # Original gone, or the proxy file itself now damaged: back in the catalogue.
+    unlink: list[Asset] = field(default_factory=list)
     unpaired: list[Asset] = field(default_factory=list)  # proxy-shaped, no original
     already: int = 0  # correctly paired before this run
 
@@ -239,6 +243,14 @@ async def plan_pairing(
             if match is not None and pattern is not None and asset.availability == "online"
             else None
         )
+        if original is not None and asset.damaged is not None:
+            # An empty or cut file is nobody's stand-in. Paired, it lost its
+            # "damaged" status, and frame sampling of the original was handed
+            # it to decode. It is not "unpaired" either: that list is for a
+            # proxy with no original, which is queued as the only copy.
+            if asset.proxy_of_id is not None:
+                plan.unlink.append(asset)
+            continue
         if original is None:
             if asset.proxy_of_id is not None:
                 plan.unlink.append(asset)
@@ -254,7 +266,8 @@ async def plan_pairing(
 async def apply_pairing(db: AsyncSession, plan: PairingPlan) -> list[uuid.UUID]:
     """Make the plan so. Returns the assets that now need processing: proxies
     released back into the catalogue, and proxy-shaped files with no original
-    that the scan held back from the queue. The caller commits."""
+    that the scan held back from the queue. A damaged file is never among
+    them. The caller commits."""
     for pair in plan.link:
         # Recomputed against the rows as they now are: two proxies of one
         # original (an .mp4 and a .mov preset) would otherwise both "move"
@@ -298,6 +311,13 @@ async def apply_pairing(db: AsyncSession, plan: PairingPlan) -> list[uuid.UUID]:
     requeue: list[uuid.UUID] = []
     for proxy in plan.unlink:
         proxy.proxy_of_id = None
+        if proxy.damaged is not None:
+            # Nothing to process until a fresh copy arrives, and its status
+            # already says damaged. Set to pending and queued like a proxy
+            # whose original went, it would lose that status and go to the
+            # metadata stage only to be marked again.
+            log.info("proxies.released", proxy=proxy.relative_path, reason="the proxy is damaged")
+            continue
         if proxy.availability == "online":
             proxy.processing_status = "pending"
             requeue.append(proxy.id)

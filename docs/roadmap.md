@@ -3,6 +3,229 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-11 — Built: December fixes, phase 1
+
+Phase 1 of the December brief ("fix what broke in December") is built:
+its bugs 1 to 10, timelines written to a file in place of the
+conversation, `fields` on `find_shots`, and two new tools for Claude,
+`scan` and `processing_status`. "Built" means written and tested, nothing
+more: **nothing here has run on the Mac or against the share, and no
+timeline it writes has been imported into Premiere.** The tests ran on
+Linux, on SQLite, with files made by ffmpeg and a clock moved by hand.
+How to use it: [mcp.md](mcp.md#which-tool-for-what) for Claude's side,
+[mac.md](mac.md#new-footage-and-timelines) for the Mac. Decision:
+ADR-0025 (how a capture time is placed). Migration **0037**, which only
+adds columns. What can only be checked on the Mac, in the order to check
+it: [testing/2026-12-11-december-fixes-mac-checks.md](testing/2026-12-11-december-fixes-mac-checks.md).
+
+Not deployed. No service on the mini has been restarted and nothing has
+been run on the live catalogue; both wait for the owner.
+
+**What the owner can now do:**
+
+- **Import a high-frame-rate clip at its real length.** A clip shot at
+  59.94, 50 or 47.952 fps is written the way Premiere writes one itself:
+  at the rate it is edited at (29.97, 25, 23.976), with only the file's
+  own entry at the true rate. A ten-second piece of a 59.94 drone clip no
+  longer arrives twenty seconds long. This is one rule in the timeline
+  writer, so selects, rough cuts and drafts all follow it.
+- **Out points that stop at the last real frame.** The number of frames a
+  clip really holds is counted when it is read and kept where it agrees
+  with the picture's own length, and no in or out point is written past
+  it. A file with no trustworthy count (trimmed without re-encoding,
+  fragmented, variable frame rate) is cut by its duration. Clips already in the catalogue get theirs from
+  `framefound ops frame_counts`.
+- **Selects that take the sentence being said.** `build_selects` takes the
+  sentence being said at the time asked for, wherever in the sentence
+  that time falls; on 10 December it took the sentence before on two
+  clips. The answer gives the in and out it took. When two moments of one
+  clip run into each other, the select keeps one marker for each, at its
+  own time, with its own words.
+- **Timelines on the share, not in the conversation.** `build_rough_cut`
+  and `build_selects` write the `.xml` into the library's output folder
+  (`_framefound` at the top of the library unless the library names
+  another) and answer with where it is, on the server and on your
+  computer, and a line for each select. That needs a token with **Allow
+  export**; without it the file is kept in FrameFound's data folder on
+  the server and nothing is written into the library. Nothing is
+  overwritten: a name that is taken gets ` (2)`. In the tests the answer for 29 selects went
+  from about 236,000 bytes to about 3,300.
+- **Canon clips at the time they were shot.** A camera that writes its
+  own clock's time, as the Canon does, is placed in the library's time
+  zone (Libraries → the library → **Time zone and folders**), or in a
+  folder's zone when a trip crossed one. The drone, which writes real UTC,
+  is left alone. So the light of a shot, the order clips sort in and the
+  date filters agree with the day. New files follow the rule once the
+  library has its time zone; `framefound ops fix_capture_times` reports,
+  then corrects, the files already there.
+- **Dates the way you say them.** `captured_after="2026-12-10"` means that
+  day in the library's time zone. A bare date is the start of that day
+  for both bounds, so for the whole of the 10th pass `captured_after`
+  2026-12-10 and `captured_before` 2026-12-11; the answer says so. When
+  `find_shots` finds nothing it says which
+  filter left nothing, how many shots there were before it, and what is
+  there. `fields` chooses what comes back for each shot.
+- **New footage arrives by itself.** Each library has **hot folders**,
+  **To Sort** unless you change it. The scanner lists them every three
+  minutes, so a file copied in from another computer is in the catalogue
+  inside five minutes with nobody pressing **Scan now**. Claude can also
+  ask for a scan of a library, or of one folder, with `scan`, once its
+  token has **Allow starting scans** ticked and was made by an admin
+  account. An admin can do the same from the chat panel, after a yes.
+- **Sort a file before it is processed.** Moving a file out of To Sort
+  while its proxy or transcript was still waiting used to break those
+  jobs. The worker now looks through the library for the same file under
+  the same name (same size, same first and last megabyte), takes the new
+  path and carries on. A stage that had already given up on the file is
+  queued again once it is found, so **Reprocess** is not needed.
+- **See what is happening, and what is failing.** `processing_status`
+  tells Claude what has arrived, what each file still waits for, what is
+  queued, and what is wrong (under 2 KB for a folder of 150 files in the
+  tests). A stage that fails five files in a row, or more than half of a
+  batch of ten or more, puts an alert at the top of every page and a card
+  on Processing, and says so in `overview`: the stage (and the library or
+  kind of file, when only that part is failing), the counts, the error
+  they share, and the fix where one is written down. The
+  transcription failure that nobody saw in November would have shown
+  this way.
+- **Know which files are damaged.** An empty file, or one cut short by a
+  copy that stopped, is catalogued as **damaged** with the reason, listed
+  on Processing and in `processing_status`, and left alone by every later
+  stage. A good copy over the same name is read again by itself.
+
+**What was decided:**
+
+- **How a capture time is placed (ADR-0025).** By the offset the file
+  states, when it states one; else by what its camera is known to write
+  (Canon its own clock, DJI and Apple real UTC; a library can name
+  others); else as a wall clock in the folder's or the library's time
+  zone. The time as the file wrote it, and the rule that placed it, are
+  kept on every file, so a change can be explained and put back.
+- **Hot folders are listed on a timer; they do not wait to be told.** A
+  network share does not promise to report what another computer copied
+  onto it. Why the 142 files of 10 December went unnoticed is not
+  settled: a library's watcher is off unless it was switched on (only a
+  library made by mounting a drive on the Storage page starts with it
+  on), and whether macOS reports another computer's copy on this share
+  has not been tested. Hot folders work either way.
+- **A timeline goes to the library's own output folder.** The brief asked
+  for "the project folder the profile maps to". A profile holds one folder
+  for each library and knows nothing of projects, so the default is a
+  folder in the library, and `output_path`, or the library's Output
+  folder setting, names a project's folder when that is wanted.
+- **Starting a scan is a permission of its own, and for admins.** It is
+  off unless ticked when a token is made, an existing token does not gain
+  it, and it works only for an admin's token, checked on every call. The
+  chat panel has it when the signed-in account is an admin, and asks
+  first.
+- **Writing a timeline into a library needs `export`.** A token without
+  **Allow export** writes nothing into a library; its timeline is kept in
+  FrameFound's data folder. The library's own `read_only` setting is not
+  consulted; the Libraries pill reads "originals read only".
+- **A read-only account writes no file.** Its token gets the XML in the
+  answer, as before.
+- **Reports first.** The two new ops tools print what they would change
+  and change nothing without `--apply`.
+- **Counted in files, not attempts.** A stage is failing when its last
+  five files all failed, or more than half of at least ten in 24 hours,
+  and is clear again after five in a row succeed, unless the new files
+  after them are mostly failing. A retry of a file that had already
+  failed does not count towards "in a row".
+
+**Also done:**
+
+- The Processing page lists damaged files and failing stages; Libraries
+  has the time zone, hot folders and output folder of each library;
+  Security has the **Allow starting scans** box.
+- `POST /libraries/{id}/scan` takes a `folder`, so a scan can read one
+  folder and what is under it.
+- Four settings for how often the hot folders are listed and how far a
+  worker looks for a moved file ([mac.md](mac.md#new-footage-and-timelines),
+  `.env.example`). The defaults need no change.
+- Checks, on the final code, on Linux: ruff and mypy clean. The server
+  suite on SQLite: 4,613 passed and 1 failed. The failure is an
+  audio-level test
+  (`test_transcription_qa.py::test_a_mic_and_its_safety_copy_do_not_clip`)
+  that fails the same way on the commit before this work, on that
+  machine's ffmpeg 6.1.1, so it is not from this change; it is still to
+  be looked at. The web app's type check, its lint rules (ESLint run
+  directly, not through `next lint`) and its 815 tests pass on the final
+  commit. The production build passed when the pages were written and
+  was not run again on the final commit.
+
+**Needs the owner / not known yet:**
+
+1. **Nothing has run on the Mac, against the share or in Premiere.** The
+   three import fixtures (59.94 in 29.97, 50 in 25, 47.952 in 23.976)
+   are to be imported by hand once, and a selects file of DJI_0059 from 4
+   to 14 seconds should arrive ten seconds long.
+2. **What the cameras really write is not known.** The rule for the
+   Canon rests on two clips from one day. If the R8 turns out to state an
+   offset of `+00:00`, its clips will not move until the library names it
+   as a wall-clock camera; the report says so before anything is changed.
+   The checks begin with `exiftool` on one clip from each camera.
+3. **Migration 0037 runs on the real catalogue** at the mini's next
+   `framefound update`. The test suite runs on SQLite, and the migration
+   has its own test there (`tests/test_december_fixes_migration.py`,
+   SQLite only): neither it nor the new queries have met the mini's
+   PostgreSQL.
+4. **Hand steps after the update**, one at a time
+   ([mac.md](mac.md#updating) has each with what to look for):
+
+   ```bash
+   framefound update
+   ```
+
+   Then, in the web app, Libraries → GELCO → **Time zone and folders**:
+   set the time zone to `America/New_York` and check that the hot folders
+   box says **To Sort**. Then two reports, which change nothing:
+
+   ```bash
+   framefound ops frame_counts --library GELCO --limit 200
+   ```
+   ```bash
+   framefound ops fix_capture_times --library GELCO --all > ~/gelco-capture-times-report.txt
+   ```
+
+5. **Two steps change the live catalogue, and wait for the owner's
+   say-so:** the two commands again with `--apply`, the first without
+   `--limit 200` and the second without the `> file` that would write
+   over the report. After the capture times are corrected, positions
+   lent to files with no GPS were matched by the old times and need
+   matching again
+   ([location.md](location.md#after-capture-times-are-corrected)); and
+   every other library with a camera set to local time needs its own
+   time zone and its own run.
+6. **A new token for Claude**, made while signed in as an admin: Security
+   → Panel tokens → **Claude (MCP connector)** with **Allow export**
+   ticked, so that timelines land on the share, and **Allow starting
+   scans** ticked if it should start scans. Revoke the old one.
+7. **The page may say "Transcribing speech is failing" at once.** If the
+   transcripts that failed before the PyAV fix of 2026-12-01 have not
+   been queued again, the alert is true and stays until five in a row
+   succeed. `framefound ops requeue_transcripts --library GELCO` reports,
+   `--apply` queues; that is a backfill, so it waits for the owner too.
+8. **Not measured.** How long a copy onto the real share takes to show
+   (the five minutes is from the tests' clock), how long the frame counts
+   and the capture-time report take over the share, and how long a worker
+   takes to find a moved file there.
+9. **Brief item 12 is not built and is in no phase.** Stereo music is
+   still not written as two linked left and right tracks; the brief's
+   order of work does not place it. It needs a place before it is
+   forgotten.
+
+**Next** (not built; one pull request each, in the brief's order):
+
+- **Phase 2: speed and transcripts.** Reading each new file once, the
+  MLX transcription provider, a glossary with corrections, word
+  timestamps, loudness, and hot-folder files worked on first.
+- **Phase 3: quality.** Detections, log footage, questions for the
+  Looker, the ranker, a tag vocabulary for each library (brief item 11),
+  GPS course geofences and speaker names.
+- **Phase 4: local jobs.** The sort planner, quote digests and
+  `find_quotes`, `render_cut`, captions and graphics, cut-history import,
+  black detection, then `revise_cut`.
+
 ### 2026-11-14 — Built: local AI models, the Claude chat panel, bulk storage on the NAS
 
 Every phase of the 2026-11-12 plan below is built, on the server and in the
