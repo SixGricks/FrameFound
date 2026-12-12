@@ -36,6 +36,33 @@ what arrives in this library, off unless an administrator turns it on — and
 look_since, the moment it went on (cleared when it goes off); nothing
 older is swept up by it. Set through `PATCH /libraries/{id}` by an
 administrator: the box "Look at new footage with AI" on the Libraries page.
+Capture times, new footage and timelines (migration 0037): time_zone — the
+zone this library's cameras' clocks are set to, an IANA name such as
+`America/New_York`; empty means no rule, and a capture time with no offset
+is taken as UTC, as it was before. capture_time_rules — exceptions to it,
+`{"folders": {"<relative folder>": "<zone>"}, "cameras": {"<make model>":
+"wall-clock" | "utc"}}`, empty unless set (ADR-0025). hot_folders — the
+folders, relative to the root, where new footage lands and which the
+scanner lists every few minutes; `["To Sort"]` for every library, existing
+ones included, and an empty list turns the listing off. output_folder —
+where built timelines are written, relative to the root; empty means
+`_framefound`; no folder name in it may start with a dot (422, with the
+reason), because FrameFound keeps such names for its own storage and a
+scan skips a folder that holds one. All four are set through
+`PATCH /libraries/{id}` by an administrator. The Libraries page's **Time
+zone and folders** edits the time zone, the hot folders and the output
+folder; it shows the rules and does not edit them. Folder and camera
+names in the rules are compared without regard to case or to how accents
+are stored (NFC), and the same name in two forms is refused as listed
+twice. `PATCH` refuses `null` (422) for name, exclude_globs,
+watcher_enabled, enabled, generate_proxies, proxy_resolution,
+transcribe_enabled, proxy_pattern, capture_time_rules and hot_folders:
+send `[]` to turn hot folders off, `{}` for no capture-time rules, `""`
+to turn proxy pairing off. `null` is still accepted for
+scan_interval_minutes (manual only), include_extensions, time_zone and
+output_folder (`""` or `null` clears the last two). read_only is true on
+every library and has no switch; the timeline writer does not consult it
+([storage.md](storage.md#timelines-in-a-library)).
 
 ### `path_mappings`
 library_id, profile_name ("Windows Desktop", "MacBook Pro"), platform, prefix
@@ -47,11 +74,46 @@ Identity: id (UUID, stable primary identifier — never the path), library_id,
 relative_path, filename, extension, mime_type, media_type (image|video|audio),
 size, mtime, ctime, first_indexed_at, last_verified_at, content_hash (BLAKE3),
 partial_hash (first+last 1 MiB), availability (online|missing|unmounted),
-processing_status.
+processing_status (`damaged` is one of its values since migration 0037: see
+damaged below).
 Technical: duration, width, height, fps, video_codec, audio_codec, sample_rate,
-channels, bitrate, orientation.
+channels, bitrate, orientation, frame_count (migration 0037) — the number of
+video frames the container says it holds (ffprobe's `nb_frames`), counted
+and not worked out from the duration; empty until the file is probed, and
+for a container that does not say. It is stored only when it agrees with
+the video stream's own length (within 1.5 frames), is no more than
+2,147,483,647, and the picture starts within half a second of the file's
+start. A file trimmed without re-encoding, a fragmented MP4, a damaged
+table, Matroska and transport streams have no count, and cuts use their
+duration (`probe.frame_count_not_kept` in the log). Timelines hold every
+in and out point inside a stored count, unless the writer does not use
+it: a variable or off-nominal frame rate, a count more than 1.5 frames
+above duration times rate or under half of it, or no frame rate. Files
+probed before 0037 get theirs from `framefound ops frame_counts`.
+Damage (migration 0037): damaged — why the file cannot be used as it stands
+("zero length", "no moov atom …", "cut short: …"), found by the scanner for
+an empty file (`scanner/scan.py`) and otherwise when the file is first read
+or read again after it changed (`processing/integrity.py`); empty when
+nothing was found wrong. A damaged file is catalogued so it can be
+reported, its processing_status is `damaged`, and every stage skips it
+except the metadata stage and the content hash check; a fresh copy over
+the same name clears both. A damaged row whose file has since been
+deleted or moved (availability `missing`) keeps the reason and is not
+listed as damaged on the Processing page or in `processing_status`.
 Capture: camera_make/model, lens, focal_length, aperture, shutter, iso,
-gps_lat/lon (nullable), captured_at.
+gps_lat/lon (nullable), captured_at (UTC), and (migration 0037)
+captured_wall — the capture time as the file gives it, before any zone is
+applied — with captured_rule, the rule that turned it into captured_at:
+`offset:-05:00` (the file's own offset), `utc` (a time kept as UTC: a
+camera that writes UTC, a file that names no camera, or a library rule),
+`zone:<zone>` (wall clock in the library's zone), `folder:<zone>` (wall
+clock in the zone set for its folder; the zone is named, not the folder)
+or `no-zone` (a wall clock with no zone set anywhere, stored as if UTC).
+Kept so a changed zone can be applied again without reading the file. Both
+are empty for files probed before 0037 until
+`framefound ops fix_capture_times --apply` has read them (ADR-0025). A
+date within two days of 0001-01-01 or 9999-12-31 is a clock that was
+never set, and gives no capture time.
 Curation: rating, favorite, archived, title, description, custom_fields (JSONB).
 Pairing: proxy_of_id (nullable FK to assets, migration 0029) — set on an
 editing proxy (Premiere's `Proxies/<stem>_Proxy.<ext>`, the library's
@@ -323,6 +385,23 @@ look never removes a tag) and at_ms (the moment in a clip it is about)
 id, asset_id, type, queue, status, priority, attempts, worker, created/started/
 finished_at, progress, error_summary, log_excerpt, model_version, next_retry_at.
 Mirrors Celery state into Postgres so the dashboard needs no broker access.
+Whether a stage is failing (five files in a row, or more than half of at
+least ten in 24 hours) is worked out from these rows when it is asked for
+(`processing/health.py`); nothing is stored for it.
+
+### `scans`
+One scan of a library: library_id, status (pending | running | paused |
+completed | failed | cancelled), created/started/finished_at, the counts
+files_seen/new/changed/moved/missing/deferred, error, and folder (migration
+0037) — a path relative to the root when the scan reads one folder and what
+is under it, empty for the whole library. A folder scan marks files missing
+only inside that folder: it has no evidence about what it did not walk.
+`POST /libraries/{id}/scan` with `{"folder": …}` and Claude's `scan` tool
+make such a row; the hot-folder listing makes none. files_deferred counts
+the files the scan found too fresh (changed in the last minute; an empty
+file, the last five) and handed to the watch queue. A scan that hits an
+error is `failed` with the reason in error and "Scan again to carry on";
+a row is never left `running`.
 
 ### `users` / `sessions`
 users: email, password_hash (argon2id), role (admin|user|readonly), totp_secret

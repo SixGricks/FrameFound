@@ -16,6 +16,13 @@ they are configured separately.
 > NAS" further down is the containers' older, all-or-nothing form of the
 > same idea.
 
+> **One thing is written into a library.** Since 2026-12-11 a timeline
+> built for Claude is written into the library it was cut from, as a new
+> file in one folder, where the library can be written to and the token
+> has **Allow export** — see
+> [Timelines in a library](#timelines-in-a-library). Nothing else is
+> written there, and no original is changed, moved or deleted.
+
 ## Bulk storage: a folder per kind
 
 | Stays on the machine's own disk (fast) | Bulk: a NAS share or an external drive |
@@ -204,7 +211,9 @@ started meanwhile stops with that reason. Search, thumbnails and everything
 on the machine's own disk carry on. The Storage page shows which kinds are
 affected; the System page and the banner show the bulk folder as one
 unreachable volume. The marker also keeps the scanner out, so a bulk folder
-on the same share as a library is never catalogued as footage.
+on the same share as a library is never catalogued as footage. A store is
+marked by a file: a folder with a marker's name is ignored as a hidden
+folder, and does not hide its parent from the scanner.
 
 Nothing that stopped starts again by itself when the store is back:
 
@@ -233,6 +242,71 @@ made by the Mac install's backup service only; the containers' backup
 service keeps its archives in `/data/backups` and copies them nowhere. And
 none of this has been tried on the container install yet: it has automated
 tests, and has never moved a real file there.
+
+## Timelines in a library
+
+> **Status (2026-12-11):** built and tested on Linux, with folders standing
+> in for a share. No timeline has been written to a real share yet, and
+> the read-only and no-permission cases have only been seen in tests.
+
+A rough cut or a selects file that Claude builds (`build_rough_cut`,
+`build_selects`) is written to a file; it is no longer sent back through
+the conversation. With a connector token that has the `export` scope
+(**Allow export** on the Security page) the file goes into a library. It
+is the one thing FrameFound writes into a library, and it is always a new
+`.xml` file. A token without `export` writes nothing into a library: its
+timeline is kept in `<data>/outputs/<library>/`, described below. The
+chat panel in the web app writes no file at all and hands the timeline
+over as a download ([chat.md](chat.md)). How Claude asks, and what it is told,
+is in [mcp.md](mcp.md#timelines-are-written-to-a-file); this is where the
+file ends up.
+
+| | |
+|---|---|
+| Which library | the one the cut's first clip is in (for selects, the first select) |
+| Which folder | the library's **output folder**: `_framefound` at the library's root, or the folder the library names — Libraries → the library → **Time zone and folders** → Output folder, a path from the library's root. For one call Claude can name any other folder inside a library (`output_path`). A folder name that starts with a dot is refused; a folder that has to be made is cleaned for Windows as a file name is, and the answer says what it was named; a folder already there is used as spelled |
+| What name | `<title>.xml` for a rough cut, `<title> selects.xml` for selects. A character a Windows or SMB share cannot hold (`\ / : * ? " < > \|`) becomes a dash |
+| If the name is taken | nothing is overwritten: the file becomes `<name> (2).xml`, then `(3)`, up to `(500)` |
+| Folders | those missing below the library's root are made. The root itself is never made |
+| Record | one line in the audit log, `timeline.written`, with the path, the size and who asked; `fallback: true` when the file was kept in the data folder, which includes every file of a token without `export`. `return_xml` alone writes no file and makes no row |
+
+A path is checked against the library roots with links followed, so a
+file cannot land outside a library. A token that belongs to a read-only
+account writes no file at all. A library's output folder cannot have a
+folder name that starts with a dot (the server answers 422, and the
+Libraries form says so before saving): FrameFound keeps such names for
+its own storage, and a scan skips a folder that holds one. The library's own `read_only` setting
+([data-model.md](data-model.md)) is not looked at: whether the write
+succeeds is decided by what the share allows.
+
+**Why the root is never made.** When a share is not mounted its folder is
+missing, or there and empty. Making it, or writing into the empty one,
+would put the file on the server's own disk, where the share hides it the
+moment it is mounted again. So a library whose folder cannot be seen, or
+is empty though the catalogue holds files from it, counts as away.
+
+**When the library cannot be written.** The timeline is kept instead under
+FrameFound's own data folder, in `<data>/outputs/<library>/`, under the
+same name and the same never-overwrite rule, and the answer to Claude says
+why and what to do. That happens when the share is away, when the account
+FrameFound runs as may not write there, when the mount is read-only, and
+when the disk is full. A failed write leaves no `.xml` on the share, not
+even a half one. If that folder cannot be written either, no file is
+written and the answer carries the XML.
+
+If FrameFound is stopped in the middle of a write, an empty `<name>.xml`
+and a hidden `.<name>.<random>.part` file can remain in the output folder.
+Nothing cleans them up later, and both are safe to delete by hand.
+
+| Install | Where a timeline goes |
+|---|---|
+| Mac (`framefound install`) | with a token that has `export`: into the library on the share, if the account FrameFound runs as can make a folder and a file at the library's root. Otherwise `~/FrameFound/data/outputs/<library>/` |
+| Containers | always `/data/outputs/<library>/` (the data volume). The API, the scanner and every worker mount the media `:ro`, so no library can be written and the read-only guarantee on originals stands as it was. A timeline is fetched from the data volume by hand |
+
+Nothing removes these files: FrameFound never deletes a timeline it wrote,
+in a library or in `outputs`. They are small: in the tests a timeline of
+29 selects is about 100,000 bytes. `outputs` is not one of the bulk kinds
+above and does not move with them.
 
 ## Moving derivatives to a NAS
 

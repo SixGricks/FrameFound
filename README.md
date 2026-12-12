@@ -32,7 +32,9 @@ drone operators, and small production companies.
 5. Search from any browser. Click a transcript match, the video seeks to that moment.
 
 Original files are never renamed, moved, modified, or deleted. The entire catalog is
-rebuildable from your originals.
+rebuildable from your originals. One thing is written into a library, and only when you
+ask Claude for it with a token that has **Allow export**: a timeline, as a new file in
+one folder ([docs/storage.md](docs/storage.md#timelines-in-a-library)).
 
 ## Quick start (once released)
 
@@ -71,6 +73,7 @@ Apple silicon's GPU and hardware encoder: [docs/mac.md](docs/mac.md).
 | [docs/mcp.md](docs/mcp.md) | Connecting Claude Code / Claude Desktop (MCP) |
 | [docs/panels.md](docs/panels.md) | The Premiere Pro and Lightroom Classic panels |
 | [docs/testing/2026-07-31-panel-first-run.md](docs/testing/2026-07-31-panel-first-run.md) | Test report: the panels' first run |
+| [docs/testing/2026-12-11-december-fixes-mac-checks.md](docs/testing/2026-12-11-december-fixes-mac-checks.md) | Checks still to make on the Mac after the December fixes: none has been run yet |
 | [docs/real-estate-editing.md](docs/real-estate-editing.md) | Real-estate editing and listing export: feasibility and plan |
 | [docs/ai-editing-models.md](docs/ai-editing-models.md) | AI editing: auto-edit's modes, the models compared, measured quality and cost |
 | [docs/video-generation.md](docs/video-generation.md) | Automated video and slideshow generation: options |

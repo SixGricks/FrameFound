@@ -6,6 +6,372 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
+Written and tested on Linux, with SQLite and stand-in files: nothing below
+has run on the Mac, against the share, or been imported into Premiere.
+What can only be checked there is listed, in the order to do it, in
+docs/testing/2026-12-11-december-fixes-mac-checks.md. Decision: ADR-0025.
+Catalogue changes: migration 0037.
+- **A high-frame-rate clip imports at its real length.** A ten-second
+  piece of a 59.94 fps drone clip arrived in Premiere twenty seconds long,
+  because Premiere doubles the in and out of a `<clipitem>` that says
+  `timebase 60`. Every FCP7 file FrameFound writes (rough cuts, selects,
+  local drafts, the web and panel bin exports) now declares such a clip
+  at the rate it is edited at, as Premiere writes it itself: 59.94 in
+  29.97, 50 in 25, 47.952 in 23.976 (the rate itself is halved while it
+  is 47.5 or more, so 119.88 and 120 give 29.97 and 30, 100 gives 25, and
+  a phone's averaged 59.4, 60.6 and 49.3 give 30, 30 and 25). A clip is
+  NTSC only when its file is: 59.95 is a 60 FALSE file and a 30 FALSE
+  clip. Only the `<file>` keeps the true rate. Fixtures for hand import:
+  `apps/server/tests/fixtures/fcp7/59.94_in_29.97.xml`, `50_in_25.xml`,
+  `47.952_in_23.976.xml`.
+- **Frames are counted, not worked out.** `assets.frame_count` holds the
+  number of frames the container says it has (ffprobe's `nb_frames`),
+  read when a file is probed. It is stored only when it agrees with the
+  video stream's own length (within 1.5 frames), is no more than
+  2,147,483,647 and the picture starts within half a second of the
+  file's start. Files trimmed without re-encoding, fragmented MP4s,
+  damaged tables, Matroska and transport streams have no count, and cuts
+  use their duration. A clip's length in a timeline comes from a stored
+  count, and no out point passes the last real frame, unless: the clip
+  has a variable or off-nominal frame rate, the count is more than 1.5
+  frames above duration times rate or under half of it, or there is no
+  frame rate. A clip whose sound runs past its picture is cut to its last
+  picture frame. Duration times rate landed a frame short on several
+  drone clips, and some cuts ended past the end of their file.
+- **`build_selects` takes the sentence being said.** A moment's `at_s`
+  can be any time inside the sentence; it was snapped to the sentence
+  before. An `at_s` up to 0.05 s before a sentence's start takes that
+  sentence. A transcript cue that holds two sentences gives the first for
+  a time at its start. With `query` and `moments` together, the query
+  only places a spoken moment that has no `reason` of its own and sits at
+  a cue's start; a moment with its own `reason` is taken at the time
+  given. Where the transcript has no full stop, a pause over 1.5 s ends
+  the sentence. Sentence rules: names are told from the transcript's own
+  mid-line capitals; a line ending on to, with, for, from, by or than
+  carries on; "no." and "I." end a sentence unless "No." is before a
+  figure or the letter is an initial in a name; an ellipsis before "I" or
+  after a word like "and" does not end a sentence. The same builder is behind **Send to Premiere** on the
+  search page and `POST /panel/export/selects`.
+- **One marker for each moment in a select.** Moments of one clip close
+  enough to overlap still become one select, and each now keeps its own
+  marker at its own time, on the bin clip and in the sequence. Their
+  comments were glued into one marker.
+- **`search_media` gives where the sentence starts.** For a transcript
+  match `at_ms` is the start of the sentence that says the query, not the
+  start of the cue, and the compact line prints it to the millisecond
+  with trailing zeros dropped (`@44.01s`, `@12s`). That time can be
+  passed to `build_selects` as it is.
+- **A moment `build_selects` cannot honour is refused** (MCP tool error;
+  HTTP 400 on `POST /api/v1/selects` and `POST /api/v1/panel/export/selects`):
+  `in_s` without `out_s` or the reverse, an `at_s` at or past the clip's
+  end, an `at_s` outside the range given. Each of these used to build
+  something wrong without saying so.
+- **Canon capture times were five hours early.** A capture time is now
+  placed by the file's own offset where it states one; else, where the
+  container marks the time as UTC, as real UTC for a camera known to
+  write it (DJI, Apple) or a file that names no camera; else as a wall
+  clock in the zone set for its folder, or the library's **time zone**,
+  daylight saving included (ADR-0025). A Canon writes its wall clock
+  into a field the container calls UTC, so its clips sorted five hours
+  ahead of the drone's, fell outside date filters and had "night" for
+  light. In a library with no zone set, a time without an offset is
+  still read as UTC; a file that states its own offset is placed by it
+  there too, and more of those offsets are read than were (one after a
+  fraction of a second used to be dropped). One exception with no zone
+  set: a file with both a container time and an XMP or EXIF CreateDate
+  that has no offset is now read from its container, and can move
+  (ADR-0025). An offset on the XMP copy of DateTimeOriginal is used when
+  the EXIF copy has the same digits and no offset. A date within two days
+  of 0001-01-01 or 9999-12-31 is a clock never set: no capture time.
+  Folder and camera names in capture-time rules are compared without
+  regard to case or to how accents are stored; the same name in two forms
+  is refused as listed twice. The rule that placed each
+  file is kept (`assets.captured_rule`: `offset:-05:00`, `utc`,
+  `zone:<zone>` for the library's zone, `folder:<zone>` for a folder's,
+  `no-zone`) with the clock's own digits (`captured_wall`). Files
+  already catalogued keep the time they have until
+  `framefound ops fix_capture_times` is run.
+- **A date without an offset means local time** in `find_shots` and
+  `find_media`: `captured_after="2026-12-10T15:00:00"` is 3 pm in the
+  library's time zone, and the answer says which zone was used ("Capture
+  dates without an offset were read as America/New_York time."). A
+  library with no zone is read as UTC, and the answer says that too. A
+  bare date is the start of that day in the library's zone, for both
+  bounds: for the whole of the 10th pass `captured_after` 2026-12-10 and
+  `captured_before` 2026-12-11, and the answer says so when
+  `captured_before` is a bare date. The `captured` column of `find_media`
+  and `search_media` is the day in the library's zone (UTC where none is
+  set); `captured_at` in a verbose answer is the UTC moment.
+- **`find_shots` says which filter left nothing.** An empty answer names
+  the first filter that turned every shot away and what the shots do
+  have ("captured_after 2026-12-11 left 0 of 16 analysed shots in scope.
+  They were captured 2026-12-10 09:00:00 to 16:30:00 America/New_York.").
+  The advice to run the backfill is given only when no clip in scope has
+  been analysed; offline footage and a folder name that matches nothing
+  have sentences of their own. A capture window with no room (a bare
+  `captured_before` on or before `captured_after`'s day) gets the call
+  that was meant, and an empty window says how many clips inside it are
+  online but not analysed yet.
+- **New footage is catalogued without Scan now.** Each library has **hot
+  folders** (`libraries.hot_folders`, **To Sort** unless changed) that
+  the scanner lists every three minutes, between the batches of a scan
+  too, and feeds into the usual wait for a copy to finish. A file-system
+  watcher cannot be relied on for this: a network share does not tell
+  the server what another computer copied onto it. A hot folder that
+  cannot be entered or listed is skipped and the others are still
+  listed. A file dated ahead of the server's clock is catalogued on two
+  unchanged looks. Log lines `scanner.hot_folders`, `hot.offered`,
+  `hot.folder_problem`, `hot.folder_ok`,
+  `stability.dated_ahead_of_clock`.
+- **A file too fresh for a scan is not left for the next one.** A scan
+  hands a file that changed in the last minute (an empty file, the last
+  five) to the watch queue, which looks every few seconds and catalogues
+  it once two looks ten seconds apart agree: in any folder, for folder
+  scans and scheduled scans alike. The watch queue no longer reprocesses
+  an unchanged file that a scan catalogued or a job re-bound first
+  (`watcher.processed` with action `known`). Folder-prefix queries in
+  the scanner are exact on both databases.
+- **A scan that hits an error is recorded as failed**, with the reason
+  and "Scan again to carry on"; a scan is never left "running" and no
+  scanner restart is needed. Log lines `scan.crashed`, `scan.abandoned`.
+- **A folder named like a storage marker hides nothing.** A store is
+  marked by a file. A folder called `.framefound-incoming`,
+  `.framefound-proxy-store`, `.framefound-bulk-store` or
+  `.framefound-data-store` is ignored as a hidden folder and no longer
+  keeps the scanner out of its parent.
+- **An empty file is reported, not skipped.** A zero-length file nothing
+  has touched for five minutes is catalogued as **damaged** ("zero
+  length", log `scan.zero_length`). It was left out of the catalogue for
+  ever, with no word to anyone. A real copy over the same name is read
+  as a changed file and processed.
+- **A file moved before its jobs ran is found.** A job whose file is not
+  where the catalogue says looks through the same library for a file of
+  that name, size and partial hash before calling it missing, takes the
+  new path and goes on (log `relocate.rebound`). The search has a budget
+  (20 seconds or 3,000 folders), runs on the server's workers only, and
+  finds a moved file, not a renamed one: the next scan finds those, as
+  before. A stage skipped because the file was not reachable is queued
+  again when the row is bound to its new path by a scan, the watch queue
+  or a later job, the proxy stage included, so **Reprocess** is not
+  needed after such a move (`relocate.stages_queued_again`).
+- **Damaged files are found when they arrive.** The metadata stage checks
+  a new or changed file (`processing/integrity.py`): zero length, a
+  video or audio file cut short or without its `moov` atom, a file
+  nothing can read as what its name says, uncompressed sound in an AIFF
+  or WAV file (`.aif`, `.aiff`, `.wav`) shorter than its header claims, a
+  picture that does not begin like one. An MP4 or MOV with one short box
+  after a whole index (`moov`) and whole picture data (`mdat`) is let
+  pass when the probe read the clip's streams. Such
+  a file gets `assets.damaged` (the reason) and `processing_status`
+  `damaged`; every stage skips it ("Damaged file, not processed: …")
+  except the metadata stage and the content hash check, and a fresh copy
+  clears it. A damaged editing proxy is never paired with its original
+  and is un-paired if it was; a fresh copy is paired by the next scan. Files already catalogued are not
+  checked again. Knowingly not caught, because no check for them is
+  certain: a cut MKV, AVI, MP3 or transport stream, a fragmented MP4
+  that stops early, an MP4 cut in a padding box that sits between two
+  `mdat` boxes, a photograph cut off part-way down, RAW and HEIF stills,
+  Blackmagic RAW.
+- **A stage that fails on everything is reported.** A stage whose last
+  five files all failed, or that failed on more than half of at least
+  ten files in 24 hours, raises an alert with the error (ids, paths and
+  numbers taken out, so the same fault groups) and the fix where one is
+  known (PyAV 19; a full disk). It is counted in files, not attempts,
+  and a retry of a file that had already failed before the stage last
+  worked does not count towards "in a row". It clears after five files
+  in a row succeed, unless the new files after them are mostly failing
+  (five or more, over half). Stages are judged for each library as well
+  as over all, and thumbnails for each kind of file; the alert names the
+  part ("Transcribing speech is failing in GELCO", "Making thumbnails is
+  failing for videos"), one alert a stage at most. With no known fix it
+  says "No fix is recorded for this error." and, for stages other than
+  thumbnails and proxies, "The Processing page lists the newest
+  failures." Every transcription failed for a month and the only sign
+  was a list on the Processing page.
+- **A sound-only file with a video extension** (a voice memo `.mp4`, a
+  sound-only `.mov`) gets a waveform and no thumbnail, and no longer
+  counts as a failed thumbnail. Blackmagic RAW is left out of this rule.
+
+### Added (2026-12-11) — December fixes, phase 1
+- **Timelines are written to a file.** `build_rough_cut` and
+  `build_selects` write the XML to a file and answer with the path, on
+  the server and on the profile's computer, and a short summary. With a
+  token that has the `export` scope (**Allow export** on the Security
+  page) the file goes into the library's **output folder** (`_framefound`
+  at the library's root, or `libraries.output_folder`), or where
+  `output_path` says: another folder or file name inside a library. A
+  token without `export` writes nothing into a library: its file is kept
+  under `<data folder>/outputs/<library>/` and `output_path` is refused.
+  A read-only account gets the XML in the answer and no file, and its
+  `output_path` is refused. `return_xml: true` returns the XML in the
+  answer and writes no file, unless `output_path` is passed too. Nothing
+  is overwritten: a taken name gets ` (2)`, ` (3)`. In `output_path`, a
+  folder name starting with a dot is refused; a new folder's name is
+  cleaned for Windows and the answer says what it was named; line
+  breaks, tabs and Windows device names are refused. When the share
+  cannot be written no `.xml` is left on it, the file is kept under
+  `<data folder>/outputs/<library>/`, and the answer gives the cause and
+  a next step that fits it (full disk, no free name, name too long, link
+  loop, share away, not writable). Audit event `timeline.written`, also
+  for a file kept in the data folder for a token without `export`
+  (`fallback: true`); none when `return_xml` alone is used. docs/mcp.md
+  has the detail.
+- **A library's output folder cannot have a folder name that starts with
+  a dot**, or one of FrameFound's storage marker names: the server
+  answers 422 and the Libraries form says so before saving.
+- **`find_shots` takes `fields`**: the names of what each shot should
+  carry, for an answer between the one-line form and `verbose`. The
+  answer is text lines only, with no structured content: a first line
+  naming the fields (`20 of 24 shots | id | start_s | …`), then one line
+  a shot, values divided by ` | `, `-` for an empty value, subjects as
+  names with the strongest first.
+- **MCP tool `scan(library, folder=None)`** queues a scan of a library
+  or of one folder, behind a new panel-token scope, `scan`. The scope is
+  the box **Allow starting scans** on Security → Panel tokens, off for
+  every kind of token unless ticked. The token must also belong to an
+  admin account, checked on every call; the refusal says which of the
+  two is missing. In the web chat panel an admin can start a scan after
+  a yes; anyone else is told an admin can press **Scan now**. `overview`
+  gains `can_scan`. Audit event `library.scan_requested`.
+- **MCP tool `processing_status(library=None, folder=None, limit=10)`**:
+  files in each state, work still to do, the queues, failing stages,
+  damaged files, the last scan and the newest arrivals grouped by what
+  they still wait for. It also checks that each library's folder can be
+  read (2 seconds at most) and says when a share is not mounted. The
+  answer aims at 2 KB at the default limit and at most about 4 KB with a
+  higher one; when the arrivals do not all fit, the last line says how
+  many were left out and how to ask. Failing stages, damaged files and
+  scans are never cut. A damaged file that has been deleted or moved is
+  no longer listed. Read scope. `overview` gains `health`: one line for
+  each failing stage and one for each library whose share is not
+  mounted. A fix shared by several failing stages is given once.
+- **Scan one folder.** `POST /libraries/{id}/scan` takes an optional
+  `{"folder": "To Sort"}`; a scan row has a `folder` (`scans.folder`),
+  and a folder's scan marks files missing only inside that folder. The
+  **Scan now** button still scans the whole library.
+- **Web.** Processing shows a card for each failing stage above the
+  queue tiles and a **Damaged files** section (file, size, first seen,
+  what is wrong; the newest 50). A failing stage is also an alert at
+  the top of every page. Libraries has **Time zone and folders** for
+  each library: time zone, hot folders, output folder, and the
+  capture-time rules shown read-only. Security → Panel tokens has
+  **Allow starting scans**, which says it works only for an admin's
+  token, and new words for **Allow export**. The Libraries pill reads
+  "originals read only". `GET /system/processing` gains `stage_health`
+  (each entry with `where`: "in GELCO", "for videos" or ""), `damaged`
+  and `damaged_total`; `GET /system/alerts` gains `fix` (the known fix
+  or "No fix is recorded for this error.", no longer part of `detail`);
+  `PATCH /libraries/{id}` takes `time_zone`, `capture_time_rules`,
+  `hot_folders` and `output_folder`, and refuses `null` (422) for the
+  fields that cannot be empty: send `[]` to turn hot folders off, `{}`
+  for no capture-time rules, `""` to turn proxy pairing off. A save on
+  the Libraries form that does not reach the server says "Could not
+  reach the server; nothing was saved."
+- **`framefound ops fix_capture_times`** (`python -m
+  framefound.ops.fix_capture_times`): places the capture times of files
+  already catalogued by the rules above, and works out the sun and the
+  light class again for the shots of every clip that moves. Reports
+  first, by camera, with the rule each camera's files get and why;
+  `--apply` stores. `--library` (required), `--zone` (for a library that
+  has none yet; `--apply` stores it on the library), `--folder`,
+  `--camera`, `--limit`, `--all`, `--reread`, `--relight`. Audit event
+  `capture_times.fixed`. `--apply` keeps a record of every capture time
+  it replaces: a new CSV under `capture_times` in the data directory,
+  `<library>-<UTC time>.csv` (path, old_utc, new_utc, rule), never
+  overwritten, named after the "Stored:" line and in the audit row
+  (`record`). If it cannot be written nothing is stored and the exit
+  code is 1. `--reread` also opens files of rows with no capture time
+  and gives them one. Positions lent to files with no GPS, cuts
+  already built and what a local model wrote are not redone
+  (docs/location.md).
+- **`framefound ops frame_counts`** (`python -m
+  framefound.ops.frame_counts`): fills `assets.frame_count` for videos
+  catalogued before it existed, one header read a file. Reports first;
+  `--apply` stores, 200 files a commit, so a run cut short keeps what it
+  stored. `--library`, `--limit`, `--after FILE` (carry on after the last
+  file a limited run asked). Never changes a count that is already
+  there. Audit event `frame_counts.filled` (`count_not_kept`, and
+  `interrupted: true` for a run cut short).
+- **Settings**: `FRAMEFOUND_HOT_FOLDER_SECONDS` (180; held between 120
+  and 240), `FRAMEFOUND_RELOCATE_SECONDS` (20) and
+  `FRAMEFOUND_RELOCATE_MAX_DIRS` (3000; 0 in either turns the search for
+  a moved file off), `FRAMEFOUND_RELOCATE_REMEMBER_SECONDS` (300).
+- **Migration 0037**, additive, no row rewritten: `libraries.time_zone`,
+  `capture_time_rules`, `hot_folders` (default `["To Sort"]`, for
+  existing libraries too) and `output_folder`; `assets.frame_count`,
+  `damaged`, `captured_wall` and `captured_rule`; `scans.folder`.
+- **Dependency**: `tzdata>=2024.1`, the time-zone database, because the
+  slim container images carry none.
+- **Docs**: docs/mcp.md (a "use this instead of" line for every tool,
+  the new tools, what a refusal says, answer sizes), ADR-0025,
+  docs/testing/2026-12-11-december-fixes-mac-checks.md (the checks
+  still to make on the Mac), docs/mac.md (After the December fixes
+  update; New footage and timelines; Capture times and frame counts),
+  docs/storage.md (Timelines in a library), docs/architecture.md (How
+  new files are noticed), docs/location.md (After capture times are
+  corrected), docs/data-model.md, docs/panels.md (the `scan` scope,
+  and the one file a token with `export` can now cause to be written),
+  docs/threat-model.md (that one write), docs/chat.md, README.md, the
+  roadmap entry of 2026-12-11, and `.env.example`.
+
+### Changed (2026-12-11) — what an existing caller can notice
+- **`build_rough_cut` and `build_selects` no longer return the XML by
+  default.** The answer is short text with the path of the file that
+  was written; a caller that read `xml` from the answer must pass
+  `return_xml: true`, or read the file. `return_xml: true` alone writes
+  no file. A token of a read-only account still gets the XML in the
+  answer, since it may not write a file. The chat panel passes
+  `return_xml` itself, so its download works as before; a build from the
+  panel writes no file anywhere.
+- **A timeline lands in a library only for a token with `export`.**
+  Scopes are set when a token is made, so Claude's connector needs a new
+  token with **Allow export** ticked for timelines to reach the share.
+- **`captured_before` with a bare date still stops at the start of that
+  day** (`find_shots`, `find_media`); what changed is whose midnight it
+  is: the library's, not UTC's. For the whole of the 10th pass
+  `captured_after="2026-12-10"` and `captured_before="2026-12-11"`. And
+  once a library has a time zone, every date without an offset is read
+  in it instead of as UTC.
+- `search_media` prints a hit's time to the millisecond with trailing
+  zeros dropped (`@16.14s`, `@12s`; it was `@16.1s`, `@12.0s`), and for a
+  transcript match the time is the sentence's start, not the cue's.
+- An empty `find_shots` answer reads differently (see Fixed), for anyone
+  matching on its text.
+- A selects answer carries `at_s` and `markers` for each select, and a
+  select made of several moments has several markers where it had one.
+- FCP7 files count a high-frame-rate clip's in, out, duration and
+  markers in the editing rate's frames, for anything that reads those
+  files.
+- A zero-length file is now in the catalogue (as damaged) instead of
+  absent, and `processing_status` on an asset can be `damaged`.
+  **Reprocess** on a damaged item runs the metadata stage only, which
+  looks at the file again and queues the rest if it is whole. The mark
+  is cleared only when the file could be read at that moment and nothing
+  is wrong with it: if the share or ffprobe fails then, the file stays
+  damaged, and Reprocess is pressed again when the share is back.
+- A file that was moved while its jobs waited is no longer flagged
+  missing at once; its job can take up to the search budget longer.
+
+**After updating**, in this order (docs/mac.md, "After the December
+fixes update", has each step):
+1. `framefound update` brings the release, and migration 0037 runs as
+   FrameFound starts. Nothing else is needed for new footage to arrive
+   from **To Sort**, for damaged files and failing stages to be
+   reported. Timelines reach the share once Claude's token has **Allow
+   export** (step 4).
+2. Set each library's **time zone** (Libraries → the library → **Time
+   zone and folders**), and check its hot folders. Until a zone is set,
+   a capture time or a date filter without an offset is still read as
+   UTC there.
+3. Run the two ops tools, report first, and `--apply` only when the
+   owner says so: `framefound ops frame_counts --library <name>`, then
+   `framefound ops fix_capture_times --library <name>`.
+4. Make a new Claude token, signed in as an admin, with **Allow export**
+   ticked so that timelines are written into the library, and **Allow
+   starting scans** ticked if Claude should use `scan`. Existing tokens
+   do not gain a scope; revoke the old one.
+
 ### Fixed (2026-12-01) — transcription failing on PyAV 19
 - Every transcription failed with "open() got an unexpected keyword argument
   'metadata_errors'": PyAV 19 removed that argument, and faster-whisper

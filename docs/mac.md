@@ -319,6 +319,338 @@ every background service`.
 
 From this release on, an install explains itself.
 
+**After the December fixes update** (the release of 2026-12-11:
+[roadmap.md](roadmap.md), CHANGELOG). None of it has run on a Mac yet, so
+this is also the first test of it; the checks to make as you go, with what
+each should show, are in
+[testing/2026-12-11-december-fixes-mac-checks.md](testing/2026-12-11-december-fixes-mac-checks.md).
+In order, one command at a time:
+
+1. Update. The catalogue gains its new columns (migration 0037) as
+   FrameFound starts; no existing row is changed by that.
+
+```bash
+framefound update
+```
+
+2. See that the scanner is listing the hot folders. Its log should have a
+   line from this start with `"event": "scanner.hot_folders"` and
+   `"every_seconds": 180`.
+
+```bash
+framefound logs scanner
+```
+
+3. In the web app, Libraries → each library → **Time zone and folders**:
+   set the **time zone** (`America/New_York` for GELCO), and check that
+   the hot folders box names where new footage is copied to (**To Sort**
+   unless you change it). From here on new files are placed by that zone.
+   Files already catalogued are not touched by this.
+4. Report only, nothing is changed: how many clips have no frame count
+   yet, and what the counts would be. Start small.
+
+```bash
+framefound ops frame_counts --library GELCO --limit 200
+```
+
+5. Report only, nothing is changed: which capture times would move, by
+   camera, and why. Keep the file. (When the times are stored in step 6,
+   the tool also writes its own record of every old and new time, a CSV
+   under `~/FrameFound/data/capture_times/`.)
+
+```bash
+framefound ops fix_capture_times --library GELCO --all > ~/gelco-capture-times-report.txt
+```
+
+6. **Only when you have read both reports and decided to go ahead:** the
+   two commands again with `--apply`, the first without `--limit 200`, so
+   that every clip gets its count, and the second without the `> file`,
+   so that the report of step 5 is kept. These are the two steps that
+   change the catalogue ([Capture times and frame counts](#capture-times-and-frame-counts)).
+7. A new token for Claude, made while signed in as an admin: Security →
+   Panel tokens → **Claude (MCP connector)**. Tick **Allow export** so
+   that the timelines Claude builds are written into the library's output
+   folder on the share; without it they are kept in
+   `~/FrameFound/data/outputs/<library>/`. Tick **Allow starting scans**
+   if Claude should be able to have a folder scanned now; that works only
+   for an admin's token. Put the new token in Claude's connector settings
+   in place of the old one and revoke the old one. An existing token does
+   not gain either box.
+8. If the top of the page says **Transcribing speech is failing**, the
+   likely cause is the backlog from before the PyAV fix, still not queued
+   again; the card on Processing quotes the error, which for that one
+   names `metadata_errors`. It goes away once five transcriptions in a
+   row succeed
+   ([When something is wrong](#when-something-is-wrong) has the command).
+
+Every other library that has cameras set to local time needs steps 3 to 6
+of its own.
+
+## New footage and timelines
+
+> **Status (2026-12-11):** built and tested on Linux with stand-in files.
+> None of this section has run on a Mac or against a share.
+
+**New footage arrives by itself.** Each library has **hot folders**: the
+folders new footage is copied into, **To Sort** unless the library's
+settings say otherwise (Libraries → the library → **Time zone and
+folders**, one folder a line; an empty box turns it off). The scanner
+lists them every three minutes, also while a long scan is running, and a
+file that has stopped changing is catalogued (two looks ten seconds apart
+must agree). So footage copied in from another computer is in the
+catalogue inside five minutes with nobody pressing **Scan now**, as long
+as the share is mounted. This does not lean on macOS telling FrameFound
+about the change: a network share does not report what another computer
+copied onto it. Everywhere else in a library is still read by its
+scheduled scan, by **Scan now**, or by Claude's `scan` tool. A file a
+scan finds too fresh (changed in the last minute) is not left for the
+next scan: it is watched every few seconds and catalogued once it has
+stopped changing.
+
+Two limits. A copy that sets the file's full length first and then stalls
+for more than ten seconds can be catalogued part-written; when the copy
+ends the file's date changes, so the next hot-folder pass or scan reads
+it again and any "damaged" mark is dropped. And a file dated ahead of the
+Mac's clock (a camera clock running fast) is catalogued like any other,
+with a `stability.dated_ahead_of_clock` line in the log; an empty file
+dated ahead waits until the clock has passed its date by five minutes.
+
+In the scanner's log (`framefound logs scanner`). Each line of a log is
+one JSON object; `event` names what happened and the other fields say what
+about:
+
+```
+{"library": "GELCO", "folder": "To Sort", "files": 1, "event": "hot.offered", "level": "info", "timestamp": "…"}
+```
+
+| `event` | Other fields | Means |
+|---|---|---|
+| `scanner.hot_folders` | `every_seconds` (180) | at start: how often the hot folders are listed |
+| `hot.offered` | `library`, `folder`, `files` | a pass found files it had not seen |
+| `watcher.processed` | `path` (`To Sort/<name>`), `action` (`new`; `known` for a file a scan or a job had already catalogued unchanged, which is not processed twice) | one of them is in the catalogue |
+| `hot.folder_problem` | `library`, `folder`, `reason` | something is wrong with a hot folder: it is not there, the share is away, it or a folder inside it cannot be entered or listed, or it holds more than 5,000 files (the first 5,000 were listed and the rest wait for the scheduled scan). The folder is skipped and the others are still listed. Said once, and `hot.folder_ok` when it is right again |
+| `scan.zero_length` | `path` | an empty file, untouched for five minutes, was catalogued as damaged |
+| `stability.dated_ahead_of_clock` | `ahead_seconds`, `size_bytes` | a file dated ahead of the Mac's clock was let through; check the camera's or computer's clock |
+| `scan.crashed`, `scan.abandoned` | | a scan stopped on an error and was recorded as failed. What it had catalogued is kept; scan again to carry on. No restart is needed |
+| `scan.too_fresh_not_handed_on` | `library`, `files`, `of` | a scan could not hand some of its too-fresh files to the watch queue |
+| `watcher.candidate_failed` | `path`, `put_back` | one file in the watch queue failed; the others due in that pass are taken at the next |
+| `relocate.stages_queued_again`, `relocate.stage_not_queued` | | a moved file was found, and the stages that had given up on it were queued again (or one was not) |
+
+**A file moved before it was processed is found.** Sorting a file out of
+To Sort while its proxy or transcript is still waiting no longer fails the
+job: the worker looks through the same library for a file of that name
+with the same size and the same first and last megabyte, takes the new
+path and goes on (`relocate.rebound` in that worker's log, with how many
+folders it listed and how long it took). A renamed file is not found this
+way; the next scan finds it, as before. A stage that gave up because the
+file was not reachable is queued again when the file is found at its new
+path, by a scan, the watch queue or a later job. That includes the proxy
+stage, so **Reprocess** is not needed after such a move.
+
+**Settings**, in `~/FrameFound/framefound.env`, then `framefound restart`.
+None of them needs setting; these are the defaults.
+
+```
+FRAMEFOUND_HOT_FOLDER_SECONDS=180
+FRAMEFOUND_RELOCATE_SECONDS=20
+FRAMEFOUND_RELOCATE_MAX_DIRS=3000
+FRAMEFOUND_RELOCATE_REMEMBER_SECONDS=300
+```
+
+- `FRAMEFOUND_HOT_FOLDER_SECONDS`: how often the hot folders are listed.
+  Held between 120 and 240 (two to four minutes) whatever is written
+  here; 280 or more becomes 240. The top is 240 so that five minutes
+  holds: the worst case is about the interval plus three turns of the
+  scanner loop, each a 5-second sleep plus its work.
+- `FRAMEFOUND_RELOCATE_SECONDS` and `FRAMEFOUND_RELOCATE_MAX_DIRS`: one
+  search for a moved file stops after this many seconds or this many
+  folders, whichever comes first. If a worker's log shows job errors that
+  say a search "stopped after", raise them. 0 in either turns the search
+  off, and a file that is not at its path is flagged missing at once.
+- `FRAMEFOUND_RELOCATE_REMEMBER_SECONDS`: how long a worker remembers that
+  a file could not be found, so the several jobs waiting for it do not
+  each search again.
+
+**Timelines are written onto the share**, for a token with **Allow
+export**. A rough cut or selects that Claude builds with such a token is
+written to the library's **output folder**: `_framefound`
+at the top of the library (`/Volumes/GELCO/_framefound/`), or the folder
+named under **Time zone and folders** → Output folder (a folder name that
+starts with a dot is refused there). Nothing there is
+ever overwritten; a name that is taken gets ` (2)`. The account FrameFound
+runs as has to be able to make a folder and a file at the top of each
+library. If it cannot, or the share is away, the timeline is kept in
+`~/FrameFound/data/outputs/<library>/` and the answer says why and what to
+do next ([storage.md](storage.md#timelines-in-a-library),
+[mcp.md](mcp.md#timelines-are-written-to-a-file)). A token without
+**Allow export** writes nothing into a library: its timelines always go
+to `~/FrameFound/data/outputs/<library>/`. The chat panel in the web app
+writes no file and hands the timeline over as a download. If FrameFound
+is stopped in the middle of a write, an empty `<name>.xml` and a hidden
+`.<name>.<random>.part` file can remain in the output folder; both are
+safe to delete by hand.
+
+**Damaged files and failing stages** show on Manage → Processing: a card
+for each stage that is failing, with the error and what to do, and a
+**Damaged files** list with what is wrong with each. A failing stage is
+also an alert at the top of every page, and it names the part when only
+one library or one kind of file is failing ("Transcribing speech is
+failing in GELCO", "Making thumbnails is failing for videos"). A damaged
+file that has since been deleted or moved is no longer listed; one on a
+share that is not mounted still is. **Reprocess** on a damaged file
+clears the mark only when the file could be read at that moment and
+nothing is wrong with it. If the share or ffprobe fails then, the file
+stays damaged: press Reprocess again when the share is back.
+
+## Capture times and frame counts
+
+> **Status (2026-12-11):** built and tested on Linux with stand-in files.
+> Neither tool has run on a Mac, against a share, or on a real camera's
+> files.
+
+Two tools go back over what is already in the catalogue. Both follow the
+same rule: **run without `--apply`, they report and change nothing; with
+`--apply` they store.** Read the report first, every time. Neither opens a
+file for writing, and neither decodes a clip.
+
+**The library's time zone.** A camera's clock shows local time, and most
+files do not say which zone that was. Each library has a time zone
+(Libraries → the library → **Time zone and folders**): the zone its
+cameras' clocks are set to, as a name such as `America/New_York`. A file
+that states its own offset is placed by that; a time the file marks as
+UTC is left as it is when the camera is known to write real UTC (a DJI
+drone, an iPhone) or the file names no camera; anything else is read as a
+wall clock in the library's zone, daylight saving included
+([ADR-0025](adr/0025-capture-time-zones.md)). With no zone set, a time
+without an offset is still read as UTC. A date within two days of
+0001-01-01 or 9999-12-31 is a clock that was never set, and gives no
+capture time. Two kinds of exception are kept
+in the library's capture-time rules, which the page shows and does not
+edit (they are set through `PATCH /api/v1/libraries/{id}`,
+`capture_time_rules`): a folder shot in another zone,
+`{"folders": {"<folder>": "<zone>"}}`, and a camera whose files should be
+read another way,
+`{"cameras": {"Canon EOS R8": "wall-clock"}}` or `"utc"`. Folder and
+camera names in the rules are compared without regard to case or to how
+accents are stored; the same name in two forms is refused as listed
+twice.
+
+**`framefound ops fix_capture_times`** places the capture times of files
+already catalogued, and works out the sun and the light class again for
+the shots of each clip that moves.
+
+```bash
+framefound ops fix_capture_times --library GELCO
+```
+
+| Option | |
+|---|---|
+| `--library LIBRARY` | The library, by name. Required |
+| `--zone ZONE` | The zone its cameras' clocks are set to, for a library that has none yet; `--apply` stores it on the library |
+| `--folder FOLDER` | Only files under this folder of the library: the folder's path inside the library. Capitals do not matter, and a folder that matches nothing is said in the report |
+| `--camera CAMERA` | Only cameras whose make and model, as catalogued, contain this |
+| `--limit LIMIT` | Stop once this many files need storing |
+| `--all` | List every file and shot that changes, not the first few of each camera |
+| `--reread` | Open every file again, kept reading or not, including files of rows with no capture time. This is the way to give such a row a time |
+| `--relight` | Work out the sun for every clip looked at, moved or not |
+| `--apply` | Store it (default: report) |
+
+The report says, camera by camera, what that camera's files get and why,
+how that checks against anything else the file offers (its own offset, a
+GPS time), and lists the capture times that would change and the shots
+whose sun would. It ends `Dry run: nothing was changed. N file(s) and M
+shot(s) to store; re-run with --apply to store them.` With `--apply` it
+ends `Stored: …`, and a second run prints `Nothing to change.` Files it
+cannot reach are counted under `could not be reached` and left alone, so
+run it with the share mounted; a file it may not look at (permission
+denied, a stalled share) is counted there too. Rows with no capture time
+are counted as `have no capture time on record (--reread opens them)`.
+**Reprocess** does not give such a row a time: it reads metadata again
+only for a file marked damaged. A file that changed on disk is read again
+by the scanner. Progress goes to the Terminal each time another 500 files have
+been opened; a file whose reading is already kept is not opened and does
+not count.
+
+**The record of what was replaced.** Before `--apply` stores anything it
+writes every file whose capture time moves to a new CSV file in
+`~/FrameFound/data/capture_times/` (`capture_times` under
+`FRAMEFOUND_DATA_DIR`), named `<library>-<UTC time>.csv`, with the
+columns `path`, `old_utc`, `new_utc` and `rule`. A file is never
+overwritten. The line after `Stored:` names it ("The time each of those
+files had before, and its new one, are in …"), and so does the audit row
+(`record`). No file is written when no time moves. If it cannot be
+written, nothing is stored and the tool ends with exit code 1: "Not
+stored: the list of old and new times could not be written under … .
+Nothing was changed. Check that the data directory is there and can be
+written to, then run this again."
+
+If the library already has a zone, leave `--zone` out. A `--zone` that
+differs from the library's is refused when storing ("Not stored: …"):
+change the zone in the library's settings instead. With no zone at all, a
+file that states its own offset can still move, and so can a file that
+holds both a container time and an XMP or EXIF CreateDate with no offset:
+it is now read from its container
+([ADR-0025](adr/0025-capture-time-zones.md)).
+
+The tool also says what it does not redo: positions lent to files with no
+GPS were matched by the old times
+([location.md](location.md#after-capture-times-are-corrected) says how to
+match them again), a cut already built keeps the light its shots had, and
+what a local model wrote about a shot was written beside the old light. It
+writes one row to the audit log, `capture_times.fixed`.
+
+**`framefound ops frame_counts`** fills in the number of frames each video
+really holds, for clips catalogued before FrameFound kept it. New files
+get theirs as they are read. Timelines use the count for a clip's length,
+so run this before relying on the frame numbers of older clips.
+
+A count is stored only when it agrees with the video stream's own length
+(within 1.5 frames), is no more than 2,147,483,647, and the picture
+starts within half a second of the file's start. Files trimmed without
+re-encoding, fragmented MP4s, files with a damaged table, Matroska and
+transport streams get no count, and cuts use their duration. A stored
+count is used for cuts unless the clip has a variable or off-nominal
+frame rate, the count is more than 1.5 frames above duration times rate
+or under half of it, or the clip has no frame rate on record.
+
+```bash
+framefound ops frame_counts --library GELCO --limit 200
+```
+
+| Option | |
+|---|---|
+| `--library LIBRARY` | Only this library (by name) |
+| `--limit LIMIT` | Ask about at most this many files |
+| `--after FILE` | Only files that sort after this one, named as the report prints it (for example `'GELCO/To Sort/DJI_0027.MP4'`) |
+| `--apply` | Store the counts (default: report) |
+
+It asks ffprobe for each file's count, one file at a time, reading the
+file's header only, and needs the share mounted and ffprobe installed.
+Without ffprobe it says so and stops; with the share away it does not
+stop, and lists each file it could not open under `Could not be read`.
+The report says how many it would fill (`To fill: N`), how many of those
+differ from duration times rate, and which files have no count or could
+not be read. Two more parts name files whose count will not serve:
+`Of those, N will not be used for cuts, which keep using the duration
+for these files:` with a count for each reason (`variable frame rate`,
+`more frames than its duration holds`, `under half the frames its
+duration holds`, `no frame rate on record`), and `Count not kept: N (not
+the length of the file's picture; cuts keep using the duration for these
+files)` with a sentence for each file, such as "it lists 615 frames, and
+its picture is 600 frames long". It ends `Dry run: N to fill. Re-run with
+--apply to store them.` A count already stored is never changed.
+
+A run with `--limit` prints `Last file asked: <file>` and, when more are
+left, `To carry on from there, add: --after <file>`. Files that get no
+count are asked again by every run, which is why `--after` exists: paste
+the hint to go on from where the last run stopped.
+
+`--apply` stores as it goes, 200 files a commit, and holds no database
+transaction open while files are read. A run that is cut short keeps what
+it stored, and the next run asks only about what is left. Audit log:
+`frame_counts.filled`, with `count_not_kept` and, for a run cut short,
+`interrupted: true`.
+
 ## Bulk storage
 
 The Mac's own disk is small and shared with Adobe, so the large, rarely
@@ -608,7 +940,10 @@ model must not be reachable from the network.
 ## Known limits
 
 - **Run on one Mac so far, and only in part** (the status note at the top
-  says which parts). Updating and local AI models have not run on a Mac.
+  says which parts). Updating and local AI models have not run on a Mac,
+  and neither has anything under
+  [New footage and timelines](#new-footage-and-timelines) or
+  [Capture times and frame counts](#capture-times-and-frame-counts).
 - **Blackmagic RAW.** The BRAW decoder is a Linux build
   (`infrastructure/braw`). BRAW clips already catalogued keep their posters;
   new ones get none here until the decoder is built for macOS.
@@ -680,6 +1015,38 @@ first, then add `--apply` (folders matching `--first` go to the front):
 ```bash
 framefound ops requeue_transcripts --library GELCO --first '/Volumes/GELCO/*/2026/Interview/'
 ```
+
+If the top of every page says a stage **is failing** (for example
+*Transcribing speech is failing*, or *… is failing in GELCO* when only
+one library is affected), open Manage → Processing: the card
+there has the error and what to do. It goes away by itself once five files
+in a row get through that stage, unless the new files after them are
+mostly failing; it does not go away while every file still fails.
+
+If a file is listed under **Damaged files** on Manage → Processing, it
+arrived empty or cut short, and nothing was made from it. Copy it again
+from the card over the same name: the scanner sees the change and it is
+processed like any new file.
+
+If files copied into **To Sort** do not appear within five minutes, look
+at `framefound logs scanner` for `hot.offered` lines. A
+`hot.folder_problem` line says why a hot folder could not be listed; no
+`scanner.hot_folders` line at the last start means the scanner is not on
+this release. Nothing is picked up while the share is not mounted:
+`processing_status` and `overview` then say "<library> cannot be read
+right now".
+
+If a scan is shown as **failed** with "The scan stopped on an error
+before it finished", what it had already catalogued is kept: press
+**Scan now** again to carry on. No restart is needed.
+
+If Claude says a timeline **could not be written** to the share, the
+sentence names the reason, where the file was kept instead
+(`~/FrameFound/data/outputs/<library>/`) and the next step for that
+reason: mount the share, free some space, or let the account FrameFound
+runs as write at the top of that library. Then build it again. If Claude
+says the file is in **FrameFound's data folder … because this token does
+not have Export**, make a new token with **Allow export** ticked.
 
 ## Removing it
 

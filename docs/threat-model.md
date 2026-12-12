@@ -32,6 +32,20 @@ Internet ──► Caddy (TLS, headers) ──► web/api (authn/authz) ──�
 - Original media modification → mounts `:ro` in every container; app never
   holds write credentials to originals. Even full app compromise cannot alter
   originals.
+  *One deliberate write since 2026-12-11:* a timeline built through the
+  Claude (MCP) connector is written into a library, as a new file in its
+  output folder, never over an existing file, at a path checked to be
+  inside the library ([storage.md](storage.md#timelines-in-a-library)). It
+  needs a connector token with the `export` scope (**Allow export**), from
+  an account that is not read-only; a token without `export` writes
+  nothing into a library, and its timeline is kept on the data volume. No
+  token can change, move, overwrite or delete a file in a library.
+  Starting a scan (`scan` scope) reads files only, and works only for an
+  admin's token, checked on every call. In the containers the `:ro` mounts stop that write
+  and the file is kept on the data volume, so the sentence above holds as
+  written. The Mac install ([mac.md](mac.md)) is outside this document's
+  scope: there the shares are mounted by macOS, and whether FrameFound can
+  write to one is the share's own permissions.
 - Malicious media (crafted MP4/TIFF hitting FFmpeg/ExifTool/Pillow CVEs) →
   pinned patched versions, subprocess isolation with timeouts + rlimits,
   non-root workers, no shell interpolation (argv arrays only), file-type
