@@ -38,14 +38,35 @@ Created in **Security → Panel tokens**. One per machine.
   working credential and there is no endpoint that can redisplay it.
 - **Read-only by default.** `export` — permission to have the server produce
   a new full-size file: an FCP7 bin for Premiere, or a video frame grab for
-  a Lightroom listing — is a separate opt-in. Searching, direct import and
-  adding files where they are need only `read`. `GET /panel/me` says which
+  a Lightroom listing — is a separate opt-in (**Allow export**). For the
+  Claude (MCP) connector the same scope means writing timeline files into
+  a library, see below. Searching, direct import and adding files where
+  they are need only `read`. `GET /panel/me` says which
   scopes a token has; both clients show it on their connection test.
-- **No scope grants a write** to the library. The one catalogue write any
-  scope grants is `tag` — queuing tag *suggestions* and recording your own
-  decisions through the Claude (MCP) connector, see [mcp.md](mcp.md) — and
-  the panels never ask for it. That is the promise the short scope
-  vocabulary exists to keep readable.
+- **No token can change, move, overwrite or delete a file in a library.**
+  Two scopes let the Claude (MCP) connector act, and the panels never ask
+  for either: `tag` — queuing tag *suggestions* and recording your own
+  decisions, the one catalogue write — and `scan` (2026-12-11) — asking
+  the scanner to read a library, or one folder of it, now; files are read
+  and catalogued, never changed. Each is a box on the token form:
+  **Allow tagging** comes ticked for a Claude (MCP connector) token and
+  can be unticked, and **Allow starting scans** is off for every client
+  unless ticked. Neither works for a read-only account's token, and
+  `scan` works only for an admin's token: the server refuses a scan asked
+  for with anyone else's, on every call. See [mcp.md](mcp.md). That is the
+  promise the short scope vocabulary exists to keep readable.
+- **The only thing a token can add to a library is a new timeline file,
+  and only with `export`.** Since 2026-12-11, `export` lets the
+  connector's builders (`build_rough_cut`, `build_selects`) write a new
+  timeline file (`.xml`) into a library's output folder, or a folder
+  named with `output_path`. It never replaces a file and never touches an
+  original ([storage.md](storage.md#timelines-in-a-library)). A token
+  without `export` writes nothing into a library: its timeline is kept in
+  FrameFound's own data folder on the server. A read-only account's token
+  writes no file at all. The panels' own routes write nothing to the
+  share.
+- **Scopes are set when a token is made** and cannot be changed. To add
+  one, make a new token and revoke the old one.
 - **Revocable**, listed with its prefix and when it was last used, next to
   browser sessions. A credential that cannot be revoked from the machine it
   grants access to is a leak with a delay on it.
@@ -165,7 +186,7 @@ the listing as a full-size zip and import that.
 
 - **Lightroom → FrameFound direction.** Publishing edits back, or writing
   Lightroom keywords into FrameFound tags. Both are writes, and no token scope
-  permits a write today — adding one is a deliberate decision, not an
+  permits a panel to write today — adding one is a deliberate decision, not an
   extension.
 - **Signed, packaged distribution** for either. Both install as developer
   plugins, which is appropriate for a self-hosted tool on machines the operator
@@ -432,6 +453,30 @@ max_moment_s, max_speech_s, still_s, order}`; the reply carries `xml`,
 `filename`, the `selects` it made and the files it could not map or found
 offline. The panel does not call it yet — its UXP network permission is the
 open problem above — but the route is there for when it does.
+
+Since 2026-12-11 the builder takes the sentence being said at `at_s`,
+wherever in the sentence that time falls, and each entry of `selects`
+carries the `at_s` that was asked for and a `markers` list, one for each
+moment in that select: `{at_s, in_s, out_s, marker_s, took, reason,
+said}`, where `took` is `sentence`, `shot`, `range` or `photo`. Two moments
+of one clip that run into each other make one select with two markers,
+each at its own time. The `at_s` in the reply is the time as it was sent,
+and `marker_s` is where the marker is: for a search hit that the query
+placed on a later sentence of its cue, `at_s` is the cue's start and can
+be before `in_s`. Clips shot at 59.94, 50 or 47.952 fps are written at
+the rate they are edited at ([mcp.md](mcp.md#timelines-are-written-to-a-file)).
+This route still answers with the XML; only the connector's tools write a
+file.
+
+A moment that cannot be honoured is refused with **400**, here and on
+`POST /api/v1/selects`, with the text the connector gives
+([mcp.md](mcp.md#when-a-tool-says-no)). `in_s` and `out_s` go together.
+`at_s` must be before the clip's end. With a range, `at_s` must be inside
+it (the range's own in and out points are allowed). An `at_s` up to
+0.05 s before a sentence's start takes that sentence. With `query` and
+`moments` together, the query only places a spoken moment that has no
+`reason` of its own and sits at a cue's start; a moment with its own
+`reason` is taken at the time given.
 
 Premiere's own proxies (`Proxies/<stem>_Proxy.<ext>`) are paired with their
 originals and never returned by the panel's search or export.

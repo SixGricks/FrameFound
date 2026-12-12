@@ -231,6 +231,59 @@ def light_for(elevation: float, look: dict[str, Any]) -> str:
     return light_class(elevation)
 
 
+def window_sun(
+    captured_at: datetime | None,
+    place: tuple[float, float, str] | None,
+    start_s: float,
+    end_s: float,
+    look: dict[str, Any],
+) -> tuple[float | None, str | None]:
+    """The sun's elevation and the light class at the middle of a window of
+    a clip shot at `captured_at`; (None, None) without a time or a place."""
+    if place is None or captured_at is None:
+        return None, None
+    when = captured_at + timedelta(seconds=(start_s + end_s) / 2)
+    elevation = round(sun_position(when, place[0], place[1])[0], 2)
+    return elevation, light_for(elevation, look)
+
+
+async def relit_windows(
+    db: AsyncSession, asset: Asset, captured_at: datetime | None
+) -> list[tuple[ShotWindow, float | None, str | None]]:
+    """The clip's windows whose sun elevation or light would read
+    differently had it been shot at `captured_at`, each with its new values.
+
+    The motion pass works these out as it writes the windows. This is for
+    when only the capture time was wrong (ops/fix_capture_times.py): the
+    picture has not changed, so nothing is decoded again. Nothing is stored
+    here either; the caller sets the values it wants kept.
+
+    With no time or no place there is no sun to work out, and no window is
+    offered: a correction to times must not wipe the light a clip has."""
+    if captured_at is None:
+        return []
+    place = await location_for(db, asset)
+    if place is None:
+        return []
+    windows = (
+        (
+            await db.execute(
+                select(ShotWindow).where(ShotWindow.asset_id == asset.id).order_by(ShotWindow.idx)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    changed: list[tuple[ShotWindow, float | None, str | None]] = []
+    for window in windows:
+        elevation, light = window_sun(
+            captured_at, place, window.start_ms / 1000, window.end_ms / 1000, window.look or {}
+        )
+        if (elevation, light) != (window.sun_elevation, window.light):
+            changed.append((window, elevation, light))
+    return changed
+
+
 # --- how a still reaches its name ----------------------------------------------
 #
 # One way, used by the motion pass and by `still_at` alike, because both
@@ -429,12 +482,9 @@ async def analyse_motion(
     moments: list[int] = []
     for index, window in enumerate(found):
         start_ms, end_ms = int(window.start_s * 1000), int(window.end_s * 1000)
-        elevation: float | None = None
-        light: str | None = None
-        if place is not None and asset.captured_at is not None:
-            when = asset.captured_at + timedelta(seconds=(window.start_s + window.end_s) / 2)
-            elevation = round(sun_position(when, place[0], place[1])[0], 2)
-            light = light_for(elevation, window.look)
+        elevation, light = window_sun(
+            asset.captured_at, place, window.start_s, window.end_s, window.look
+        )
         look = dict(window.look)
         if place is not None:
             look["located_by"] = place[2]

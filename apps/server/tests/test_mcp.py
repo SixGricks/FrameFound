@@ -247,6 +247,7 @@ async def test_the_tools_are_what_the_docs_promise(env: dict) -> None:
         "path_profiles",
         "get_media_files",
         "get_transcript",
+        "correct_transcript",
         "get_scenes",
         "build_rough_cut",
         "build_selects",
@@ -254,6 +255,11 @@ async def test_the_tools_are_what_the_docs_promise(env: dict) -> None:
         "find_shots",
         "contact_sheet",
         "recent_cuts",
+        # Bringing files in (framefound/mcp/ingest.py; test_mcp_scan.py).
+        "scan",
+        # What processing is doing (framefound/mcp/status.py;
+        # test_mcp_processing_status.py).
+        "processing_status",
     }
 
 
