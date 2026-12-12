@@ -82,11 +82,24 @@ def keep_segment(
 
 
 @dataclass(frozen=True)
+class Word:
+    """One spoken word and when it was said. `text` is as the recogniser
+    wrote it; glossary fixes are made to the segment's text, not here."""
+
+    start_s: float
+    end_s: float
+    text: str
+
+
+@dataclass(frozen=True)
 class SpeechSegment:
     start_s: float
     end_s: float
     text: str
     confidence: float | None = None
+    # Empty when the source has no word timing (an imported subtitle file,
+    # or an engine that does not give it).
+    words: tuple[Word, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,11 +112,24 @@ class TranscriptionResult:
 
 
 class TranscriptionProvider(Protocol):
-    def transcribe(self, source: Path) -> TranscriptionResult: ...
+    def transcribe(self, source: Path, hints: str | None = None) -> TranscriptionResult:
+        """`hints` is a line of names the speakers are likely to say (a
+        library's glossary); an engine that cannot use it ignores it."""
+        ...
 
 
 class TranscriptionUnavailable(RuntimeError):
     """The configured provider cannot run on this host/installation."""
+
+
+def _words(raw: object) -> tuple[Word, ...]:
+    found = []
+    for word in raw if isinstance(raw, list | tuple) else ():
+        text = str(getattr(word, "word", "")).strip()
+        start, end = getattr(word, "start", None), getattr(word, "end", None)
+        if text and start is not None and end is not None:
+            found.append(Word(start_s=float(start), end_s=max(float(start), float(end)), text=text))
+    return tuple(found)
 
 
 class FasterWhisperProvider:
@@ -137,26 +163,44 @@ class FasterWhisperProvider:
             )
         return self._model
 
-    def transcribe(self, source: Path) -> TranscriptionResult:
+    def transcribe(self, source: Path, hints: str | None = None) -> TranscriptionResult:
         model = self._load()
-        segments_iter, info = model.transcribe(  # type: ignore[attr-defined]
-            str(source),
+        options: dict[str, object] = {
             # Beam search is the accuracy Whisper is benchmarked at; on a CPU
             # it costs several times the greedy decode, so it is a GPU luxury.
-            beam_size=5 if self._device == "cuda" else 1,
+            "beam_size": 5 if self._device == "cuda" else 1,
             # Whisper invents dialogue from music beds and room tone. Silero
             # VAD skips non-speech audio outright, which both removes the
             # hallucinations and shortens the work (seen on stock music in a
             # real library).
-            vad_filter=True,
-            condition_on_previous_text=False,  # stops repetition loops
-        )
+            "vad_filter": True,
+            "condition_on_previous_text": False,  # stops repetition loops
+            # Each word's own start and end: selects and cuts are trimmed to
+            # the gap between words rather than to a cue's edge.
+            "word_timestamps": True,
+        }
+        if hints:
+            # The library's names. Given as hotwords rather than an initial
+            # prompt because a prompt is forgotten after the first 30 s
+            # window when the previous text is not carried forward, and
+            # hotwords are shown to the model again for every window.
+            options["hotwords"] = hints
+        try:
+            segments_iter, info = model.transcribe(str(source), **options)  # type: ignore[attr-defined]
+        except TypeError:
+            # A faster-whisper from before hotwords existed. The names then
+            # reach the first window only, which is better than not at all.
+            if "hotwords" not in options:
+                raise
+            options["initial_prompt"] = options.pop("hotwords")
+            segments_iter, info = model.transcribe(str(source), **options)  # type: ignore[attr-defined]
         segments = [
             SpeechSegment(
                 start_s=float(seg.start),
                 end_s=float(seg.end),
                 text=seg.text.strip(),
                 confidence=float(seg.avg_logprob) if seg.avg_logprob is not None else None,
+                words=_words(getattr(seg, "words", None)),
             )
             for seg in segments_iter
             if keep_segment(

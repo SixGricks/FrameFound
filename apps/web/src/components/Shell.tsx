@@ -59,7 +59,7 @@ const MANAGE = [
   { href: "/basemaps", label: "Basemaps", hint: "Offline maps, one file each" },
   { href: "/duplicates", label: "Duplicates", hint: "Reclaimable space" },
   { href: "/processing", label: "Processing", hint: "Queues and recent failures" },
-  { href: "/health", label: "System", hint: "Health and versions" },
+  { href: "/health", label: "System", hint: "Health, updates, ingest times" },
   { href: "/security", label: "Security", hint: "Access, 2FA, maps keys" },
 ];
 

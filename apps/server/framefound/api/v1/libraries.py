@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 
@@ -19,7 +19,7 @@ from framefound.auth import service as auth_service
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep, client_ip, require_admin
 from framefound.db.models import Asset, Library, PathMapping, Scan
 from framefound.local_models import availability
-from framefound.media import capture_time
+from framefound.media import capture_time, glossary
 from framefound.scanner import scan as scan_engine
 from framefound.scanner.paths import PathValidationError, relative_folder, validate_library_root
 from framefound.scanner.proxies import DEFAULT_PATTERN, ProxyPattern
@@ -101,6 +101,7 @@ _NO_NULL = {
     "proxy_pattern": 'Send "" to turn proxy pairing off.',
     "capture_time_rules": "Send {} for no rules.",
     "hot_folders": "Send [] to turn hot folders off.",
+    "glossary": "Send [] for an empty glossary.",
 }
 
 
@@ -146,6 +147,10 @@ class LibraryUpdate(BaseModel):
     hot_folders: list[str] | None = Field(default=None, max_length=20)
     # Where built timelines are written, relative to the root; "" clears it.
     output_folder: str | None = Field(default=None, max_length=1024)
+    # The names this library's people say: [{"term": ..., "heard_as": [...]}].
+    # Used the next time a file is transcribed; existing transcripts change
+    # only through `framefound ops glossary --apply`.
+    glossary: list[dict[str, Any]] | None = None
 
     @model_validator(mode="after")
     def _no_null_where_there_is_no_none(self) -> "LibraryUpdate":
@@ -177,6 +182,9 @@ class LibraryUpdate(BaseModel):
             problem = output_folder_problem(self.output_folder)
             if problem:
                 raise ValueError(problem)
+        if self.glossary is not None:
+            # BadGlossary is a ValueError: the reason becomes the 422.
+            self.glossary = [entry.stored() for entry in glossary.checked(self.glossary)]
         return self
 
 
@@ -203,6 +211,7 @@ class LibraryOut(BaseModel):
     capture_time_rules: dict[str, Any] = {}
     hot_folders: list[str] = []
     output_folder: str | None = None
+    glossary: list[dict[str, Any]] = []
 
     model_config = {"from_attributes": True}
 
@@ -351,6 +360,99 @@ async def _switch_looking(
         actor_user_id=actor,
         ip=client_ip(request),
         detail={"name": library.name, "on": on},
+    )
+
+
+class GlossaryEntryOut(BaseModel):
+    term: str
+    heard_as: list[str] = []
+
+
+class GlossaryLine(BaseModel):
+    at_ms: int
+    before: str
+    after: str
+
+
+class GlossaryFixes(BaseModel):
+    """What the saved glossary changes in the transcripts a library already
+    has: counted when `applied` is false, done when it is true."""
+
+    applied: bool
+    lines: int
+    files: int
+    # "Malik → Mallick": how many times.
+    counts: dict[str, int]
+    examples: list[GlossaryLine]
+
+
+class GlossaryFixRequest(BaseModel):
+    apply: bool = False
+
+
+@router.get(
+    "/{library_id}/glossary/suggestions",
+    response_model=list[GlossaryEntryOut],
+    dependencies=[require_admin],
+)
+async def glossary_suggestions(
+    library_id: uuid.UUID,
+    db: DbDep,
+    folders_under: str | None = Query(default=None, max_length=1024),
+) -> list[GlossaryEntryOut]:
+    """Names found for this library that are not in its glossary yet: the
+    list kept for it, the names on its lower-third graphics, and with
+    `folders_under` the folders directly inside that folder ("" for the
+    root). Nothing is saved; the page adds them to the form."""
+    from framefound.media import glossary_seed
+    from framefound.ops.glossary import suggestions
+
+    library = await _get_library(db, library_id)
+    under = None if folders_under is None else relative_folder(folders_under, "The folder", True)
+    found = await suggestions(db, library, under)
+    _, added = glossary_seed.merged(glossary.entries(library.glossary), found)
+    return [GlossaryEntryOut(term=e.term, heard_as=list(e.heard_as)) for e in added]
+
+
+@router.post(
+    "/{library_id}/glossary/fixes", response_model=GlossaryFixes, dependencies=[require_admin]
+)
+async def glossary_fixes(
+    library_id: uuid.UUID,
+    body: GlossaryFixRequest,
+    request: Request,
+    db: DbDep,
+    user: CurrentUser,
+) -> GlossaryFixes:
+    """Run the saved glossary over this library's existing transcripts.
+    Reports unless `apply` is true. What the recogniser wrote is kept beside
+    every line that changes."""
+    from framefound.media import transcript_fixes
+
+    library = await _get_library(db, library_id)
+    report = await transcript_fixes.apply_glossary(db, library, apply=body.apply)
+    if body.apply and report.segments:
+        await auth_service.audit(
+            db,
+            "glossary.applied",
+            actor_user_id=user.id,
+            ip=client_ip(request),
+            detail={
+                "library": library.name,
+                "lines_changed": report.segments,
+                "files_changed": report.files,
+            },
+        )
+        await db.commit()
+    return GlossaryFixes(
+        applied=body.apply,
+        lines=report.segments,
+        files=report.files,
+        counts=report.counts,
+        examples=[
+            GlossaryLine(at_ms=line.at_ms, before=line.before, after=line.after)
+            for line in report.examples
+        ],
     )
 
 

@@ -324,7 +324,12 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     """What the metadata stage hands to the stages after it."""
     queued: dict[str, list[str]] = {}
     for name in ("generate_derivatives", "generate_proxy", "transcribe_asset", "sample_frames"):
-        monkeypatch.setattr(getattr(task_module, name), "delay", queued.setdefault(name, []).append)
+        bucket = queued.setdefault(name, [])
+
+        def record(asset_id: str, _bucket: list[str] = bucket, **_how: object) -> None:
+            _bucket.append(asset_id)
+
+        monkeypatch.setattr(getattr(task_module, name), "delay", record)
     return queued
 
 
@@ -417,7 +422,10 @@ async def test_a_second_look_that_read_a_whole_file_clears_the_mark(
     await db.refresh(asset)
     assert (asset.damaged, asset.processing_status) == (None, "ready")
     assert sent["generate_derivatives"] == [str(asset.id)]
-    assert sent["sample_frames"] == [str(asset.id)]
+    # A video with a proxy to make is read once: frames and the transcript
+    # follow the proxy (test_single_read.py).
+    assert sent["generate_proxy"] == [str(asset.id)]
+    assert sent["sample_frames"] == []
 
 
 # --- a damaged file and the stages that only read its bytes -------------------

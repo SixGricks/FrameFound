@@ -157,7 +157,13 @@ user_corrected.
 ### `transcript_segments`
 transcript_id, start_ms, end_ms, text, speaker (nullable), confidence,
 embedding vector(768) HNSW, text_tsv GIN. This is the unit of
-"jump to 00:02:17" search results.
+"jump to 00:02:17" search results. Migration 0038 adds `words` (each
+word's `[start_ms, end_ms, text]` as the recogniser wrote it; null when
+the source gave no word timing) and `heard` (what the recogniser wrote,
+kept the first time `text` is changed by the glossary or by hand), and
+`transcripts.corrected_at` (set by a correction made by hand; such a
+transcript is not replaced by transcribing again). The library's
+`glossary` column holds the names: `[{"term", "heard_as": [...]}]`.
 
 ### `frames`
 asset_id, ts_ms, end_ts_ms, scene_number, thumb relative path, phash,

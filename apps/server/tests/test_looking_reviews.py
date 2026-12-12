@@ -1538,3 +1538,34 @@ async def test_the_estimate_comes_from_what_this_model_was_measured_doing(
             "are extra."
         ),
     }
+
+
+async def test_a_review_that_finishes_while_the_page_is_being_listed_is_shown_once(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing reads the active reviews, then the finished ones. A review
+    whose worker finished it between the two reads was in both, so the page
+    was handed the same review twice (seen in CI: the demo review ending as
+    the page asked)."""
+    from sqlalchemy import update
+
+    await _photo(env)
+    await _looker(env)
+    request = await _start(env)
+    settle = reviews._settle
+
+    async def then_the_worker_finishes(db: Any, one: Any, *jobs_: Any, **more: Any) -> None:
+        await settle(db, one, *jobs_, **more)
+        async with env["factory"]() as worker:
+            await worker.execute(
+                update(LookRequest)
+                .where(LookRequest.id == request.id)
+                .values(state="done", finished_at=DAY)
+            )
+            await worker.commit()
+
+    monkeypatch.setattr(reviews, "_settle", then_the_worker_finishes)
+    async with env["factory"]() as db:
+        body = await reviews.listing(db, DAY)
+        await db.commit()
+    assert [r["id"] for r in body["reviews"]] == [str(request.id)]

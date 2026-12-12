@@ -107,6 +107,29 @@ export interface Library {
   /** Where built timelines are written, relative to the root. null: the
    *  server's own choice, `_framefound`. */
   output_folder: string | null;
+  /** The names this library's people say. Speech recognition is given
+   *  them as hints, and known mis-hearings are put right in what it wrote.
+   *  Absent from a server older than the glossary. */
+  glossary?: GlossaryEntry[];
+}
+
+/** One name in a library's glossary. */
+export interface GlossaryEntry {
+  /** The right spelling. */
+  term: string;
+  /** Wrong spellings it has been heard as. */
+  heard_as?: string[];
+}
+
+/** What a glossary changes in the transcripts a library already has:
+ *  counted when `applied` is false, done when it is true. */
+export interface GlossaryFixes {
+  applied: boolean;
+  lines: number;
+  files: number;
+  /** "Malik → Mallick" -> how many times. */
+  counts: Record<string, number>;
+  examples: { at_ms: number; before: string; after: string }[];
 }
 
 /** A library's exceptions to its time zone (the server's
@@ -128,6 +151,7 @@ export interface LibraryPatch {
   capture_time_rules?: CaptureTimeRules;
   hot_folders?: string[];
   output_folder?: string;
+  glossary?: GlossaryEntry[];
 }
 
 export interface AssetSummary {
@@ -1183,6 +1207,66 @@ export interface HealthReport {
   data_dir_free_gb: number | null;
   volumes: VolumeStatus[];
   backup: BackupStatus;
+}
+
+/** Where this install stands against the latest release, and how the newest
+ *  update started from the System page went (api/v1/maintenance.py). */
+export interface UpdateReport {
+  standing: {
+    can_update: boolean;
+    why_not: string;
+    version: string;
+    commit: string;
+    behind: number;
+    changes: string[];
+    in_the_way: string[];
+    checked_at: string | null;
+    check_failed: string;
+  };
+  run: {
+    state: "none" | "running" | "succeeded" | "failed" | "stopped";
+    started_at: string | null;
+    finished_at: string | null;
+    from_commit: string;
+    to_commit: string;
+    log: string;
+  };
+  may_update: boolean;
+}
+
+export interface StageTimes {
+  stage: string;
+  label: string;
+  files: number;
+  median_s: number;
+  p95_s: number;
+  max_s: number;
+  total_s: number;
+  /** Footage length over time taken; null where length means nothing. */
+  times_real_time: number | null;
+  failed_attempts: number;
+  skipped_attempts: number;
+  slowest: Array<[string, number]>;
+}
+
+export interface IngestTimes {
+  library: string;
+  chosen: string;
+  files: number;
+  first_start: string | null;
+  last_finish: string | null;
+  workers: string[];
+  kinds: Array<{
+    kind: string;
+    files: number;
+    footage_s: number;
+    size_bytes: number;
+    stages: StageTimes[];
+    to_done_median_s: number | null;
+    to_done_p95_s: number | null;
+  }>;
+  not_found: string[];
+  still_running: number;
 }
 
 export interface SystemAlert {
@@ -3662,6 +3746,21 @@ export const api = {
 
   processing: () => request<ProcessingReport>("/system/processing"),
   health: () => request<HealthReport>("/system/health"),
+  updateStanding: () => request<UpdateReport>("/system/update"),
+  checkForUpdate: () => request<UpdateReport>("/system/update/check", { method: "POST" }),
+  startUpdate: () => request<UpdateReport>("/system/update", { method: "POST" }),
+  /** Names found for a library that its glossary does not have yet. */
+  glossarySuggestions: (libraryId: string) =>
+    request<GlossaryEntry[]>(`/libraries/${libraryId}/glossary/suggestions`),
+  /** What the saved glossary changes in existing transcripts; changes them
+   *  only when `apply` is true. */
+  glossaryFixes: (libraryId: string, apply: boolean) =>
+    request<GlossaryFixes>(`/libraries/${libraryId}/glossary/fixes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apply }),
+    }),
+  ingestTimes: (query: string) => request<IngestTimes>(`/system/ingest-times?${query}`),
   alerts: () => request<SystemAlert[]>("/system/alerts"),
 
   // The chat panel. Conversations are private to their owner: somebody

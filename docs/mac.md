@@ -200,6 +200,21 @@ Everything is in `~/FrameFound`:
 
 ## Updating
 
+From the web app: **Manage → System → FrameFound update**. *Check for
+updates* asks the release's server what is new and lists it; *Update* does
+what the command below does, after asking once. Both buttons are for
+administrators. The update restarts every service, the web app included,
+so the page says "FrameFound is restarting" for a few minutes and comes
+back by itself; what the update says as it runs is shown on the page and
+kept in `~/FrameFound/logs/update.log`. If it does not finish, the end of
+that log is on the page with the reason. The button is not offered when a
+file edited on this Mac is in the release's way (see below): that still
+needs the Terminal. On an install that was not made by `framefound
+install` (the containers), the section says how that install is updated
+and has no button.
+
+From Terminal:
+
 ```bash
 framefound update
 ```
@@ -651,6 +666,69 @@ it stored, and the next run asks only about what is left. Audit log:
 `frame_counts.filled`, with `count_not_kept` and, for a run cut short,
 `interrupted: true`.
 
+**`framefound ops glossary`** adds found names to a library's glossary and
+puts the transcripts it already has right. The same is on the web app, on
+the library's **Glossary** section (*Add found names*, *Check existing
+transcripts*, *Change these transcripts*); the command adds
+`--folders-under` and `--folder`.
+
+```bash
+framefound ops glossary --library GELCO                    # what the saved glossary would change
+framefound ops glossary --library GELCO --seed             # ... with the names found for GELCO added
+framefound ops glossary --library GELCO --seed --apply     # save the names and change the transcripts
+framefound ops glossary --library GELCO --seed --folders-under Courses
+```
+
+Without `--apply` nothing changes: the report lists the names it would
+add, then each spelling it would replace with a count, then a few lines
+before and after. `--seed` adds the list kept for the library, the names
+on its lower-third graphics (`Graphics/LT_*.png`) and, with
+`--folders-under`, the name of each folder directly inside that folder
+(a leading or trailing date is taken off). Names already in the glossary
+are left as they are. `--folder` keeps the transcript changes to files
+under one folder. What speech recognition wrote is kept beside every
+changed line, and transcripts that came from a subtitle file are not
+touched. Audit log: `glossary.applied`.
+
+**`framefound ops ingest_times`** says how long each ingest stage took on
+a batch of files: reading details, thumbnails, proxies, frames,
+transcription, shot analysis. The same report is on the web app
+at **Manage → System → Ingest times** (pick the library, a day or a
+folder, and *Show times*); the command adds the catalogued window and a
+list of files such as a sort log. It reads the start and finish times every
+job has recorded; it opens no file, queues nothing and changes nothing, so
+it can be run at any time, and run again after a change to compare.
+
+```bash
+framefound ops ingest_times --library GELCO --captured-on 2026-12-10
+framefound ops ingest_times --library GELCO --folder 'To Sort' --slowest 3
+framefound ops ingest_times --library GELCO \
+    --paths-file '/Volumes/GELCO/_sort-logs/_sort_log_2026-12-10.csv'
+```
+
+`framefound ops benchmark ingest …` is the same command.
+
+- **Choosing the batch.** `--captured-on` is one day in the library's
+  time zone; `--captured-after` and `--captured-before`, or
+  `--indexed-after` and `--indexed-before` (when the file was catalogued),
+  take a date or a time. `--folder` is a folder inside the library.
+  `--paths-file` is a list of files, one a line, or a sort log, whose `to`
+  column is read; files it names that are not in the catalogue under that
+  path are counted and the first few named.
+- **What is printed.** Videos, stills and sound files apart. For each
+  stage: how many files, the median, the p95, the slowest and the total.
+  For proxies, transcription and shot analysis on video, "x real time" is
+  the footage handled for each second of work (2.0x is twice as fast as
+  the footage plays). `--slowest N` names the N slowest files of each
+  stage. `--json` prints the same figures as JSON.
+- **Which run counts.** A file's newest successful run of a stage. Failed
+  and skipped attempts are counted beside it and not timed; jobs still
+  running are left out and said.
+- **What it cannot say.** A stage's time is the worker's time on the
+  file, not the wait in the queue: that shows in "Catalogued to last stage
+  done". Time spent reading the share and memory use are not recorded
+  anywhere, so they are not here.
+
 ## Bulk storage
 
 The Mac's own disk is small and shared with Adobe, so the large, rarely
@@ -782,13 +860,22 @@ FRAMEFOUND_MEDIA_WORKERS=1
 FRAMEFOUND_VISION_WORKERS=1
 ```
 
-Two accelerations are available and off until you choose them:
+Two accelerations:
 
-- **Hardware encoding for proxies.** Detected, but proxies stay on the CPU
-  encoder until the quality setting is chosen in `videotoolbox_proxy_args()`
-  (`apps/server/framefound/processing/ffmpeg.py`) — how proxies should look
-  is a choice, not a default to guess. `framefound doctor` says which
-  encoder is in use.
+- **Hardware encoding for proxies (on since 2026-12-12).** Proxies are made
+  on the media engine (`h264_videotoolbox`) at constant quality 60. The
+  number has not been judged on real footage: after the update, play a few
+  new proxies (an interview, a drone pass over trees) and compare their
+  size with older ones. To change it, set
+  `FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY` in `framefound.env` (1-100,
+  higher looks better and is bigger; `0` goes back to the CPU encoder) and
+  restart. Proxies already made are not remade. `framefound doctor` says
+  which encoder is in use.
+- **One read of each original.** The same ffmpeg run that makes a new
+  video's proxy writes its speech track to
+  `data/tmp/speech/<id>.wav` (about 2 MB a minute); transcription reads
+  that file and removes it, and frames are taken from the proxy. A track
+  nobody came for is removed after a week.
 - **CoreML for the vision models.** Run `framefound doctor --parity`; if it
   passes, set `FRAMEFOUND_ONNX_PROVIDER=coreml` and restart. The check is
   there because every vector already in the catalogue came from a CPU, and
