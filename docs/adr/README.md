@@ -32,3 +32,7 @@ deleted — superseded ADRs are marked as such.
 | [0023](0023-managed-model-runtimes.md) | Local AI models and the software that runs them managed from the UI (versioned runtimes, one model server, one gate, one lane) | Accepted |
 | [0024](0024-compare-measures-agreement-not-quality.md) | Compare measures agreement with decisions already made, not quality (counts with their denominators, a frozen sample and truth, the owner decides) | Accepted |
 | [0025](0025-capture-time-zones.md) | A capture time is placed by the file's own offset, else by what its camera is known to write, else as a wall clock in the library's time zone (rule kept on the asset; corrections by an ops tool that reports first) | Accepted |
+| [0026](0026-one-rule-for-every-kind-of-model.md) | One publisher rule, one licence check and one memory gate for every kind of model (speech-to-text, search and text-to-speech join the Looker and Editor) | Proposed |
+| [0027](0027-speech-to-text-engines.md) | Speech-to-text engines chosen in the UI; one transcript format; the graphics chip only when the memory budget has room | Proposed |
+| [0028](0028-search-model-switch-over.md) | A new search model is filled in beside the old one and switched to when complete, with a way back | Proposed |
+| [0029](0029-speaker-role-and-synthetic-audio.md) | A Speaker role for text-to-speech; generated audio is always marked synthetic; a cloned voice needs a stored consent note | Proposed |
