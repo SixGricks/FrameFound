@@ -190,8 +190,14 @@ def videotoolbox_proxy_args(height: int) -> list[str] | None:
     Proxies feed the browser player, contact sheets and the shot motion
     pass; Premiere's own proxies are separate files and unaffected.
     """
-    # TODO(operator): choose the media-engine settings for proxies.
-    return None
+    # Constant quality, as the December brief asks for proxies made on the
+    # media engine. The default of 60 is a middle value chosen to sit near
+    # CRF 23; it has not yet been looked at on real footage (docs/mac.md).
+    # FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY=0 goes back to the CPU encoder.
+    quality = get_settings().proxy_videotoolbox_quality
+    if quality <= 0:
+        return None
+    return ["-c:v", "h264_videotoolbox", "-q:v", str(min(quality, 100))]
 
 
 def extract_poster(src: Path, dst: Path, at_seconds: float, max_width: int = 1920) -> None:
@@ -312,8 +318,16 @@ def downscale_still(src: Path, dst: Path, max_edge: int) -> None:
         raise FfmpegError("The image could not be decoded")
 
 
-def transcode_proxy(src: Path, dst: Path, height: int = 1080) -> str:
-    """1080p (default) H.264+AAC faststart MP4 proxy. Returns the codec used."""
+def proxy_args(
+    src: Path, dst: Path, height: int = 1080, speech: Path | None = None, streams: int = 0
+) -> tuple[list[str], str]:
+    """ffmpeg argv for a proxy, and the codec it uses.
+
+    With `speech` and at least one audio stream, the same run also writes
+    the 16 kHz mono track transcription listens to (as speech_mix_args
+    makes it). An original on a network share is then read once for both,
+    where it used to be read through a second time for the transcript.
+    """
     scale = f"scale=-2:'min({height},ih)'"
     apple = videotoolbox_proxy_args(height) if videotoolbox_available() else None
     if nvenc_available():
@@ -325,31 +339,32 @@ def transcode_proxy(src: Path, dst: Path, height: int = 1080) -> str:
     else:
         codec_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
         codec = "libx264"
-    _run(
-        [
-            "ffmpeg",
-            "-y",
-            "-v",
-            "error",
-            "-i",
-            str(src),
-            "-vf",
-            scale,
-            *codec_args,
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-ac",
-            "2",
-            "-movflags",
-            "+faststart",
-            str(dst),
-        ],
-        PROXY_TIMEOUT_S,
-    )
+    argv = ["ffmpeg", "-y", "-v", "error", "-i", str(src)]
+    also_speech = speech is not None and streams >= 1
+    if also_speech and streams > 1:
+        inputs = "".join(f"[0:a:{i}]" for i in range(streams))
+        argv += ["-filter_complex", f"{inputs}{speech_mix(streams)}[speech]"]
+    if also_speech:
+        # Two outputs: each says which streams it takes. (One output keeps
+        # ffmpeg's own choice, as proxies have always been made.)
+        argv += ["-map", "0:v:0", "-map", "0:a:0"]
+    argv += ["-vf", scale, *codec_args]
+    argv += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ac", "2"]
+    argv += ["-movflags", "+faststart", str(dst)]
+    if also_speech:
+        argv += ["-map", "[speech]" if streams > 1 else "0:a:0", "-vn"]
+        argv += ["-ac", "1", "-ar", str(SPEECH_SAMPLE_RATE), "-c:a", "pcm_s16le"]
+        argv += ["-f", "wav", str(speech)]
+    return argv, codec
+
+
+def transcode_proxy(
+    src: Path, dst: Path, height: int = 1080, speech: Path | None = None, streams: int = 0
+) -> str:
+    """1080p (default) H.264+AAC faststart MP4 proxy. Returns the codec used.
+    `speech` and `streams`: see proxy_args."""
+    argv, codec = proxy_args(src, dst, height, speech, streams)
+    _run(argv, PROXY_TIMEOUT_S)
     return codec
 
 
@@ -404,6 +419,12 @@ def audio_stream_count(src: Path) -> int:
     return len(data.get("streams") or [])
 
 
+def speech_mix(streams: int) -> str:
+    """The filter that sums `streams` audio streams into one (see
+    speech_mix_args for why it is unnormalised and limited)."""
+    return f"amix=inputs={streams}:normalize=0,alimiter=limit=0.95:level=0"
+
+
 def speech_mix_args(src: Path, dst: Path, streams: int) -> list[str]:
     """ffmpeg argv: every audio stream of `src` mixed to 16 kHz mono WAV.
 
@@ -422,8 +443,7 @@ def speech_mix_args(src: Path, dst: Path, streams: int) -> list[str]:
         # added to itself goes past full scale and hard-clips in the s16 WAV
         # Whisper hears. The limiter, still in float, catches only those
         # peaks; level=0 stops it adding make-up gain to everything else.
-        mix = f"amix=inputs={streams}:normalize=0,alimiter=limit=0.95:level=0"
-        argv += ["-filter_complex", f"{inputs}{mix}[speech]"]
+        argv += ["-filter_complex", f"{inputs}{speech_mix(streams)}[speech]"]
         argv += ["-map", "[speech]"]
     else:
         argv += ["-map", "0:a:0"]

@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     whisper_model: str = "small"
     vision_model: str = "ViT-B-32/laion2b_s34b_b79k"
     proxy_resolution: int = 1080
+    # Proxies on a Mac's media engine (h264_videotoolbox) at this constant
+    # quality, 1-100, higher is better. 0 keeps proxies on the CPU encoder.
+    proxy_videotoolbox_quality: int = 60
     # Optional locally-built Blackmagic RAW decoder (docker-compose.braw.yml).
     braw_decoder: Path = Path("/opt/braw/braw-decode")
     # Per-invocation CPU budget for media tools. Small hosts must leave cores

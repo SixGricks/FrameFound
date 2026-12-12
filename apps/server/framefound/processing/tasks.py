@@ -23,7 +23,11 @@ Stage chain: extract_metadata -> generate_derivatives + generate_proxy
 (+ sample_frames for video); generate_derivatives -> sample_frames for
 stills, whose one frame is their thumbnail; sample_frames -> embed_frames +
 detect_faces; generate_proxy -> analyze_motion (shot windows, from the
-proxy); embed_frames and analyze_motion -> describe_shots once a video has
+proxy). A new video with a proxy to make is read once: extract_metadata
+queues only generate_derivatives + generate_proxy(chain=True), and that
+proxy pass queues sample_frames and transcribe_asset when it ends, to read
+the proxy and the speech track it wrote; embed_frames and analyze_motion
+-> describe_shots once a video has
 both windows and vectors. Anything the chain drops, the scanner's maintenance sweep
 re-queues. Every task is idempotent; each execution writes a Job history row (the
 processing dashboard's data source). Each task run creates and disposes its
@@ -335,19 +339,37 @@ async def _extract(db: AsyncSession, asset: Asset, library: Library, path: Path)
     # maintenance sweep finds any asset left without its visuals.
     try:
         generate_derivatives.delay(str(asset.id))
+        if reads_once(asset, library):
+            # Frames and the transcript wait for the proxy and are made from
+            # what it leaves on local disk (_proxy). Queued beside it, each
+            # read the whole original over the share for itself.
+            generate_proxy.delay(str(asset.id), chain=True)
+            return
         if asset.media_type == "video" and library.generate_proxies:
             generate_proxy.delay(str(asset.id))
-        has_audio = asset.media_type == "audio" or asset.audio_codec is not None
-        if has_audio and library.transcribe_enabled:
-            transcribe_asset.delay(str(asset.id))
-        # Video is sampled straight from the file. Stills are sampled too (one
-        # frame at ts=0, so stills and motion share one vector table — see
-        # docs/data-model.md §frames), but from their thumbnail, so they are
-        # chained after derivatives in _visuals rather than raced against them.
-        if asset.media_type == "video":
-            sample_frames.delay(str(asset.id))
+        _queue_frames_and_words(asset, library)
     except Exception:
         log.warning("metadata.enqueue_failed", asset_id=str(asset.id), exc_info=True)
+
+
+def reads_once(asset: Asset, library: Library) -> bool:
+    """Whether this file's proxy pass is the one read of the original, with
+    frames and the transcript made afterwards from local files. Not for
+    Blackmagic RAW, which gets no proxy."""
+    return asset.media_type == "video" and library.generate_proxies and asset.extension != "braw"
+
+
+def _queue_frames_and_words(asset: Asset, library: Library) -> None:
+    has_audio = asset.media_type == "audio" or asset.audio_codec is not None
+    if has_audio and library.transcribe_enabled:
+        transcribe_asset.delay(str(asset.id))
+    # Video is sampled from its proxy when there is one, else straight from
+    # the file. Stills are sampled too (one frame at ts=0, so stills and
+    # motion share one vector table — see docs/data-model.md §frames), but
+    # from their thumbnail, so they are chained after derivatives in _visuals
+    # rather than raced against them.
+    if asset.media_type == "video":
+        sample_frames.delay(str(asset.id))
 
 
 async def _visuals(db: AsyncSession, asset: Asset, library: Library, path: Path) -> None:
@@ -367,14 +389,42 @@ class ProcessingPaused(Exception):
 
 
 async def _proxy(
-    db: AsyncSession, asset: Asset, library: Library, path: Path, requested: bool = False
+    db: AsyncSession,
+    asset: Asset,
+    library: Library,
+    path: Path,
+    requested: bool = False,
+    chain: bool = False,
 ) -> None:
     # Re-checked at run time so disabling proxies on a library immediately
     # no-ops any jobs already sitting in the queue — unless this proxy was
     # asked for by name (the shot backfill, for a course being edited).
     if asset.media_type != "video" or not (library.generate_proxies or requested):
+        if chain:  # switched off while this waited: the rest of ingest still runs
+            _queue_frames_and_words(asset, library)
         return
-    await deriv.generate_video_proxy(db, get_settings().data_dir, asset, library, path)
+    # `chain` is set only by the ingest of a new file (_extract): this pass
+    # is then the one read of the original, and it also writes the speech
+    # track. A proxy remade later must do neither, or the file would be
+    # transcribed twice. If this raises, the task retries and the chain
+    # waits; a file that never gets here is picked up by the scanner's sweep.
+    try:
+        await deriv.generate_video_proxy(
+            db, get_settings().data_dir, asset, library, path, speech=chain
+        )
+    except deriv.OutOfSpace:
+        # No room for a proxy is not retried (the task ends quietly), so the
+        # rest of ingest must not wait for one.
+        if chain:
+            _queue_frames_and_words(asset, library)
+        raise
+    if chain:
+        # Whether or not the proxy was made (a codec ffmpeg lacks is recorded,
+        # not raised): without it these read the original, as they always could.
+        try:
+            _queue_frames_and_words(asset, library)
+        except Exception:
+            log.warning("proxy.enqueue_failed", asset_id=str(asset.id), exc_info=True)
     # The motion analysis reads only the proxy, so it follows the proxy.
     from framefound.processing import shots
 
@@ -397,6 +447,21 @@ async def _transcribe_audio(
     from framefound.processing import ffmpeg
 
     provider = get_transcription_provider()
+    # The proxy pass left this file's speech track on local disk: every
+    # audio stream already mixed, and nothing to fetch from the share.
+    ready = deriv.speech_path(get_settings().data_dir, asset.id)
+    if ready.is_file():
+        try:
+            result = await asyncio.to_thread(provider.transcribe, ready, hints)
+        except Exception:
+            # Unreadable (a worker stopped mid-write on an older run): fall
+            # through to the original, and do not meet this file again.
+            log.warning("transcript.local_audio_unreadable", asset_id=str(asset.id), exc_info=True)
+            ready.unlink(missing_ok=True)
+        else:
+            ready.unlink(missing_ok=True)
+            log.info("transcript.from_local_audio", asset_id=str(asset.id))
+            return result
     streams = await asyncio.to_thread(ffmpeg.audio_stream_count, path)
     if streams <= 1:
         return await asyncio.to_thread(provider.transcribe, path, hints)
@@ -431,6 +496,7 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
         # Somebody put these words right by hand. Listening again would
         # throw that away, so the transcript stays as they left it.
         log.info("transcript.kept_corrected", asset_id=str(asset.id))
+        deriv.speech_path(get_settings().data_dir, asset.id).unlink(missing_ok=True)
         return
 
     # A hand-authored sidecar beats ASR: import it and skip transcription.
@@ -442,6 +508,7 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
         result = await asyncio.to_thread(import_sidecar, sidecar)
         if result is not None:
             log.info("transcript.sidecar_imported", asset_id=str(asset.id), file=sidecar.name)
+            deriv.speech_path(get_settings().data_dir, asset.id).unlink(missing_ok=True)
     if result is None:
         result = await _transcribe_audio(asset, path, glossary.hints(names))
         # Known mis-hearings put right. A subtitle file somebody wrote is
@@ -559,9 +626,11 @@ def generate_derivatives(asset_id: str) -> None:
     retry_backoff=True,
     retry_kwargs={"max_retries": 2},
 )
-def generate_proxy(asset_id: str, requested: bool = False) -> None:
+def generate_proxy(asset_id: str, requested: bool = False, chain: bool = False) -> None:
     """Browser-playable H.264 proxy for one video asset (idempotent).
-    `requested` makes one even where the library has proxies switched off."""
+    `requested` makes one even where the library has proxies switched off.
+    `chain` marks the ingest of a new file: the same read of the original
+    also writes the speech track, and frames and transcription follow it."""
     import functools
 
     try:
@@ -569,7 +638,7 @@ def generate_proxy(asset_id: str, requested: bool = False) -> None:
             _with_asset(
                 "generate_proxy",
                 uuid.UUID(asset_id),
-                functools.partial(_proxy, requested=requested),
+                functools.partial(_proxy, requested=requested, chain=chain),
             )
         )
     except deriv.OutOfSpace as exc:  # low disk, or the proxy store is away

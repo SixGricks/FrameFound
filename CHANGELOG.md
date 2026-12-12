@@ -7,6 +7,20 @@ versioning: [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added (2026-12-12) — December fixes, phase 2: speed and transcripts (in progress)
+- **One read of each original.** A new video on the share was read three
+  times: for its proxy, for its transcript and for its frames. The proxy
+  pass now also writes the 16 kHz speech track (every audio stream mixed,
+  sample for sample what the separate extraction made), and frames and
+  transcription run after it from files on this machine. Only the ingest
+  of a new file does this: a proxy remade by a sweep, by Reprocess or for
+  shot analysis writes no speech track and queues nothing. If no proxy is
+  made (no room, proxies switched off, a codec ffmpeg lacks) frames and
+  transcription read the original, as before. Blackmagic RAW, sound files
+  and libraries without proxies are queued as before.
+- **Proxies on the Mac's media engine.** `h264_videotoolbox` at constant
+  quality 60 (`FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY`, 1-100; 0 keeps the
+  CPU encoder). Until now the media engine was detected and not used.
+  NVIDIA and CPU proxies are unchanged.
 - **`framefound ops ingest_times`** (also `framefound ops benchmark
   ingest`): how long each ingest stage took on a batch of files, by
   library, folder, capture day, catalogued window or a list of files such

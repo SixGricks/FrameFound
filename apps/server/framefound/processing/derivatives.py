@@ -178,6 +178,38 @@ def _abs(data_dir: Path, derivative: Derivative) -> Path:
     return path
 
 
+def speech_path(data_dir: Path, asset_id: uuid.UUID) -> Path:
+    """Where a video's 16 kHz speech track waits between the proxy pass that
+    wrote it and the transcription that reads and then removes it."""
+    return data_dir / "tmp" / "speech" / f"{asset_id}.wav"
+
+
+SPEECH_KEPT_S = 7 * 24 * 3600
+
+
+def drop_stale_speech(folder: Path, now: float | None = None) -> int:
+    """Remove speech tracks nobody came for: transcription was switched off
+    in between, or runs on another machine that reads the original itself.
+    These are scratch files this program wrote; a week is far longer than
+    any queue. Returns how many went."""
+    import time
+
+    cutoff = (time.time() if now is None else now) - SPEECH_KEPT_S
+    gone = 0
+    try:
+        waiting = list(folder.iterdir())
+    except OSError:
+        return 0
+    for path in waiting:
+        try:
+            if path.suffix in (".wav", ".part") and path.stat().st_mtime < cutoff:
+                path.unlink()
+                gone += 1
+        except OSError:
+            continue
+    return gone
+
+
 def is_sound_only(asset: Asset) -> bool:
     """A file catalogued as video by its name that holds sound and no
     picture: a voice memo saved as .mp4, a sound-only .mov. Said only when
@@ -287,8 +319,15 @@ async def generate_visuals(db: AsyncSession, data_dir: Path, asset: Asset, sourc
 
 
 async def generate_video_proxy(
-    db: AsyncSession, data_dir: Path, asset: Asset, library: Library, source: Path
+    db: AsyncSession,
+    data_dir: Path,
+    asset: Asset,
+    library: Library,
+    source: Path,
+    speech: bool = False,
 ) -> None:
+    """`speech` also writes the file's 16 kHz speech track (speech_path) in
+    the same run, for the transcription that follows a new file's proxy."""
     import asyncio
 
     # Before the row is touched: a store that is away must not turn a ready
@@ -301,10 +340,26 @@ async def generate_video_proxy(
         # Full-clip BRAW decode on CPU is impractical; revisit in the GPU phase.
         await _fail(db, derivative, "BRAW proxies arrive with the GPU upgrade")
         return
+    # The same read of the original also writes the track transcription
+    # listens to, so the file is not fetched a second time for its words.
+    wav: Path | None = None
+    streams = 0
+    if speech and library.transcribe_enabled and asset.audio_codec is not None:
+        streams = await asyncio.to_thread(ffmpeg.audio_stream_count, source)
+        if streams >= 1:
+            wav = speech_path(data_dir, asset.id)
+            wav.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(drop_stale_speech, wav.parent)
+    making = wav.with_name(wav.name + ".part") if wav is not None else None
     try:
         codec = await asyncio.to_thread(
-            ffmpeg.transcode_proxy, source, target, library.proxy_resolution
+            ffmpeg.transcode_proxy, source, target, library.proxy_resolution, making, streams
         )
+        if making is not None and wav is not None:
+            if making.is_file() and making.stat().st_size > 0:
+                making.replace(wav)
+            else:
+                making.unlink(missing_ok=True)
         placed = stores.derivative_path(data_dir, derivative.relative_path)
         if placed != target:
             # A transcode can run for hours, and proxies were moved to another
@@ -319,3 +374,8 @@ async def generate_video_proxy(
         log.info("proxy.generated", asset_id=str(asset.id), codec=codec)
     except ffmpeg.FfmpegError as err:
         await _fail(db, derivative, str(err))
+    finally:
+        # Half a speech track (ffmpeg failed, ran out of time, was stopped)
+        # is never left where transcription would take it for a whole one.
+        if making is not None:
+            making.unlink(missing_ok=True)
