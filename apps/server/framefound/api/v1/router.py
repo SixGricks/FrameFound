@@ -22,6 +22,7 @@ from framefound.api.v1.listings import router as listings_router
 from framefound.api.v1.local_models import router as local_models_router
 from framefound.api.v1.local_models_compare import router as local_models_compare_router
 from framefound.api.v1.looks import router as looks_router
+from framefound.api.v1.maintenance import router as maintenance_router
 from framefound.api.v1.media import router as media_router
 from framefound.api.v1.panel import router as panel_router
 from framefound.api.v1.people import router as people_router
@@ -64,6 +65,7 @@ api_v1.include_router(clip_looks_router)
 api_v1.include_router(listing_suggestions_router)
 api_v1.include_router(cuts_router)
 api_v1.include_router(looks_router)
+api_v1.include_router(maintenance_router)
 
 
 class SystemInfo(BaseModel):

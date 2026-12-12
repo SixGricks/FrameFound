@@ -1366,7 +1366,11 @@ async def listing(db: AsyncSession, now: datetime, recent: int = 20) -> dict[str
             .execution_options(populate_existing=True)
         )
     ).all()
-    shown_requests = [*still, *finished]
+    # A review its worker finished between the two reads above is in both:
+    # read as active, then found finished (and the row refreshed in place).
+    # It is shown once, where it was first read.
+    already = {r.id for r in still}
+    shown_requests = [*still, *(r for r in finished if r.id not in already)]
     seen = await _lookup(db, shown_requests)
     reviews = [await _review_out(db, r, by_id, seen, now) for r in shown_requests]
     looker = None if seen.looker_id is None else await registry.get_model(db, seen.looker_id)
