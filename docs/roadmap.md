@@ -111,7 +111,8 @@ the setting below exists, since the choice moves to the page.
   re-embed runs in the background, overnight first, into a new vector
   column for that model family. The old index keeps answering until the
   new one is complete; then search switches over, and the old column is
-  kept so there is a way back. Tag prototypes and anything else stored as
+  kept so there is a way back. Going back first fills the old column for
+  files added since, and switches only when it is complete. Tag prototypes and anything else stored as
   a CLIP vector are rebuilt as part of the same switch.
 
 **3. Text-to-speech (new)** (ADR-0029). *Size: large; four pull requests

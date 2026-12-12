@@ -33,8 +33,17 @@ compared.
   search and tagging read the new column. New files are embedded with
   both models while filling, and with the active one after.
 - **A way back.** The old column and its index are kept after the switch
-  until the owner removes them from the page; switching back is the same
-  button. Nothing is dropped by a migration.
+  until the owner removes them from the page. Files that arrive after the
+  switch are embedded by the active model only, so the old column falls
+  behind; the page shows by how many files. Switching back therefore goes
+  through the same states as switching forward: the old column is first
+  filled for what it is missing (*Filling*, then *Ready*), and only then
+  does search read it. It is never switched to while incomplete, because
+  a frame without a vector in the column being read does not appear in
+  search at all. An owner who wants an instant way back for a trial
+  period can choose "keep both up to date" at the switch, which embeds
+  new files with both models until they turn it off. Nothing is dropped
+  by a migration.
 - **Search never mixes models.** A query is embedded by the active
   model's text side and compared only with that model's column.
 - ONNX Runtime stays the default runtime, with the CoreML provider on
@@ -60,3 +69,6 @@ compared.
   count them.
 - The owner can compare the two in the page before switching, on their
   own searches.
+- The way back is quick only while both models are kept up to date,
+  which costs twice the embedding time for new files; otherwise it takes
+  as long as the files added since the switch take to embed.
