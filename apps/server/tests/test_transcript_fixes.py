@@ -172,6 +172,28 @@ async def test_a_correction_reports_first_and_changes_only_when_applied(
     assert "Mallick and Cory were there." in _vtt(env, subtitle)
 
 
+async def test_a_correction_of_capitals_alone_is_made(
+    env: dict,  # noqa: F811
+    listener: Listener,
+) -> None:
+    """ "malik" to "MALIK": the words differ only in their capitals, which is
+    the whole correction. It used to be reported as nothing to change."""
+    await _transcribe(env)
+    async with env["factory"]() as db:
+        asset = await db.get(Asset, env["asset_id"])
+        report = await transcript_fixes.correct(db, asset, "malik", "MALIK", apply=True)
+    assert (report.applied, report.segments) == (True, 2)
+    transcript = await _stored(env)
+    assert transcript.segments[1].text == "Andrew MALIK runs the crew."
+    assert transcript.segments[1].heard == "Andrew Malik runs the crew."
+
+    # Already spelled that way: nothing to do, and nothing reported.
+    async with env["factory"]() as db:
+        asset = await db.get(Asset, env["asset_id"])
+        report = await transcript_fixes.correct(db, asset, "malik", "MALIK", apply=True)
+    assert report.segments == 0
+
+
 async def test_a_second_correction_keeps_the_first_thing_heard(
     env: dict,  # noqa: F811
     listener: Listener,

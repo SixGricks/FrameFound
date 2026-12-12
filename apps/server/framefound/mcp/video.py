@@ -751,7 +751,7 @@ def register(server: MCPServer) -> None:
         change and shows a few; call again with apply=true to make the
         change. at_s narrows it to the cue being said at that second.
         remember=true also adds the pair to the library's glossary so later
-        files are spelled right. What was heard is kept, and a corrected
+        files are spelled right (administrators only). What was heard is kept, and a corrected
         transcript is not replaced by a later re-transcription. Needs the
         'tag' scope."""
         who = principal()
@@ -759,6 +759,13 @@ def register(server: MCPServer) -> None:
             raise ToolError(
                 "This token cannot change transcripts. Create one on the Security page "
                 "with the 'tag' scope (and not for a read-only account)."
+            )
+        if remember and who.role != "admin":
+            # The glossary is a library setting: as on the library page and
+            # in the API, only an administrator changes it.
+            raise ToolError(
+                "Only an administrator can add to a library's glossary. "
+                "Call again without remember to correct this file alone."
             )
         async with open_session() as db:
             asset = await _asset(db, id)
