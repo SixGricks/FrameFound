@@ -17,6 +17,13 @@ versioning: [Semantic Versioning](https://semver.org/).
   made (no room, proxies switched off, a codec ffmpeg lacks) frames and
   transcription read the original, as before. Blackmagic RAW, sound files
   and libraries without proxies are queued as before.
+- **New footage first.** A file in one of its library's hot folders (`To
+  Sort` unless changed) or in a folder named `Interview` has its proxy,
+  frames, transcript and every later stage queued ahead of ordinary work.
+  It jumps the queue only: nothing running is stopped, and nothing starts
+  before a worker is free. Each queue is now several Redis lists, one per
+  priority step; the System page, the scanner's "is this queue busy" guard
+  and the Looker's wait for copies count all of them.
 - **Proxies on the Mac's media engine.** `h264_videotoolbox` at constant
   quality 60 (`FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY`, 1-100; 0 keeps the
   CPU encoder). Until now the media engine was detected and not used.

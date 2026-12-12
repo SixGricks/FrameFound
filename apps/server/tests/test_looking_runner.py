@@ -1656,8 +1656,10 @@ class _Broker:
         self.waiting = waiting
         self.handed_out = handed_out
 
-    def llen(self, _name: str) -> int:
-        return self.waiting
+    def llen(self, name: str) -> int:
+        # Ordinary work waits on the queue's list for its priority step, not
+        # on the plain name; a count that reads one list misses it.
+        return self.waiting if name.endswith("\x06\x166") else 0
 
     def hvals(self, name: str) -> list[bytes]:
         assert name == "unacked"  # kombu's name for it

@@ -239,10 +239,30 @@ engine at constant quality.
   read on the Mac (Manage → System → Ingest times) before this is
   installed.
 
+### 2026-12-12 — Built: new footage first (phase 2, part 4)
+
+Files in a library's hot folders, and in any folder named `Interview`,
+are worked on ahead of everything else waiting in the same queue. The
+metadata stage marks them; each stage passes the mark to the stages it
+starts. Ordinary work is sent one priority step behind, and the broker
+hands a worker the earlier step first.
+
+- Checked against a real Redis through Celery: three ordinary jobs queued
+  first, then a hot one and one started by a hot job; the worker received
+  the last two first. Celery's own "inherit the parent's priority" setting
+  does not work once a default priority is set, so FrameFound does it.
+- The metadata stage itself is not moved up (it is what finds out where
+  the file is). It is seconds per file; behind a first scan of a large
+  library a new file would still wait for it.
+- The folder names are fixed (`Interview`, `Interviews`, any capitals).
+  Making them a library setting is small if another name is wanted.
+- The Looker's ingest job is one job per library and is not reordered by
+  this. Not run on the Mac.
+
 **Still to build in Phase 2:** the choice of processor or graphics chip
 and of model (the MLX engine), the benchmark on the operator's own clips,
-loudness for each segment with selects trimmed to word gaps, hot-folder
-files worked on first, and fewer Looker calls for near-identical frames.
+loudness for each segment with selects trimmed to word gaps, and fewer
+Looker calls for near-identical frames.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

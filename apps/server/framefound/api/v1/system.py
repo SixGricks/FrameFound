@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound import __version__
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep
+from framefound.celery_app import queue_keys
 from framefound.config import Settings
 from framefound.db.models import Asset, Derivative, Job, Library, catalogued
 from framefound.local_models import availability as local_ai_availability
@@ -549,7 +550,9 @@ async def queue_depths(db: AsyncSession, settings: Settings) -> dict[str, int]:
         )
         try:
             for queue_name in QUEUES:
-                depths[queue_name] = int(await client.llen(queue_name))
+                depths[queue_name] = 0
+                for key in queue_keys(queue_name):  # one list per priority step
+                    depths[queue_name] += int(await client.llen(key))
         finally:
             await client.aclose()
     except Exception:

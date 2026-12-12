@@ -406,6 +406,10 @@ of its own.
 > **Status (2026-12-11):** built and tested on Linux with stand-in files.
 > None of this section has run on a Mac or against a share.
 
+**New footage is worked on first.** A file in a hot folder, or in any
+folder named **Interview**, has its proxy, frames and transcript made
+ahead of whatever else is waiting. Jobs already running finish first.
+
 **New footage arrives by itself.** Each library has **hot folders**: the
 folders new footage is copied into, **To Sort** unless the library's
 settings say otherwise (Libraries → the library → **Time zone and

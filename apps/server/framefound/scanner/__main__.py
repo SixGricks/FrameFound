@@ -469,7 +469,12 @@ async def _queue_busy(name: str) -> bool:
             get_settings().redis_url, socket_connect_timeout=2
         )
         try:
-            return int(await client.llen(name)) > 0
+            from framefound.celery_app import queue_keys
+
+            for key in queue_keys(name):  # one list per priority step
+                if int(await client.llen(key)) > 0:
+                    return True
+            return False
         finally:
             await client.aclose()
     except Exception:
