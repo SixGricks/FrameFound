@@ -40,6 +40,10 @@ from framefound.processing import tasks as task_module
         ("Bent Creek/2026/Interview/MVI_5219.MP4", ["To Sort"], True),
         ("Bent Creek/2026/interviews/b.wav", [], True),
         ("Bent Creek/2026/Drone/DJI_0001.MP4", ["To Sort"], False),
+        # Found by the scanner whatever its capitals or accent composition
+        # (scan.find_folder), so first in line on the same terms.
+        ("To Sort/clip.mov", ["to sort"], True),
+        ("Caf\u00e9 Shoot/clip.mov", ["Cafe\u0301 shoot"], True),
         ("To Sort Old/clip.mp4", ["To Sort"], False),  # a longer name, not that folder
         ("Interview.mp4", ["To Sort"], False),  # a file, not a folder
         ("Bent Creek/Interview notes/clip.mp4", [], False),
