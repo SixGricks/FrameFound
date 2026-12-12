@@ -84,7 +84,8 @@ decide, and decide_tag records their answer when they give it to you in chat.
 
 Making a video from the footage: search_media (media_type "video") finds clips by
 what they show, what was said and their tags; get_transcript gives every timed cue
-so a quote is cut on its words; get_scenes gives each shot's start and end. To see
+so a quote is cut on its words (a name it spells wrongly is put right with
+correct_transcript, which reports first); get_scenes gives each shot's start and end. To see
 a moment of a video — a scene's frame_ms, or a search hit's at_ms — call
 view_media(id, ts_ms=...); it returns the nearest sampled frame as a picture. The
 signed links in results are for the person to open; you cannot fetch them.

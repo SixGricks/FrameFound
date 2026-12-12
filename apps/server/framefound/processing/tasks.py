@@ -385,9 +385,12 @@ async def _proxy(
             log.warning("proxy.motion_enqueue_failed", asset_id=str(asset.id), exc_info=True)
 
 
-async def _transcribe_audio(asset: Asset, path: Path) -> "TranscriptionResult":
+async def _transcribe_audio(
+    asset: Asset, path: Path, hints: str | None = None
+) -> "TranscriptionResult":
     """Run speech recognition, mixing every audio stream first when there
-    are several (Whisper alone hears stream 0 — see speech_mix_args)."""
+    are several (Whisper alone hears stream 0 — see speech_mix_args).
+    `hints` is the library's glossary as a line of names."""
     import tempfile
 
     from framefound.ai.transcription import get_transcription_provider
@@ -396,20 +399,23 @@ async def _transcribe_audio(asset: Asset, path: Path) -> "TranscriptionResult":
     provider = get_transcription_provider()
     streams = await asyncio.to_thread(ffmpeg.audio_stream_count, path)
     if streams <= 1:
-        return await asyncio.to_thread(provider.transcribe, path)
+        return await asyncio.to_thread(provider.transcribe, path, hints)
     scratch = get_settings().data_dir / "tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as work:
         mixed = Path(work) / f"{asset.id}.wav"
         await asyncio.to_thread(ffmpeg.extract_speech_audio, path, mixed, streams)
         log.info("transcript.mixed_streams", asset_id=str(asset.id), streams=streams)
-        return await asyncio.to_thread(provider.transcribe, mixed)
+        return await asyncio.to_thread(provider.transcribe, mixed, hints)
 
 
 async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Path) -> None:
+    from dataclasses import replace
+
     from sqlalchemy import delete, select
 
     from framefound.db.models import Derivative, Transcript, TranscriptSegment
+    from framefound.media import glossary
     from framefound.media.subtitles import build_vtt, find_sidecar, import_sidecar
 
     if not library.transcribe_enabled:
@@ -418,7 +424,18 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
     if not has_audio:
         return
 
+    existing = (
+        await db.execute(select(Transcript).where(Transcript.asset_id == asset.id))
+    ).scalar_one_or_none()
+    if existing is not None and existing.corrected_at is not None:
+        # Somebody put these words right by hand. Listening again would
+        # throw that away, so the transcript stays as they left it.
+        log.info("transcript.kept_corrected", asset_id=str(asset.id))
+        return
+
     # A hand-authored sidecar beats ASR: import it and skip transcription.
+    names = glossary.entries(library.glossary)
+    heard: dict[int, str] = {}
     result = None
     sidecar = await asyncio.to_thread(find_sidecar, path)
     if sidecar is not None:
@@ -426,11 +443,20 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
         if result is not None:
             log.info("transcript.sidecar_imported", asset_id=str(asset.id), file=sidecar.name)
     if result is None:
-        result = await _transcribe_audio(asset, path)
+        result = await _transcribe_audio(asset, path, glossary.hints(names))
+        # Known mis-hearings put right. A subtitle file somebody wrote is
+        # left exactly as they wrote it.
+        fixed = []
+        for index, seg in enumerate(result.segments):
+            text, changes = glossary.fix(seg.text, names)
+            if changes:
+                heard[index] = seg.text
+                seg = replace(seg, text=text)
+            fixed.append(seg)
+        if heard:
+            result = replace(result, segments=fixed)
+            log.info("transcript.glossary_fixed", asset_id=str(asset.id), segments=len(heard))
 
-    existing = (
-        await db.execute(select(Transcript).where(Transcript.asset_id == asset.id))
-    ).scalar_one_or_none()
     version = 1
     if existing is not None:
         version = existing.version + 1
@@ -451,7 +477,7 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
     )
     db.add(transcript)
     await db.flush()
-    for seg in result.segments:
+    for index, seg in enumerate(result.segments):
         db.add(
             TranscriptSegment(
                 transcript_id=transcript.id,
@@ -459,6 +485,9 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
                 end_ms=int(seg.end_s * 1000),
                 text=seg.text,
                 confidence=seg.confidence,
+                words=[[int(w.start_s * 1000), int(w.end_s * 1000), w.text] for w in seg.words]
+                or None,
+                heard=heard.get(index),
             )
         )
 

@@ -666,6 +666,30 @@ it stored, and the next run asks only about what is left. Audit log:
 `frame_counts.filled`, with `count_not_kept` and, for a run cut short,
 `interrupted: true`.
 
+**`framefound ops glossary`** adds found names to a library's glossary and
+puts the transcripts it already has right. The same is on the web app, on
+the library's **Glossary** section (*Add found names*, *Check existing
+transcripts*, *Change these transcripts*); the command adds
+`--folders-under` and `--folder`.
+
+```bash
+framefound ops glossary --library GELCO                    # what the saved glossary would change
+framefound ops glossary --library GELCO --seed             # ... with the names found for GELCO added
+framefound ops glossary --library GELCO --seed --apply     # save the names and change the transcripts
+framefound ops glossary --library GELCO --seed --folders-under Courses
+```
+
+Without `--apply` nothing changes: the report lists the names it would
+add, then each spelling it would replace with a count, then a few lines
+before and after. `--seed` adds the list kept for the library, the names
+on its lower-third graphics (`Graphics/LT_*.png`) and, with
+`--folders-under`, the name of each folder directly inside that folder
+(a leading or trailing date is taken off). Names already in the glossary
+are left as they are. `--folder` keeps the transcript changes to files
+under one folder. What speech recognition wrote is kept beside every
+changed line, and transcripts that came from a subtitle file are not
+touched. Audit log: `glossary.applied`.
+
 **`framefound ops ingest_times`** says how long each ingest stage took on
 a batch of files: reading details, thumbnails, proxies, frames,
 transcription, shot analysis. The same report is on the web app

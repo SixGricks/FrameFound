@@ -247,6 +247,7 @@ async def test_the_tools_are_what_the_docs_promise(env: dict) -> None:
         "path_profiles",
         "get_media_files",
         "get_transcript",
+        "correct_transcript",
         "get_scenes",
         "build_rough_cut",
         "build_selects",

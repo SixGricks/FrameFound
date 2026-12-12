@@ -27,6 +27,34 @@ versioning: [Semantic Versioning](https://semver.org/).
   tables on Manage → System (library, day shot, folder, optionally the
   three slowest files for each stage). API: `GET /system/ingest-times`.
 
+- **Glossary for each library.** A library keeps a list of the names its
+  people say, each with the wrong spellings it has been heard as (library
+  page → Glossary; `PATCH /libraries/{id}` `glossary`). Speech recognition
+  is given the names before it listens (as hotwords, so they apply to the
+  whole recording and not only its first 30 seconds), and the known
+  mis-hearings are replaced in what it writes. "Add found names" offers
+  the list kept for the library (GELCO's is built in), the names on its
+  lower-third graphics (`Graphics/LT_*.png`) and, from the command, the
+  folders inside a folder you name. Migration 0038.
+- **Fixing the transcripts a library already has.** "Check existing
+  transcripts" on the same section (or `framefound ops glossary --library
+  GELCO`) reports what the glossary would change, counted by spelling with
+  examples; "Change these transcripts" (`--apply`) makes the change. What
+  the recogniser wrote is kept beside every changed line
+  (`transcript_segments.heard`). Subtitle files somebody wrote are not
+  touched. Audit log: `glossary.applied`. API: `GET
+  /libraries/{id}/glossary/suggestions`, `POST
+  /libraries/{id}/glossary/fixes`.
+- **`correct_transcript`** (MCP, `tag` scope; `POST
+  /assets/{id}/transcript/corrections`): one correction to one file's
+  transcript, reported first and made with `apply`. It can be kept to one
+  moment and can add the pair to the glossary. A transcript corrected by
+  hand is not replaced when the file is transcribed again.
+- **Word timestamps.** Each word's start and end are stored with its
+  segment (`transcript_segments.words`) for transcripts made from now on.
+  Nothing reads them yet: trimming selects to the gaps between words comes
+  with the loudness work.
+
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.
