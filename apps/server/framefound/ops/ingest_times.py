@@ -91,6 +91,11 @@ class Report:
     still_running: int = 0
 
 
+class CannotReport(ValueError):
+    """Why there is no report, as a sentence: a library that is not there,
+    a date that is not one."""
+
+
 def _utc(moment: datetime) -> datetime:
     """SQLite hands a stored time back without its zone; it is UTC."""
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
@@ -199,7 +204,7 @@ async def measure(
     ).scalar_one_or_none()
     if library is None:
         names = (await db.execute(select(Library.name).order_by(Library.name))).scalars().all()
-        raise SystemExit(f"No library named {library_name!r}. Libraries: {', '.join(names)}.")
+        raise CannotReport(f"No library named {library_name!r}. Libraries: {', '.join(names)}.")
     zone = library.time_zone
 
     def when(text: str | None, flag: str) -> datetime | None:
@@ -208,18 +213,18 @@ async def measure(
         try:
             return parse_when(text, zone)
         except ValueError:
-            raise SystemExit(
+            raise CannotReport(
                 f"{flag} {text!r} is not a date or a time. Give it as 2026-12-10 or "
                 "2026-12-10T14:00."
             ) from None
 
     if captured_on is not None:
         if captured_after or captured_before:
-            raise SystemExit("Give --captured-on, or --captured-after and --captured-before.")
+            raise CannotReport("Give --captured-on, or --captured-after and --captured-before.")
         try:
             day = date.fromisoformat(captured_on.strip())
         except ValueError:
-            raise SystemExit(
+            raise CannotReport(
                 f"--captured-on {captured_on!r} is not a date. Give it as 2026-12-10."
             ) from None
         captured_after = day.isoformat()
@@ -487,6 +492,8 @@ async def main(argv: list[str] | None = None) -> int:
                 paths=paths,
                 slowest=max(args.slowest, 0),
             )
+    except CannotReport as err:
+        raise SystemExit(str(err)) from None
     finally:
         await engine.dispose()
     if args.json:

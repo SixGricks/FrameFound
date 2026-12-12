@@ -1185,6 +1185,66 @@ export interface HealthReport {
   backup: BackupStatus;
 }
 
+/** Where this install stands against the latest release, and how the newest
+ *  update started from the System page went (api/v1/maintenance.py). */
+export interface UpdateReport {
+  standing: {
+    can_update: boolean;
+    why_not: string;
+    version: string;
+    commit: string;
+    behind: number;
+    changes: string[];
+    in_the_way: string[];
+    checked_at: string | null;
+    check_failed: string;
+  };
+  run: {
+    state: "none" | "running" | "succeeded" | "failed" | "stopped";
+    started_at: string | null;
+    finished_at: string | null;
+    from_commit: string;
+    to_commit: string;
+    log: string;
+  };
+  may_update: boolean;
+}
+
+export interface StageTimes {
+  stage: string;
+  label: string;
+  files: number;
+  median_s: number;
+  p95_s: number;
+  max_s: number;
+  total_s: number;
+  /** Footage length over time taken; null where length means nothing. */
+  times_real_time: number | null;
+  failed_attempts: number;
+  skipped_attempts: number;
+  slowest: Array<[string, number]>;
+}
+
+export interface IngestTimes {
+  library: string;
+  chosen: string;
+  files: number;
+  first_start: string | null;
+  last_finish: string | null;
+  workers: string[];
+  kinds: Array<{
+    kind: string;
+    files: number;
+    footage_s: number;
+    size_bytes: number;
+    stages: StageTimes[];
+    to_done_median_s: number | null;
+    to_done_p95_s: number | null;
+  }>;
+  not_found: string[];
+  still_running: number;
+}
+
 export interface SystemAlert {
   level: "error" | "warning";
   title: string;
@@ -3662,6 +3722,10 @@ export const api = {
 
   processing: () => request<ProcessingReport>("/system/processing"),
   health: () => request<HealthReport>("/system/health"),
+  updateStanding: () => request<UpdateReport>("/system/update"),
+  checkForUpdate: () => request<UpdateReport>("/system/update/check", { method: "POST" }),
+  startUpdate: () => request<UpdateReport>("/system/update", { method: "POST" }),
+  ingestTimes: (query: string) => request<IngestTimes>(`/system/ingest-times?${query}`),
   alerts: () => request<SystemAlert[]>("/system/alerts"),
 
   // The chat panel. Conversations are private to their owner: somebody

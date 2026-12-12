@@ -1102,3 +1102,12 @@ watch for while doing the rest.
    `/data/outputs/<library>/`, because every library is mounted
    read-only. Not run on a container install.
 5. **Browsers.** The new pages have been seen in Chrome on Linux only.
+6. **The Update button (added 2026-12-12, phase 2).** Manage → System →
+   *Update* starts `framefound update` as a program of its own, in its own
+   session, so that launchd stopping the API does not stop the update with
+   it. That has been tested with stand-ins only; no update has been run
+   from the button on a Mac. The first time: press *Check for updates*,
+   then *Update*, and watch that the page says "restarting", comes back by
+   itself, and ends on "The last update finished: … to …". If the page
+   never comes back, `~/FrameFound/logs/update.log` has what the update
+   said, and `framefound update` in Terminal finishes the job.

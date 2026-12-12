@@ -200,6 +200,21 @@ Everything is in `~/FrameFound`:
 
 ## Updating
 
+From the web app: **Manage → System → FrameFound update**. *Check for
+updates* asks the release's server what is new and lists it; *Update* does
+what the command below does, after asking once. Both buttons are for
+administrators. The update restarts every service, the web app included,
+so the page says "FrameFound is restarting" for a few minutes and comes
+back by itself; what the update says as it runs is shown on the page and
+kept in `~/FrameFound/logs/update.log`. If it does not finish, the end of
+that log is on the page with the reason. The button is not offered when a
+file edited on this Mac is in the release's way (see below): that still
+needs the Terminal. On an install that was not made by `framefound
+install` (the containers), the section says how that install is updated
+and has no button.
+
+From Terminal:
+
 ```bash
 framefound update
 ```
@@ -653,7 +668,10 @@ it stored, and the next run asks only about what is left. Audit log:
 
 **`framefound ops ingest_times`** says how long each ingest stage took on
 a batch of files: reading details, thumbnails, proxies, frames,
-transcription, shot analysis. It reads the start and finish times every
+transcription, shot analysis. The same report is on the web app
+at **Manage → System → Ingest times** (pick the library, a day or a
+folder, and *Show times*); the command adds the catalogued window and a
+list of files such as a sort log. It reads the start and finish times every
 job has recorded; it opens no file, queues nothing and changes nothing, so
 it can be run at any time, and run again after a change to compare.
 

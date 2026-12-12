@@ -128,7 +128,8 @@ Honest about where this will bend first:
 
 The benchmark above times searches and queries. How long each ingest stage
 took on a batch of files is a second report, read from the times every job
-records:
+records. In the web app it is **Manage → System → Ingest times**; from
+Terminal:
 
 ```bash
 framefound ops ingest_times --library GELCO --captured-on 2026-12-10

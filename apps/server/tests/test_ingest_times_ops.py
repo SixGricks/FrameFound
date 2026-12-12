@@ -292,9 +292,9 @@ async def test_nothing_is_written_and_a_wrong_name_or_date_gets_a_next_step(
     assert (await db.execute(select(func.count()).select_from(AuditLog))).scalar_one() == 0
     assert (await db.execute(select(func.count()).select_from(Job))).scalar_one() == 1
 
-    with pytest.raises(SystemExit, match="No library named 'Gelko'. Libraries: GELCO."):
+    with pytest.raises(tool.CannotReport, match="No library named 'Gelko'. Libraries: GELCO."):
         await tool.measure(db, library_name="Gelko")
-    with pytest.raises(SystemExit, match="--captured-on 'Dec 10' is not a date"):
+    with pytest.raises(tool.CannotReport, match="--captured-on 'Dec 10' is not a date"):
         await tool.measure(db, library_name="GELCO", captured_on="Dec 10")
-    with pytest.raises(SystemExit, match="--indexed-after 'soon' is not a date or a time"):
+    with pytest.raises(tool.CannotReport, match="--indexed-after 'soon' is not a date or a time"):
         await tool.measure(db, library_name="GELCO", indexed_after="soon")
