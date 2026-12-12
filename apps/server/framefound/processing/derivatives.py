@@ -352,9 +352,14 @@ async def generate_video_proxy(
             await asyncio.to_thread(drop_stale_speech, wav.parent)
     making = wav.with_name(wav.name + ".part") if wav is not None else None
     try:
-        codec = await asyncio.to_thread(
-            ffmpeg.transcode_proxy, source, target, library.proxy_resolution, making, streams
-        )
+        if making is None:
+            codec = await asyncio.to_thread(
+                ffmpeg.transcode_proxy, source, target, library.proxy_resolution
+            )
+        else:
+            codec = await asyncio.to_thread(
+                ffmpeg.transcode_proxy, source, target, library.proxy_resolution, making, streams
+            )
         if making is not None and wav is not None:
             if making.is_file() and making.stat().st_size > 0:
                 making.replace(wav)
