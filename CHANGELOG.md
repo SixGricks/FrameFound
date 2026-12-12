@@ -6,6 +6,27 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-12) — December fixes, phase 2: speed and transcripts (in progress)
+- **`framefound ops ingest_times`** (also `framefound ops benchmark
+  ingest`): how long each ingest stage took on a batch of files, by
+  library, folder, capture day, catalogued window or a list of files such
+  as a sort log. Median, p95, slowest and total for each stage, and for
+  proxies, transcription and shot analysis how that sits against the
+  footage's own length. Read from the job records; it changes nothing.
+  This is the "before" measurement for the speed work.
+- **System page: Update button.** Manage → System now checks for a newer
+  release, lists what it would bring, and runs the update (`framefound
+  update`: backup, pull, rebuild, restart) from a button, for
+  administrators. The update runs as its own program so that it survives
+  restarting the server that started it; the page says "restarting" while
+  the server is away and shows the end of the update's log if it fails.
+  Native (Mac) installs only; a container install says how it is updated.
+  Audit log: `system.update_started`. API: `GET /system/update`, `POST
+  /system/update/check`, `POST /system/update`.
+- **System page: Ingest times.** The `ingest_times` report as a form and
+  tables on Manage → System (library, day shot, folder, optionally the
+  three slowest files for each stage). API: `GET /system/ingest-times`.
+
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.

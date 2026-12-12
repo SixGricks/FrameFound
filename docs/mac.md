@@ -200,6 +200,21 @@ Everything is in `~/FrameFound`:
 
 ## Updating
 
+From the web app: **Manage → System → FrameFound update**. *Check for
+updates* asks the release's server what is new and lists it; *Update* does
+what the command below does, after asking once. Both buttons are for
+administrators. The update restarts every service, the web app included,
+so the page says "FrameFound is restarting" for a few minutes and comes
+back by itself; what the update says as it runs is shown on the page and
+kept in `~/FrameFound/logs/update.log`. If it does not finish, the end of
+that log is on the page with the reason. The button is not offered when a
+file edited on this Mac is in the release's way (see below): that still
+needs the Terminal. On an install that was not made by `framefound
+install` (the containers), the section says how that install is updated
+and has no button.
+
+From Terminal:
+
 ```bash
 framefound update
 ```
@@ -650,6 +665,45 @@ transaction open while files are read. A run that is cut short keeps what
 it stored, and the next run asks only about what is left. Audit log:
 `frame_counts.filled`, with `count_not_kept` and, for a run cut short,
 `interrupted: true`.
+
+**`framefound ops ingest_times`** says how long each ingest stage took on
+a batch of files: reading details, thumbnails, proxies, frames,
+transcription, shot analysis. The same report is on the web app
+at **Manage → System → Ingest times** (pick the library, a day or a
+folder, and *Show times*); the command adds the catalogued window and a
+list of files such as a sort log. It reads the start and finish times every
+job has recorded; it opens no file, queues nothing and changes nothing, so
+it can be run at any time, and run again after a change to compare.
+
+```bash
+framefound ops ingest_times --library GELCO --captured-on 2026-12-10
+framefound ops ingest_times --library GELCO --folder 'To Sort' --slowest 3
+framefound ops ingest_times --library GELCO \
+    --paths-file '/Volumes/GELCO/_sort-logs/_sort_log_2026-12-10.csv'
+```
+
+`framefound ops benchmark ingest …` is the same command.
+
+- **Choosing the batch.** `--captured-on` is one day in the library's
+  time zone; `--captured-after` and `--captured-before`, or
+  `--indexed-after` and `--indexed-before` (when the file was catalogued),
+  take a date or a time. `--folder` is a folder inside the library.
+  `--paths-file` is a list of files, one a line, or a sort log, whose `to`
+  column is read; files it names that are not in the catalogue under that
+  path are counted and the first few named.
+- **What is printed.** Videos, stills and sound files apart. For each
+  stage: how many files, the median, the p95, the slowest and the total.
+  For proxies, transcription and shot analysis on video, "x real time" is
+  the footage handled for each second of work (2.0x is twice as fast as
+  the footage plays). `--slowest N` names the N slowest files of each
+  stage. `--json` prints the same figures as JSON.
+- **Which run counts.** A file's newest successful run of a stage. Failed
+  and skipped attempts are counted beside it and not timed; jobs still
+  running are left out and said.
+- **What it cannot say.** A stage's time is the worker's time on the
+  file, not the wait in the queue: that shows in "Catalogued to last stage
+  done". Time spent reading the share and memory use are not recorded
+  anywhere, so they are not here.
 
 ## Bulk storage
 

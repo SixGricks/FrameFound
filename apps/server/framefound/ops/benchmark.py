@@ -272,4 +272,11 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:2] == ["ingest"]:
+        # How long each ingest stage took on a batch (ops/ingest_times.py).
+        from framefound.ops import ingest_times
+
+        sys.exit(asyncio.run(ingest_times.main(sys.argv[2:])))
     asyncio.run(main())
