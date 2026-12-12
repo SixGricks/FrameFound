@@ -860,13 +860,22 @@ FRAMEFOUND_MEDIA_WORKERS=1
 FRAMEFOUND_VISION_WORKERS=1
 ```
 
-Two accelerations are available and off until you choose them:
+Two accelerations:
 
-- **Hardware encoding for proxies.** Detected, but proxies stay on the CPU
-  encoder until the quality setting is chosen in `videotoolbox_proxy_args()`
-  (`apps/server/framefound/processing/ffmpeg.py`) — how proxies should look
-  is a choice, not a default to guess. `framefound doctor` says which
-  encoder is in use.
+- **Hardware encoding for proxies (on since 2026-12-12).** Proxies are made
+  on the media engine (`h264_videotoolbox`) at constant quality 60. The
+  number has not been judged on real footage: after the update, play a few
+  new proxies (an interview, a drone pass over trees) and compare their
+  size with older ones. To change it, set
+  `FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY` in `framefound.env` (1-100,
+  higher looks better and is bigger; `0` goes back to the CPU encoder) and
+  restart. Proxies already made are not remade. `framefound doctor` says
+  which encoder is in use.
+- **One read of each original.** The same ffmpeg run that makes a new
+  video's proxy writes its speech track to
+  `data/tmp/speech/<id>.wav` (about 2 MB a minute); transcription reads
+  that file and removes it, and frames are taken from the proxy. A track
+  nobody came for is removed after a week.
 - **CoreML for the vision models.** Run `framefound doctor --parity`; if it
   passes, set `FRAMEFOUND_ONNX_PROVIDER=coreml` and restart. The check is
   there because every vector already in the catalogue came from a CPU, and

@@ -1122,3 +1122,17 @@ watch for while doing the rest.
    a name is still wrong, the way it was written is the heard-as spelling
    to add to that name's line. The hotwords option needs faster-whisper
    1.0.2 or later; the Mac has 1.2.1.
+8. **One read of each original (added 2026-12-12, phase 2).** The combined
+   ffmpeg command was run against real ffmpeg on Linux with the CPU
+   encoder only. Not yet seen: `h264_videotoolbox` with `-q:v 60` on this
+   Mac (does it run, how do the proxies look, how big are they), and the
+   time saved on the share. On the Mac, after the update: take the
+   "before" ingest times first (Manage → System → Ingest times, GELCO,
+   2026-12-10); then drop two or three new clips in, one of them with two
+   audio streams; when they are done, check that each has a proxy that
+   plays with sound, frames and a transcript, that
+   `~/FrameFound/data/tmp/speech/` is empty, and that the log has
+   `transcript.from_local_audio` for each. Then read Ingest times again
+   for those files. If proxies look wrong, set
+   `FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY=0` in `framefound.env` and
+   restart: that is the encoder used until now.

@@ -215,6 +215,35 @@ processor or graphics chip and of model (the MLX engine), the benchmark on
 the operator's own clips, loudness for each segment with selects trimmed
 to word gaps, and hot-folder files worked on first.
 
+### 2026-12-12 — Built: one read of each original (phase 2, part 3)
+
+A new video was read from the share three times, by three stages queued
+side by side: proxy, transcript, frames. Now the proxy pass is the one
+read. The same ffmpeg run writes the 16 kHz speech track to local disk;
+transcription and frame sampling are queued when it ends, and read the
+speech track and the proxy. On the Mac the proxy is made on the media
+engine at constant quality.
+
+- Only the ingest of a new file is chained. A proxy made later (the
+  sweeps, Reprocess, the shot backfill) writes no speech track and queues
+  nothing, so no file is transcribed twice.
+- Without a proxy (no room, proxies off, Blackmagic RAW, a codec ffmpeg
+  lacks) frames and transcription read the original as they always did.
+- Transcription of a new video now starts after its proxy instead of
+  beside it. On one Mac the two were competing for the same share anyway;
+  the measurement on the Dec 10 batch will say what it does to the time
+  from "copied in" to "searchable by what was said".
+- **Not measured.** Written and tested on Linux against real ffmpeg with
+  the CPU encoder. The media-engine quality (60) has not been seen on real
+  footage, and no before/after times exist yet: the "before" has to be
+  read on the Mac (Manage → System → Ingest times) before this is
+  installed.
+
+**Still to build in Phase 2:** the choice of processor or graphics chip
+and of model (the MLX engine), the benchmark on the operator's own clips,
+loudness for each segment with selects trimmed to word gaps, hot-folder
+files worked on first, and fewer Looker calls for near-identical frames.
+
 ### 2026-12-11 — Built: December fixes, phase 1
 
 Phase 1 of the December brief ("fix what broke in December") is built:
