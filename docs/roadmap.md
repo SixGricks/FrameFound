@@ -3,6 +3,177 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-12 — Planned: speech-to-text choices, a new search model, and text-to-speech
+
+Plan only; nothing is built. Three items, in this order. Decisions are
+drafted as ADRs [0026](adr/0026-one-rule-for-every-kind-of-model.md),
+[0027](adr/0027-speech-to-text-engines.md),
+[0028](adr/0028-search-model-switch-over.md) and
+[0029](adr/0029-speaker-role-and-synthetic-audio.md), all *Proposed*.
+
+**Ground rules for all three** (ADR-0026):
+- **No models from Chinese labs,** and nothing fine-tuned from, initialised
+  from or built on one. The makers / converters / blocked check of the AI
+  models page (`local_models/policy.py`) is extended to speech-to-text,
+  search and text-to-speech models; today it covers Looker and Editor
+  models only, and Whisper and CLIP download outside it.
+- **The licence must allow commercial use** (client work and a YouTube
+  channel that earns ad revenue). The preflight reads the licence and
+  refuses research-only and non-commercial ones.
+- **Mac mini first** (Apple silicon, 32 GB). The Docker/NVIDIA path keeps
+  working: every engine has a processor fallback that runs there.
+- **One memory budget.** Anything on the Apple GPU shares unified memory
+  with the Looker and Editor, so it goes through the same gate, budgets
+  and overnight window. The operator gives the budgets as 16 GB by day and
+  24 GB overnight; the code's defaults are still 8 and 20
+  (`local_models/schedule.py`), so either the Mac's settings were raised
+  on the page or the defaults need changing. To confirm.
+- **Settings in the web UI,** not only `framefound.env`, each with a
+  **"Try it on a sample"** button that reports the measured time and peak
+  memory.
+
+**Candidates, checked 2026-12-12** (from model cards and licence tags, not
+yet from each licence's full text; none has run on the mini):
+
+| Candidate | For | Licence as found | Standing |
+|---|---|---|---|
+| Whisper large-v3-turbo, small(.en), medium(.en) (OpenAI) | Speech-to-text | MIT | In. Maker `openai` is not on the makers list yet |
+| distil-large-v3.5 (Hugging Face distil-whisper) | Speech-to-text, English | MIT | In. Maker to add |
+| Parakeet TDT 0.6B (NVIDIA; MLX port) | Speech-to-text, English | CC-BY-4.0 on Hugging Face; NVIDIA's own page names its open model licence | Evaluate. Settle which licence applies; CC-BY needs a credit line |
+| Voxtral Realtime 4B (Mistral) | Speech-to-text | Apache 2.0, open weights | Evaluate only if a Mac build exists |
+| Voxtral Mini Transcribe V2 (Mistral) | Speech-to-text | No open weights found; API only | Out as a local engine. It would send audio off the Mac at a price per minute |
+| SigLIP 2 base, so400m (Google) | Search | Apache 2.0 | In. `google` is already a maker |
+| Perception Encoder Core L (Meta) | Search | Apache 2.0 | Evaluate. No ONNX export from Meta; a third-party one exists. Maker `facebook` to add |
+| MobileCLIP2 S2/S4 (Apple) | Search | `apple-amlr`, reported as research only | **Out unless the licence text says otherwise** |
+| Kokoro-82M (hexgrad) | Text-to-speech | Apache 2.0 | Evaluate. The maker is one person, not an organisation, and is not on the makers list |
+| Chatterbox (Resemble AI) | Text-to-speech, cloning | MIT | **Likely out:** its README credits CosyVoice and S3Tokenizer, which come from a blocked lab. The rule refuses anything built on one |
+| macOS built-in voices | Text-to-speech fallback | macOS licence: system voices for "personal, non-commercial use" | **Out for anything published or delivered.** At most a scratch voice that never leaves the Mac |
+| Voxtral TTS (Mistral) | Text-to-speech | CC BY-NC weights | Local: out. API: optional, under the budget |
+
+**1. Speech-to-text: better models, and a choice of processor or graphics
+chip** (ADR-0027). *Size: medium. Part of Phase 2, replacing its "MLX
+transcription provider" line; two pull requests.*
+
+Today: faster-whisper (CTranslate2) on the processor at int8. The Mac's
+`framefound.env` sets `FRAMEFOUND_WHISPER_MODEL=base`, below the code's
+default of `small`. CTranslate2 cannot use the Apple GPU, so "graphics
+chip" on the Mac means an MLX engine.
+
+- **"Run speech-to-text on: Processor / Graphics chip / Automatic."**
+  Processor is faster-whisper int8. Graphics chip is MLX on Apple silicon,
+  or CUDA float16 on an NVIDIA host. Automatic uses the graphics chip when
+  the AI memory budget has room and falls back to the processor while the
+  Looker or Editor holds it, so transcription never waits for the night.
+- **A model setting:** base, small(.en), medium(.en), distil-large-v3.5
+  (English) and large-v3-turbo (multilingual). Parakeet and Voxtral
+  Realtime join the list only if they pass the table above and the
+  measurement below. An engine that gives no word timings is out, because
+  selects cut on words.
+- **Measured on the operator's own clips:** a sermon, an outdoor interview
+  or drone clip with wind, and a GELCO field video. Every engine × model
+  pair: word error rate against a hand-corrected transcript, speed (×
+  real time) and peak memory. The table goes in
+  [benchmarks.md](benchmarks.md). The before figures come from
+  `ingest_times` (already built).
+- **"Redo transcripts with the new model"** for each library. It reports
+  first (how many clips, estimated hours from the measured speed), then
+  runs overnight. The old transcript stays until the new one is saved.
+  Clips whose transcript was corrected by hand are left alone unless
+  asked for.
+- **One transcript format.** Both engines write the same segments and
+  word timings, so `build_selects`, search and everything else that reads
+  a transcript cannot tell which engine ran. `model_name` on the
+  transcript says which did.
+- Shares the Phase 2 glossary: the same names go to either engine as its
+  prompt and are applied after decoding.
+
+**2. Search: replace the 2021 CLIP model** (ADR-0028, building on
+ADR-0017 and data-model.md). *Size: medium to large; three pull requests
+(the test, the second index and re-embed, the switch and the setting).*
+
+Today: `ai/embeddings.py` hard-codes `Xenova/clip-vit-base-patch32`
+(512 dimensions) through ONNX. `FRAMEFOUND_VISION_MODEL` is in
+`config.py` and `.env.example` and nothing reads it; it is removed when
+the setting below exists, since the choice moves to the page.
+
+- **Candidates:** SigLIP 2 (base and so400m) and Perception Encoder Core
+  L; MobileCLIP2 only if its licence turns out to allow commercial use.
+  For each: an ONNX or CoreML build from an approved publisher, the
+  licence, and the makers list.
+- **A search-quality test on the operator's own catalogue.** Approved
+  tags and captions are the queries; for each model, whether the right
+  items come back (recall@10 and @20), the time to embed 1,000 images,
+  and the size of the index. Tags that began as a CLIP suggestion favour
+  the old model, so the test says how many of its queries came from tags
+  typed by hand.
+- **A setting to choose the search model.** Before anything starts it
+  estimates the time for the whole catalogue from the measured rate. The
+  re-embed runs in the background, overnight first, into a new vector
+  column for that model family. The old index keeps answering until the
+  new one is complete; then search switches over, and the old column is
+  kept so there is a way back. Going back first fills the old column for
+  files added since, and switches only when it is complete. Tag prototypes and anything else stored as
+  a CLIP vector are rebuilt as part of the same switch.
+
+**3. Text-to-speech (new)** (ADR-0029). *Size: large; four pull requests
+(the Speaker role and one local voice, timeline placement and the
+synthetic mark, the pronunciation list, cloud providers under a budget).
+Voice cloning is a fifth, and only if a candidate passes.*
+
+Why: narration for videos the operator does not appear in (the planned
+automated "PA Farm and Land" YouTube reports and listing videos), and
+scratch voice-over for rough cuts in Premiere and for slideshows.
+
+- **A "Speaker" role** next to the Looker and Editor. A script goes in
+  and a WAV comes out, written to the library's output folder and
+  optionally placed as an audio track on a rough-cut or selects timeline.
+- **Local first:** Kokoro-82M if its maker is approved. Chatterbox and
+  the macOS voices are in the table above as likely out. Cloud providers
+  (ElevenLabs, OpenAI, Mistral) are optional and opt-in, behind a monthly
+  budget on the existing spend ledger, as the chat panel is.
+- **Voice cloning** only from recordings of voices the operator has the
+  right to use (their own, or a licensed voice), with a consent note
+  stored alongside the voice. No voice without a note can be used.
+- **Generated audio is marked synthetic** in the file's metadata and in
+  FrameFound, so a post can carry YouTube's altered or synthetic content
+  disclosure when it is needed.
+- **A pronunciation list for each library** (township names, auction
+  terms, local family names), kept with the speech-to-text glossary of
+  Phase 2: one list of names, with a spelling for transcripts and a
+  pronunciation for speech.
+- **A listening test:** the same three scripts read by each candidate,
+  for the operator to rate.
+
+**Open, for the operator:**
+1. **Chatterbox.** Rule it out, or decide that crediting and reusing a
+   blocked lab's speech tokenizer is not "built on" one. Recommended:
+   out. That leaves no local voice-cloning candidate.
+2. **macOS voices.** Drop them, or keep one as a scratch voice whose
+   files are marked "not for publishing". Recommended: drop; Kokoro is
+   small enough to be the fallback.
+3. **MobileCLIP2.** Out unless Apple's licence text allows commercial
+   use. Recommended: out.
+4. **Publishers to approve** before any of this installs: makers
+   `openai`, `distil-whisper`, `facebook`, `mistralai`, `hexgrad` (an
+   individual) and `ResembleAI` if Chatterbox stays; converters `Systran`
+   (the faster-whisper builds in use today) and whoever packages the ONNX
+   builds (`Xenova` today, `onnx-community`, `timm`).
+5. **Parakeet's licence** and, if it is CC-BY-4.0, where the credit goes.
+6. **Languages.** If any footage has Spanish in it (GELCO crews), the
+   English-only models (the `.en` sizes, distil-large-v3.5, Parakeet v2)
+   are wrong for that library, and the model becomes a setting for each
+   library.
+7. **The memory budgets:** 16 and 24 GB as given, against defaults of 8
+   and 20.
+8. **The reference material:** which three clips, who hand-corrects the
+   three transcripts (it has to be a person), and the three scripts for
+   the listening test.
+9. **Cloud text-to-speech:** its own monthly budget, or a share of the
+   chat panel's. And whether cloning through a cloud provider, which
+   uploads the voice recordings, is acceptable at all.
+10. **Redoing transcripts:** whether hand-corrected clips are skipped
+    (recommended) or redone and the corrections applied again.
+
 ### 2026-12-11 — Built: December fixes, phase 1
 
 Phase 1 of the December brief ("fix what broke in December") is built:
@@ -217,7 +388,9 @@ been run on the live catalogue; both wait for the owner.
 **Next** (not built; one pull request each, in the brief's order):
 
 - **Phase 2: speed and transcripts.** Reading each new file once, the
-  MLX transcription provider, a glossary with corrections, word
+  MLX transcription provider (planned in full on 2026-12-12 as item 1,
+  above: a choice of processor or graphics chip, a choice of model, and
+  redoing a library's transcripts), a glossary with corrections, word
   timestamps, loudness, and hot-folder files worked on first.
 - **Phase 3: quality.** Detections, log footage, questions for the
   Looker, the ranker, a tag vocabulary for each library (brief item 11),
