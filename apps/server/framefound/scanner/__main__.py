@@ -616,6 +616,63 @@ async def _ensure_ingest_looks(db: AsyncSession) -> None:
         runner.wake_lane()
 
 
+# How many times the proxy task runs before it gives up (its own retries:
+# one run and two more).
+PROXY_ATTEMPTS = 3
+
+
+def _waiting_for_its_proxy() -> Any:
+    """True for a video whose frames and transcript are still to be queued by
+    its proxy pass (tasks._proxy with chain=True), on `Asset`.
+
+    A new video is read from the share once: the metadata stage queues only
+    the proxy, and the proxy pass queues frames and transcription when it
+    ends. Until then the asset is `ready` with no frames and no transcript,
+    which is exactly what these sweeps look for. Queued from here, each read
+    the whole original for itself, and then ran again when the proxy ended.
+
+    Held: a video its library makes proxies for, whose metadata was read in
+    the last twelve hours, with no finished proxy run since and fewer failed
+    ones than the task makes. Past twelve hours a lost message cannot come
+    back (BROKER_REDELIVERY_AGE) and the sweeps take the file as before.
+    """
+    since = datetime.now(UTC) - BROKER_REDELIVERY_AGE
+    chained = exists().where(
+        Job.task_name == "extract_metadata",
+        Job.asset_id == Asset.id,
+        Job.status == "succeeded",
+        Job.started_at > since,
+    )
+    proxy_done = exists().where(
+        Job.task_name == "generate_proxy",
+        Job.asset_id == Asset.id,
+        Job.status == "succeeded",
+        Job.started_at > since,
+    )
+    gave_up = (
+        select(Job.asset_id)
+        .where(
+            Job.task_name == "generate_proxy",
+            Job.asset_id == Asset.id,
+            Job.status.in_(("failed", "abandoned")),
+            Job.started_at > since,
+        )
+        .group_by(Job.asset_id)
+        .having(func.count() >= PROXY_ATTEMPTS)
+    )
+    makes_proxies = Asset.library_id.in_(
+        select(Library.id).where(Library.generate_proxies.is_(True))
+    )
+    return (
+        (Asset.media_type == "video")
+        & (Asset.extension != "braw")
+        & makes_proxies
+        & chained
+        & ~proxy_done
+        & ~gave_up.exists()
+    )
+
+
 async def _requeue_missing_transcripts(db: AsyncSession) -> None:
     """Re-queue audio that should have been transcribed and was not.
 
@@ -681,6 +738,7 @@ async def _requeue_missing_transcripts(db: AsyncSession) -> None:
                     or_(Asset.id.not_in(had_a_turn), Asset.id.in_(heard_by_old_code)),
                     Asset.id.not_in(failed_often),
                     Asset.id.not_in(in_flight),
+                    ~_waiting_for_its_proxy(),
                 )
                 .limit(TRANSCRIBE_BATCH)
             )
@@ -795,7 +853,9 @@ async def _requeue_missing_visuals(db: AsyncSession) -> None:
     )
     # A thumbnail first: stills are sampled from it, and so is the fallback
     # frame for video no decoder here can read.
-    need_frames = await ids(has_thumb, ~has_frames, settled("sample_frames"))
+    need_frames = await ids(
+        has_thumb, ~has_frames, settled("sample_frames"), ~_waiting_for_its_proxy()
+    )
     need_vectors = await ids(unembedded, settled("embed_frames"))
     # Shot windows follow the proxy: a video with one and no motion track
     # (a lost enqueue, a worker restart) is analysed again.
