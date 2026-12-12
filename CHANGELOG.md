@@ -6,6 +6,15 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-12) — December fixes, phase 2: speed and transcripts (in progress)
+- **`framefound ops ingest_times`** (also `framefound ops benchmark
+  ingest`): how long each ingest stage took on a batch of files, by
+  library, folder, capture day, catalogued window or a list of files such
+  as a sort log. Median, p95, slowest and total for each stage, and for
+  proxies, transcription and shot analysis how that sits against the
+  footage's own length. Read from the job records; it changes nothing.
+  This is the "before" measurement for the speed work.
+
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.

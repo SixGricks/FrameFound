@@ -124,6 +124,18 @@ Honest about where this will bend first:
   files — thumbnails of large TIFFs, full-content hashing, proxy transcodes.
   No amount of query tuning touches it.
 
+## How long ingest takes
+
+The benchmark above times searches and queries. How long each ingest stage
+took on a batch of files is a second report, read from the times every job
+records:
+
+```bash
+framefound ops ingest_times --library GELCO --captured-on 2026-12-10
+```
+
+It changes nothing. [mac.md](mac.md) has the options.
+
 ## Re-running after a large import
 
 Statistics are refreshed automatically, but if a scan has just added many

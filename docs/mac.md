@@ -651,6 +651,42 @@ it stored, and the next run asks only about what is left. Audit log:
 `frame_counts.filled`, with `count_not_kept` and, for a run cut short,
 `interrupted: true`.
 
+**`framefound ops ingest_times`** says how long each ingest stage took on
+a batch of files: reading details, thumbnails, proxies, frames,
+transcription, shot analysis. It reads the start and finish times every
+job has recorded; it opens no file, queues nothing and changes nothing, so
+it can be run at any time, and run again after a change to compare.
+
+```bash
+framefound ops ingest_times --library GELCO --captured-on 2026-12-10
+framefound ops ingest_times --library GELCO --folder 'To Sort' --slowest 3
+framefound ops ingest_times --library GELCO \
+    --paths-file '/Volumes/GELCO/_sort-logs/_sort_log_2026-12-10.csv'
+```
+
+`framefound ops benchmark ingest …` is the same command.
+
+- **Choosing the batch.** `--captured-on` is one day in the library's
+  time zone; `--captured-after` and `--captured-before`, or
+  `--indexed-after` and `--indexed-before` (when the file was catalogued),
+  take a date or a time. `--folder` is a folder inside the library.
+  `--paths-file` is a list of files, one a line, or a sort log, whose `to`
+  column is read; files it names that are not in the catalogue under that
+  path are counted and the first few named.
+- **What is printed.** Videos, stills and sound files apart. For each
+  stage: how many files, the median, the p95, the slowest and the total.
+  For proxies, transcription and shot analysis on video, "x real time" is
+  the footage handled for each second of work (2.0x is twice as fast as
+  the footage plays). `--slowest N` names the N slowest files of each
+  stage. `--json` prints the same figures as JSON.
+- **Which run counts.** A file's newest successful run of a stage. Failed
+  and skipped attempts are counted beside it and not timed; jobs still
+  running are left out and said.
+- **What it cannot say.** A stage's time is the worker's time on the
+  file, not the wait in the queue: that shows in "Catalogued to last stage
+  done". Time spent reading the share and memory use are not recorded
+  anywhere, so they are not here.
+
 ## Bulk storage
 
 The Mac's own disk is small and shared with Adobe, so the large, rarely
