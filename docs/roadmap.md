@@ -259,8 +259,35 @@ hands a worker the earlier step first.
 - The Looker's ingest job is one job per library and is not reordered by
   this. Not run on the Mac.
 
-**Still to build in Phase 2:** the choice of processor or graphics chip
-and of model (the MLX engine), the benchmark on the operator's own clips,
+### 2026-12-12 — Built: speech to text on the graphics chip (phase 2, part 5)
+
+The AI models page has a **Speech to text** section: where it runs
+(Automatic, Processor, Graphics chip) and which MLX Whisper model the
+graphics chip is given, with a sentence saying which engine the next file
+would get and why, and **Try it on a sample** (time, speed against the
+clip's length, memory). ADR-0027 has the rules as built.
+
+- MLX Whisper is a third kind of software on the page. A speech model is
+  added and checked like any other; it takes sound and is never offered
+  as Looker or Editor. Before this, a Whisper build would have been
+  accepted by MLX-VLM "with a caveat" and offered as the Editor.
+- To use it: add `openai` to the makers (Approved publishers), install
+  MLX Whisper (Software), add `mlx-community/whisper-large-v3-turbo`
+  (Add a model), choose it under Speech to text, press Try it on a
+  sample. Parakeet is not offered: MLX Whisper runs Whisper builds only,
+  and its licence question is still open.
+- The transcription worker asks which engine for each file, so a change
+  on the page applies from the next file with no restart.
+- Nothing here has run on a Mac. Not known until it does: whether the
+  build of the model on Hugging Face has safetensors weights (older
+  Whisper conversions have `.npz`, which the page refuses), the real
+  memory and speed, and how MLX Whisper behaves on music beds without a
+  voice detector.
+- Still the env file's: the processor's own model
+  (`FRAMEFOUND_WHISPER_MODEL`). It moves to the page with the benchmark.
+
+**Still to build in Phase 2:** the benchmark on the operator's own clips
+with "Redo transcripts with the new model",
 loudness for each segment with selects trimmed to word gaps, and fewer
 Looker calls for near-identical frames.
 

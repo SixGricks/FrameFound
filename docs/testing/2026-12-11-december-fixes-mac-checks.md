@@ -1145,3 +1145,17 @@ watch for while doing the rest.
    waiting counts for each queue (they are now added up over four lists).
    Jobs that were already waiting when the update is installed are done
    first; that is expected.
+10. **Speech to text on the graphics chip (added 2026-12-12, phase 2).**
+    Nothing of MLX Whisper has run: it was built on Linux against the
+    package's published code, with a stand-in for the program in the
+    tests. On the mini, follow "Speech to text on the graphics chip" in
+    `docs/mac.md`, then check: (a) MLX Whisper installs and its check
+    passes; (b) the model is accepted (safetensors weights, a maker on the
+    list); (c) **Try it on a sample** shows words that were said, a time,
+    and a memory figure near Activity Monitor's; (d) a new clip's
+    transcript has `mlx-whisper/…` as its model and the log has
+    `transcript.on_graphics_chip`; (e) with local AI paused, the next
+    clip's transcript is made by the processor; (f) Premiere stays
+    responsive while a long interview is transcribed by day. If (c) shows
+    no memory figure, this version of MLX has renamed the call that
+    reports it; say so and it will be fixed.

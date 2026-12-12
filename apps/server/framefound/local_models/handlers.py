@@ -23,7 +23,7 @@ import io
 import shutil
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -258,6 +258,9 @@ async def _tested(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
     settings = ctx.deps.settings
     async with ctx.factory() as db:
         model = await _model_of(db, job)
+        kind = ctx.deps.kinds.get(model.runtime)
+        if kind is not None and kind.speech:
+            return await _speech_tested(ctx, db, job, model)
         sample = await pick_sample(db, settings, model, _asset_id(job.payload))
         picture = sample.jpeg is not None
         schema: type[BaseModel] = TestLook if picture else TestText
@@ -287,6 +290,80 @@ async def _tested(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
         await db.commit()
     await ctx.record(answer)
     return _test_result(sample, model, answer, answer.text, answer.finish_reason)
+
+
+SPEECH_PROMPT_VERSION = "speech-1"
+
+
+async def _speech_tested(
+    ctx: JobContext, db: AsyncSession, job: LocalAiJob, model: LocalModel
+) -> dict[str, Any]:
+    """A speech model's Test: the model itself on the graphics chip, on the
+    first minute of a clip, whatever Speech to text is set to. The model
+    server is not asked: a speech model is run one file at a time."""
+    # Imported here: this package imports nothing outward at import time.
+    from framefound.ai import speech_engine, speech_sample
+
+    settings = ctx.deps.settings
+    config = await load_config(db)
+    found, problem = await speech_engine.chosen_model(
+        db,
+        replace(config, speech_model_id=str(model.id)),
+        settings,
+        known=ctx.deps.kinds,
+        system=ctx.deps.system or None,
+        machine=ctx.deps.machine or None,
+    )
+    if found is None:
+        raise Failed(problem or speech_engine.MODEL_GONE)
+    choice = speech_engine.Choice("mlx", f"A test of {_name(job)} on the graphics chip.", found)
+    try:
+        result = await speech_sample.run(db, settings, choice, _asset_id(job.payload))
+    except speech_sample.SampleFailed as err:
+        raise Failed(str(err)) from None
+    seen = result.get("memory_gb")
+    if isinstance(seen, float) and seen > 0:
+        await registry.note_memory(db, model.id, seen)
+    await registry.note_loaded(db, model.id, model.runtime, found.runtime_version)
+    await db.execute(
+        update(LocalAiJob)
+        .where(LocalAiJob.id == ctx.job_id)
+        .values(
+            model=model.repo_id,
+            model_revision=model.revision,
+            runtime=model.runtime,
+            runtime_version=found.runtime_version,
+            prompt_version=SPEECH_PROMPT_VERSION,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    result["model"] = {"repo_id": model.repo_id, "revision_short": model.revision[:7]}
+    result["prompt_version"] = SPEECH_PROMPT_VERSION
+    return result
+
+
+async def _speech_tried(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
+    """ "Try it on a sample" under Speech to text: whichever engine the
+    settings would give the next file, on the first minute of a clip."""
+    from framefound.ai import speech_engine, speech_sample
+
+    settings = ctx.deps.settings
+    async with ctx.factory() as db:
+        choice = await speech_engine.decide(
+            db,
+            settings,
+            now=ctx.deps.now(),
+            known=ctx.deps.kinds,
+            system=ctx.deps.system or None,
+            machine=ctx.deps.machine or None,
+        )
+        try:
+            result = await speech_sample.run(db, settings, choice, _asset_id(job.payload))
+        except speech_sample.SampleFailed as err:
+            raise Failed(str(err)) from None
+    result["prompt_version"] = SPEECH_PROMPT_VERSION
+    return result
 
 
 async def _record_unparsed(ctx: JobContext, model: LocalModel) -> None:
@@ -685,6 +762,14 @@ register(
     title=lambda job: f"Installing {job.subject}",
 )
 register("test", _test, needs_model=True, title=lambda job: f"Testing {_name(job)}")
+# Not `needs_model`: it runs whatever the settings give at that moment, and
+# while local AI is paused that is the processor, which a pause does not hold.
+register(
+    "speech_test",
+    _speech_tried,
+    needs_model=False,
+    title=lambda job: "Trying speech to text on a sample",
+)
 
 # Later phases' kinds that live in this package are imported here (13.2).
 from framefound.local_models import compare_job  # noqa: E402, F401 - registers compare_model

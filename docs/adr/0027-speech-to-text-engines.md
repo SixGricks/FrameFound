@@ -1,6 +1,6 @@
 # ADR-0027: Speech-to-text engines chosen in the UI; one transcript format; the graphics chip only when the memory budget has room
 
-- Status: Proposed
+- Status: Accepted in part (engines and settings built 2026-12-12; the benchmark and "Redo transcripts" are not)
 - Date: 2026-12-12
 
 ## Context
@@ -61,3 +61,31 @@ timestamps; this decides how the engines sit together.
   benchmark is where that is checked.
 - English-only models are faster and wrong for a library with Spanish in
   it; the model may need to be a setting for each library.
+
+## As built (2026-12-12, first of two pull requests)
+- **The MLX engine is MLX Whisper** (Apple's `mlx-whisper`, MIT), a third
+  kind beside MLX-VLM and llama.cpp. It is installed from "Software that
+  runs models" into its own environment and its models are added from "Add
+  a model", so a speech model passes the same makers, converters and
+  blocked check. It takes sound, so it can hold neither role.
+- **There is no server for it.** The transcription worker starts MLX
+  Whisper's own Python on one file, reads the answer and lets it end, so
+  the graphics chip's memory is held only while a file is listened to.
+  The cost is a few seconds to start and load for each file.
+- **The rules, exactly.** *Graphics chip*: used when local AI is not
+  paused and the model fits the budget in force. *Automatic*: the same,
+  and the model plus whatever the model server has loaded must fit the
+  budget together. Otherwise, and on any failure, the processor. With no
+  model chosen, Automatic is the processor: an install that sets nothing
+  is unchanged.
+- **Two differences from the processor engine.** MLX Whisper has no voice
+  detector; its guard against words invented over music is Whisper's own
+  silence rule plus skipping doubtful cues beside two seconds of silence.
+  And the glossary reaches it as a prompt, which Whisper forgets after the
+  first thirty seconds; the glossary's fixes after decoding still apply
+  to the whole transcript.
+- **Not in this pull request:** the processor's own model is still
+  `FRAMEFOUND_WHISPER_MODEL`; it moves to the page with the benchmark.
+  A speech model is read from the model library where that is, with no
+  copy kept on this machine when the library is on a share. The benchmark
+  table and "Redo transcripts" are the second pull request.

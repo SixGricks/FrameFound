@@ -30,6 +30,7 @@ import type {
   LocalModelsSettingsPatch,
   LocalModelTest,
   LocalModelVariant,
+  LocalSpeechOn,
 } from "./api";
 
 /** The page's sections, in the jump bar's order. "start" is Getting started
@@ -41,6 +42,7 @@ export type ModelsSectionId =
   | "add"
   | "software"
   | "sharing"
+  | "speech"
   | "publishers"
   | "activity";
 
@@ -50,6 +52,7 @@ export const JUMPS: ReadonlyArray<{ id: ModelsSectionId; label: string }> = [
   { id: "add", label: "Add" },
   { id: "software", label: "Software" },
   { id: "sharing", label: "Sharing" },
+  { id: "speech", label: "Speech" },
   { id: "publishers", label: "Publishers" },
   // The last section of a long page: without a jump it is reached only by
   // scrolling past everything else.
@@ -793,6 +796,9 @@ export function rowName(model: Pick<LocalModel, "name" | "variant" | "variant_la
 /** Test's title: a model that does not read pictures is asked in words
  *  (ModelsTest does exactly that), so the title must not promise a picture. */
 export function testTitle(model: LocalModel): string {
+  if (model.takes.includes("audio") && !model.takes.includes("text")) {
+    return `Have ${rowName(model)} listen to the first minute of your newest clip with sound`;
+  }
   return model.takes.includes("image")
     ? `Ask ${rowName(model)} one question about a picture`
     : `Ask ${rowName(model)} one question in words`;
@@ -1295,11 +1301,19 @@ export function testSentence(
 export type TestAnswer =
   | { form: "look"; caption: string; tags: string[] }
   | { form: "order"; order: number[]; reason: string }
+  | { form: "heard"; text: string; words: number }
   | { form: "prose"; raw: string };
 
 export function testAnswer(test: LocalModelTest): TestAnswer | null {
   if (test.state !== "done") return null;
   const answer = test.answer;
+  if (test.kind === "speech") {
+    return {
+      form: "heard",
+      text: typeof answer?.heard === "string" ? answer.heard : (test.raw ?? ""),
+      words: typeof answer?.words === "number" ? answer.words : 0,
+    };
+  }
   if (!test.structured_ok || !answer) return { form: "prose", raw: test.raw ?? "" };
   if (test.kind === "text") {
     const order = Array.isArray(answer.order)
@@ -1340,12 +1354,103 @@ const MEMORY_SOURCE: Record<string, string> = {
   process: "the size of its process",
 };
 
+const SPEECH_ENGINES: Record<string, string> = {
+  processor: "The processor",
+  cuda: "The NVIDIA graphics card",
+  mlx: "The Apple graphics chip",
+};
+
+/** "The Apple graphics chip", for a try of speech to text. */
+export function speechEngineText(engine: string | null | undefined): string {
+  return (engine && SPEECH_ENGINES[engine]) || "The processor";
+}
+
+/** "12× as fast as it was said": a minute of speech heard in five seconds. */
+export function speechSpeedText(audioSeconds: number, seconds: number): string | null {
+  if (!(audioSeconds > 0) || !(seconds > 0)) return null;
+  const times = audioSeconds / seconds;
+  const figure = times >= 10 ? String(Math.round(times)) : (Math.round(times * 10) / 10).toFixed(1);
+  return `${figure}× as fast as it was said`;
+}
+
+/**
+ * The figures of a finished try of speech to text: which engine listened,
+ * how long the sample was, how long it took, and the memory it was seen to
+ * use. For the processor the memory is its whole worker's, since it started.
+ */
+export function speechFacts(test: LocalModelTest, nowMs: number = Date.now()): Array<[string, string]> {
+  const facts: Array<[string, string]> = [];
+  if (test.engine) facts.push(["Ran on", speechEngineText(test.engine)]);
+  if (test.audio_seconds != null) facts.push(["Sample", secondsText(test.audio_seconds)]);
+  if (test.seconds != null) {
+    facts.push(["Time to listen", secondsText(test.seconds)]);
+    const speed = test.audio_seconds != null ? speechSpeedText(test.audio_seconds, test.seconds) : null;
+    if (speed) facts.push(["Speed", speed]);
+  }
+  if (test.load_seconds != null) facts.push(["Time to load", secondsText(test.load_seconds)]);
+  if (test.memory_gb != null) {
+    const source =
+      test.memory_source === "process"
+        ? "its whole worker, at most, since it started"
+        : "as the software reports it";
+    facts.push(["Memory", `${gbFigure(test.memory_gb)} (${source})`]);
+  }
+  if (test.written_by) facts.push(["Transcripts would record", test.written_by]);
+  const when = whenText(test.finished_at ?? test.asked_at, nowMs);
+  if (when) facts.push(["When", when]);
+  return facts;
+}
+
+/** The installed models a speech program runs: what Speech to text may be given. */
+export function speechModels(
+  overview: Pick<LocalModelsOverview, "models" | "runtimes">,
+): LocalModel[] {
+  const speech = new Set(overview.runtimes.filter((runtime) => runtime.speech).map((r) => r.name));
+  return overview.models.filter((model) => speech.has(model.runtime) && model.state === "installed");
+}
+
+/** Is this model run by a speech program (never given a role)? */
+export function isSpeechModel(
+  model: Pick<LocalModel, "runtime">,
+  runtimes: LocalModelRuntime[],
+): boolean {
+  return runtimes.some((runtime) => runtime.speech && runtime.name === model.runtime);
+}
+
+export const SPEECH_ON_LABELS: Record<LocalSpeechOn, string> = {
+  automatic: "Automatic",
+  processor: "Processor",
+  graphics: "Graphics chip",
+};
+
+/** What Save would send for Speech to text: only what differs from the server's. */
+export function speechPatch(
+  drafts: { on?: LocalSpeechOn; modelId?: string },
+  settings: Pick<LocalModelsSettings, "speech_on" | "speech_model_id">,
+): LocalModelsSettingsPatch {
+  const patch: LocalModelsSettingsPatch = {};
+  if (drafts.on !== undefined && drafts.on !== (settings.speech_on ?? "automatic")) {
+    patch.speech_on = drafts.on;
+  }
+  if (drafts.modelId !== undefined && drafts.modelId !== (settings.speech_model_id ?? "")) {
+    patch.speech_model_id = drafts.modelId;
+  }
+  return patch;
+}
+
 /** The figures of a finished test, as label and value, only those it has. */
 export function testFacts(
   test: LocalModelTest,
   runtimes: LocalModelRuntime[],
   nowMs: number = Date.now(),
 ): Array<[string, string]> {
+  if (test.kind === "speech") {
+    const speech = speechFacts(test, nowMs).filter(([label]) => label !== "When");
+    if (test.model) speech.push(["Build", test.model.revision_short]);
+    const when = whenText(test.finished_at ?? test.asked_at, nowMs);
+    if (when) speech.push(["When", when]);
+    return speech;
+  }
   const facts: Array<[string, string]> = [];
   if (test.seconds != null) facts.push(["Time to answer", secondsText(test.seconds)]);
   if (test.load_seconds != null) {

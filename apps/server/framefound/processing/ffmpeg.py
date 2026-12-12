@@ -451,6 +451,23 @@ def speech_mix_args(src: Path, dst: Path, streams: int) -> list[str]:
     return argv
 
 
+def speech_sample(src: Path, dst: Path, seconds: int) -> None:
+    """Write the first `seconds` of `src`'s first audio stream as the 16 kHz
+    mono WAV a speech engine is tried on."""
+    argv = ["ffmpeg", "-y", "-v", "error", "-i", str(src), "-vn", "-map", "0:a:0"]
+    argv += ["-t", str(seconds), "-ac", "1", "-ar", str(SPEECH_SAMPLE_RATE)]
+    _run([*argv, "-c:a", "pcm_s16le", str(dst)], SPEECH_TIMEOUT_S)
+
+
+def speech_tone(dst: Path, seconds: int) -> None:
+    """Write a tone of `seconds` as that WAV: something to time an engine on
+    when the catalogue has no clip with sound."""
+    argv = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi"]
+    argv += ["-i", f"sine=frequency=440:duration={seconds}"]
+    argv += ["-ac", "1", "-ar", str(SPEECH_SAMPLE_RATE), "-c:a", "pcm_s16le", str(dst)]
+    _run(argv, SPEECH_TIMEOUT_S)
+
+
 def extract_speech_audio(src: Path, dst: Path, streams: int) -> None:
     """Write the mixed speech track for transcription (see speech_mix_args)."""
     _run(speech_mix_args(src, dst, streams), SPEECH_TIMEOUT_S)
