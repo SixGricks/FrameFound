@@ -11,6 +11,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_scan import db, make_library, scan_once, write_old  # noqa: F401 - fixture
@@ -19,6 +20,7 @@ from test_selects import _shoot
 from framefound.api.v1.selects import SelectsRequest, assemble
 from framefound.db.models import Asset, Library, Transcript, TranscriptSegment
 from framefound.scanner.__main__ import _drain_departures
+from framefound.scanner.scan import FolderProblem, find_folder
 from framefound.scanner.watcher import WatchQueue
 
 
@@ -133,3 +135,17 @@ async def test_a_replaced_file_does_not_keep_its_old_frame_count(
     await db.refresh(asset)
     assert scan.files_changed == 1
     assert asset.frame_count is None
+
+
+def test_a_folder_under_an_excluded_folder_is_not_scanned(tmp_path: Path) -> None:
+    """`Projects/Private` is excluded. A scan asked for of
+    `Projects/Private/Shoot` went ahead, because only the whole path was held
+    against the rules, and a whole-library scan then marked its files
+    missing."""
+    (tmp_path / "Projects" / "Private" / "Shoot").mkdir(parents=True)
+    (tmp_path / "Projects" / "Open").mkdir()
+    rules = ["Projects/Private"]
+    for folder in ("Projects/Private", "Projects/Private/Shoot"):
+        with pytest.raises(FolderProblem, match="excluded by this library's settings"):
+            find_folder(tmp_path, folder, rules)
+    assert find_folder(tmp_path, "Projects/Open", rules) == "Projects/Open"

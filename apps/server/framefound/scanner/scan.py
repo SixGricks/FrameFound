@@ -182,10 +182,15 @@ def find_folder(root: Path, folder: str, exclude_globs: Sequence[str] = ()) -> s
         found.append(chosen)
         current = current / chosen
     resolved = "/".join(found)
-    if _excluded(resolved, list(exclude_globs)):
-        raise FolderProblem(
-            f"'{resolved}' is excluded by this library's settings, so it is not scanned."
-        )
+    # Each folder on the way down, as a whole scan meets them: it stops at
+    # `Projects/Private` and never sees `Projects/Private/Shoot`, whose own
+    # path matches no rule.
+    globs = list(exclude_globs)
+    for depth in range(1, len(found) + 1):
+        if _excluded("/".join(found[:depth]), globs):
+            raise FolderProblem(
+                f"'{resolved}' is excluded by this library's settings, so it is not scanned."
+            )
     # A marker is a file (`holds_store_marker`); a folder of that name is not one.
     try:
         own_storage = any((current / marker).is_file() for marker in STORE_MARKERS)
