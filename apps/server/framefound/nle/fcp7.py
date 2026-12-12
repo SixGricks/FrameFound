@@ -53,12 +53,31 @@ NTSC_RATES = {
     239.76: (240, True),
 }
 DEFAULT_TIMEBASE = 25
-# A timebase from here up is a high frame rate: footage shot to be cut at
-# half of it (59.94 on a 29.97 timeline) or slowed down on one.
-HIGH_FRAME_RATE = 48
-# How far a container's count of frames may sit from what its duration
-# implies and still be taken as the picture's length, in seconds of frames.
-COUNT_TOLERANCE_S = 1.0
+# A rate from here up is a high frame rate: footage shot to be cut at half
+# of it (59.94 on a 29.97 timeline) or slowed down on one. It is the lowest
+# rate whose timebase rounds to 48.
+HIGH_FRAME_RATE = 47.5
+
+# When a container's count of frames is taken as the picture's length
+# (`count_doubt`). Each limit is in frames.
+#
+# The count read at the file's own rate and at the rate declared for it
+# must end within this of the same place.
+COUNT_RATE_SLACK = 1.0
+# The count may pass what the duration implies by this much (rounding in
+# the duration and the rate), and no more: the duration covers every
+# stream, so the picture cannot outlast it.
+COUNT_OVER_SLACK = 1.5
+# The picture can end before the file does, when its sound runs on. But a
+# count under this share of what the duration implies is a table that
+# lists part of the file, not a short picture.
+COUNT_LEAST_SHARE = 0.5
+
+# Why a count is not believed, in words a report can print.
+NO_RATE = "no frame rate on record"
+VARIABLE_RATE = "variable frame rate"
+PAST_THE_END = "more frames than its duration holds"
+PART_OF_THE_FILE = "under half the frames its duration holds"
 
 
 @dataclass
@@ -139,23 +158,39 @@ def editing_rate(fps: float | None) -> tuple[int, bool]:
     `timebase 60`: a selects file of 59.94 drone clips came in at twice its
     length and had to be rewritten by hand. Premiere's own exports say 30
     on the clipitem and 60 only on the `<file>`, and that imports correctly.
+
+    This is `rate_for(editing_fps(fps))` and nothing else, so the rate named
+    here is the rate the writer writes and the rate a cut's majority is
+    counted in (`roughcut.majority_rate`).
     """
-    timebase, ntsc = rate_for(fps)
-    while timebase >= HIGH_FRAME_RATE and timebase % 2 == 0:
-        timebase //= 2
-    return timebase, ntsc
+    return rate_for(editing_fps(fps))
 
 
 def editing_fps(fps: float | None) -> float | None:
-    """`editing_rate` as a frame rate, to count frames with: 59.94 gives
-    29.97. A rate that is not high comes back as it was given, and so does
-    a missing one."""
+    """The rate a file shot at `fps` is edited at, to count frames with:
+    59.94 gives 29.97. A rate that is not high comes back as it was given,
+    and so does a missing one.
+
+    The rate itself is halved, not its rounded timebase. A phone's
+    variable-rate clip is stored at its average, 59.4 say; that rounds to a
+    timebase of 59, and a rule that halved only an even timebase left it a
+    high frame rate on the clip.
+    """
     if not fps or fps <= 0:
         return fps
-    halvings = rate_for(fps)[0] // editing_rate(fps)[0]
-    # Dividing by a power of two is exact, so 59.94 gives the very 29.97 a
-    # probe reports for a 29.97 file.
-    return fps if halvings == 1 else fps / halvings
+    # Halving is exact, so 59.94 gives the very 29.97 a probe reports for a
+    # 29.97 file.
+    halved = fps
+    while halved >= HIGH_FRAME_RATE:
+        halved /= 2
+    timebase, ntsc = rate_for(halved)
+    if ntsc and not rate_for(fps)[1]:
+        # An average such as 59.95 is outside the NTSC window at 60 and,
+        # halved, inside the one at 30. Its file is declared 60 and not
+        # NTSC; the clip follows its file, so its frames stay exactly the
+        # file's frames halved.
+        return float(timebase)
+    return halved
 
 
 def _exact_rate(fps: float | None) -> Fraction:
@@ -165,31 +200,61 @@ def _exact_rate(fps: float | None) -> Fraction:
     return Fraction(timebase * 1000, 1001) if ntsc else Fraction(timebase)
 
 
+def count_doubt(frame_count: int, duration_s: float | None, fps: float | None) -> str | None:
+    """Why a container's count of video frames cannot be taken as the
+    picture's length at `fps`, in a few words; None when it can.
+
+    The probe keeps a count only where it agrees with the video stream's
+    own length (processing/probe.py), so what is left to decide here is
+    whether it can be used the way the writer uses it.
+
+    **Read at the declared rate.** The writer turns seconds into frames at
+    the nominal rate it declares: 30 for a phone clip that averaged 29.516.
+    That clip's 1770 frames last 60 s, and read at 30 they end at 59 s, so
+    a cut to the end stopped a second early. A count is used only when
+    reading it at the file's own rate and at the declared one ends within
+    a frame of the same place.
+
+    **Not past the end.** A file trimmed without re-encoding lists the
+    frames before its cut as well (615 listed, 600 shown).
+
+    **Not a small part of the file.** A fragmented file lists its first
+    fragment (30 of 600). A count below the duration is otherwise believed:
+    that is a picture whose sound runs on, which is what the count is here
+    to catch, however long the sound.
+    """
+    if not fps or fps <= 0:
+        return NO_RATE
+    rate = effective_rate(fps)
+    # A rate is stored to three decimals: 29.97 for 30000/1001. That rounding
+    # is not another rate, however many frames it is multiplied by.
+    same_rate = round(rate, 3) == round(fps, 3)
+    if not same_rate and abs(frame_count / fps - frame_count / rate) * rate > COUNT_RATE_SLACK:
+        return VARIABLE_RATE
+    if duration_s and duration_s > 0:
+        implied = duration_s * rate
+        if frame_count > implied + COUNT_OVER_SLACK:
+            return PAST_THE_END
+        if frame_count < implied * COUNT_LEAST_SHARE:
+            return PART_OF_THE_FILE
+    return None
+
+
 def counted_frames(
     frame_count: int | None, duration_s: float | None, fps: float | None
 ) -> int | None:
     """The container's count of video frames when it can be taken as the
-    picture's length at `fps`; None when there is no count, or it cannot.
+    picture's length at `fps`; None when there is no count, or it cannot
+    (`count_doubt` says why).
 
-    It can when it sits within a second of what the duration implies, which
-    covers what it is here for: a count one above duration times rate
-    (DJI_0027: 5746 against 5745), and an export whose audio runs a few
-    frames past its last picture. A count far from the duration is not the
-    picture's length in this timebase: a phone's variable-rate clip whose
-    average is not the rate declared, or a fragmented file whose table lists
-    only its first part. Clamping cuts to that would drop real footage, so
-    the duration is used for those, as it was before counts were stored.
+    What it is here for: a count one above duration times rate (DJI_0027:
+    5746 against 5745), and an export whose audio runs past its last
+    picture. Where it is not believed the duration is used, as it was
+    before counts were stored. With no duration the count stands.
     """
-    if not frame_count or frame_count <= 0 or not fps or fps <= 0:
+    if not frame_count or frame_count <= 0:
         return None
-    rate = effective_rate(fps)
-    if (
-        duration_s
-        and duration_s > 0
-        and abs(frame_count - duration_s * rate) > COUNT_TOLERANCE_S * rate
-    ):
-        return None
-    return frame_count
+    return None if count_doubt(frame_count, duration_s, fps) else frame_count
 
 
 def picture_end_s(clip: Clip) -> float | None:

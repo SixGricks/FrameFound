@@ -572,3 +572,139 @@ async def test_selects_mark_the_words_and_string_them_out(env: dict) -> None:  #
     ]
     assert body["unmapped"] == [] and body["offline"] == []
     assert wrong.is_error and "No path profile called" in wrong.content[0].text
+
+
+# --- a search hit handed on to build_selects ---------------------------------------
+
+
+async def _interview(env: dict, *cues: tuple[int, int, str]) -> uuid.UUID:  # noqa: F811
+    """MVI_4964 of the Dec 10 trip, with made-up lines of the shapes that
+    sent build_selects to the sentence before the one that was found."""
+    async with env["factory"]() as db:
+        library = (await db.execute(Library.__table__.select())).first()
+        asset = Asset(
+            library_id=library.id,
+            relative_path="Coatesville/2026/Interview/MVI_4964.MP4",
+            filename="MVI_4964.MP4",
+            extension="mp4",
+            media_type="video",
+            audio_codec="aac",
+            duration_s=95.0,
+            fps=29.97,
+            width=3840,
+            height=2160,
+            size_bytes=10_000,
+            mtime=BASE,
+            availability="online",
+        )
+        db.add(asset)
+        await db.flush()
+        transcript = Transcript(
+            asset_id=asset.id, language="en", model_name="fake/test", segment_count=len(cues)
+        )
+        db.add(transcript)
+        await db.flush()
+        db.add_all(
+            TranscriptSegment(transcript_id=transcript.id, start_ms=start, end_ms=end, text=text)
+            for start, end, text in cues
+        )
+        await db.commit()
+        return asset.id
+
+
+async def _found(session, query: str) -> dict:  # type: ignore[no-untyped-def]
+    """The moment a search answer gives for MVI_4964, as Claude reads it off
+    the line: the short id, and the seconds after the @."""
+    answer = await session.call_tool("search_media", {"query": query})
+    assert not answer.is_error, answer.content
+    [line] = [line for line in answer.content[0].text.splitlines() if " MVI_4964.MP4 " in line]
+    short_id, at = line.split(" ", 1)[0], line.split(" @", 1)[1].split("s ", 1)[0]
+    return {"id": short_id, "at_s": float(at)}
+
+
+async def _selected(session, moment: dict, **more: object) -> dict:  # type: ignore[no-untyped-def]
+    built = await session.call_tool(
+        "build_selects", {"title": "Thank-you", "moments": [moment], "return_xml": True, **more}
+    )
+    assert not built.is_error, built.content
+    [chosen] = built.structured_content["selects"]
+    return chosen
+
+
+async def test_a_search_hit_handed_to_build_selects_takes_the_sentence_found(
+    env: dict,  # noqa: F811
+) -> None:
+    """The Dec 10 bug, as it still happened through the connector. The line
+    that was found starts at 16.14 s, where the line before it ends. The
+    search answer printed "@16.1s", and 16.1 s is still inside the line
+    before, so that was the sentence build_selects took."""
+    await _interview(
+        env,
+        (12_000, 16_140, "We started on the back nine in March."),
+        (16_140, 21_300, "Your crew was out there every single morning."),
+    )
+    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+        hit = await _found(session, "every single morning")
+        chosen = await _selected(session, hit)
+        # A caller that has the time to a tenth of a second, as it was printed.
+        rounded = await _selected(session, {**hit, "at_s": 16.1})
+
+    assert hit["at_s"] == 16.14, "the time as it is stored, to the millisecond"
+    for select_ in (chosen, rounded):
+        assert select_["reason"] == "Your crew was out there every single morning."
+        assert (select_["in_s"], select_["out_s"]) == (16.14, 21.3)
+    assert (chosen["at_s"], rounded["at_s"]) == (16.14, 16.1)
+
+
+async def test_a_search_hit_in_a_lines_second_sentence_is_given_that_sentences_time(
+    env: dict,  # noqa: F811
+) -> None:
+    """A hit carried the time its transcript line starts. When the line
+    holds two sentences and the words searched for are in the second,
+    build_selects took the first from that time: 40 to 44 s for words said
+    between 44 and 48 s. The hit's time is now where the sentence that says
+    the query starts, so the time alone is enough."""
+    await _interview(env, (40_020, 48_000, "The rain came in April. Your crew kept on going."))
+    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+        hit = await _found(session, "kept on going")
+        chosen = await _selected(session, hit)
+        whole = await session.call_tool("search_media", {"query": "kept on going", "verbose": True})
+        # Words of the line's first sentence: the line's own start, as before.
+        opening = await _found(session, "rain came")
+        # A word of each sentence, and more of them in the second.
+        both = await _found(session, "rain kept going")
+        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+
+    assert hit["at_s"] == 44.01
+    assert chosen["reason"] == "Your crew kept on going."
+    assert (chosen["in_s"], chosen["out_s"], chosen["at_s"]) == (44.01, 48.0, 44.01)
+    [verbose_hit] = [h for h in whole.structured_content["hits"] if h["filename"] == "MVI_4964.MP4"]
+    assert verbose_hit["at_ms"] == 44_010, "verbose gives the same moment"
+    assert opening["at_s"] == 40.02
+    assert both["at_s"] == 44.01, "the sentence that says most of the query"
+    # Claude is told the time can be handed straight on.
+    said = " ".join((tools["search_media"].description or "").split())
+    assert "build_selects" in said and "at_s" in said
+
+
+async def test_a_search_hit_passed_with_its_query_still_takes_the_sentence_found(
+    env: dict,  # noqa: F811
+) -> None:
+    """build_selects said to pass `query` with a hit so the sentence that
+    says it is taken. That worked only for a line that starts on a whole
+    tenth of a second, because the hit's time was printed to a tenth: this
+    line starts at 40.02 s, was printed as 40.0, and the first sentence
+    came back. It holds for the time as printed now, and for 40.0 from a
+    caller that still has the rounded one."""
+    await _interview(env, (40_020, 48_000, "The rain came in April. Your crew kept on going."))
+    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+        hit = await _found(session, "kept on going")
+        chosen = await _selected(session, hit, query="kept on going")
+        rounded = await _selected(session, {**hit, "at_s": 40.0}, query="kept on going")
+
+    for select_ in (chosen, rounded):
+        assert select_["reason"] == "Your crew kept on going."
+        assert (select_["in_s"], select_["out_s"]) == (44.01, 48.0)
+    # The time asked for is given back as it was sent.
+    assert (chosen["at_s"], rounded["at_s"]) == (44.01, 40.0)
+    assert rounded["markers"][0]["marker_s"] == 44.01

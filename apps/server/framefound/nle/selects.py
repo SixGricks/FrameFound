@@ -25,6 +25,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from itertools import pairwise
 from pathlib import PurePosixPath
 from typing import Literal
 
@@ -47,19 +48,27 @@ _ENDS_SENTENCE = re.compile(r"[.!?…][\"'”’)\]]*\s*$")
 _STOP = re.compile(r"[.!?…]+[\"'”’)\]]*\s+")
 # Words whose full stop does not end a sentence. Two sentences left in one
 # piece is no worse than it was; "St. Andrews" cut in two starts a select in
-# the middle of a name.
-_ABBREVIATIONS = frozenset(
-    {"mr", "mrs", "ms", "dr", "st", "mt", "no", "vs", "co", "inc", "jr", "sr"}
-)
+# the middle of a name. "No." is one of them only before a figure ("No. 4"):
+# anywhere else it is an answer, and a sentence.
+_ABBREVIATIONS = frozenset({"mr", "mrs", "ms", "dr", "st", "mt", "vs", "co", "inc", "jr", "sr"})
 _OPENERS = "\"'“‘([¿¡"
-# A line that stops on one of these marks, or on a word no English sentence
-# ends with, is not finished, whatever the next line starts with.
+# A line that stops on one of these marks, or on a word that leaves it
+# unfinished, carries on, whatever the next line starts with. The second row
+# is the prepositions that take an object, which is where a name comes next
+# ("thank you to" / "Brian and the whole crew."). A sentence can end on one
+# of those ("that is who we went with"); the select is then a sentence
+# longer, which is better than a sentence cut in half.
 _CARRIES_ON = re.compile(
-    r"(?:[,;:\-–—]|\b(?:a|an|the|and|or|but|of|at|my|your|our|their|his|its))\s*$",
+    r"(?:[,;:\-–—]|\b(?:a|an|the|and|or|but|of|at|my|your|our|their|his|its"
+    r"|to|with|for|from|by|than))\s*$",
     re.IGNORECASE,
 )
 # "I" has a capital wherever it stands, so it is no sign of a new sentence.
 _FIRST_PERSON = re.compile(r"I(?:['’]\w+)?(?!\w)")
+_WORD = re.compile(r"[^\W_]+")
+# A time this far before a line starts, or less, is taken to be that start,
+# rounded on its way here (`starting_at`).
+ROUNDED_BY_MS = 50
 
 
 # --- moments ----------------------------------------------------------------
@@ -81,10 +90,12 @@ class Moment:
     them. `at_s` is where the marker goes: where the words start, or the
     frame that was found.
 
-    `asked_s` is the time that was asked for, which for a soundbite is
-    anywhere inside it. The answer gives it back beside the in and out that
-    were taken (`took` says how, `said` the words), so whoever asked can see
-    that the one holds the other without opening the XML.
+    `asked_s` is the time that was asked for, as it was sent. For a
+    soundbite that is anywhere inside it or just before it; for a search
+    hit put on the sentence that says the query, it is the hit's own time.
+    The answer gives it back beside the in and out that were taken (`took`
+    says how, `said` the words), so whoever asked can compare the two
+    without opening the XML.
 
     A moment that `merge` made holds the moments it was made from in
     `parts`; each of them keeps its own marker.
@@ -112,19 +123,44 @@ def _sentence_starts(text: str) -> list[int]:
     """Where each written sentence of `text` starts, as offsets into it.
 
     A sentence ends at a full stop, question mark, exclamation mark or
-    ellipsis that a space and then a capital letter or a figure follow. A
-    full stop after a single letter ("George E. Ley"), inside initials
-    ("U.S. Open") or after a short title ("St. Andrews") is part of a name.
+    ellipsis that a space and then a capital letter or a figure follow.
+
+    A full stop is part of a name, and ends nothing, after an initial
+    ("George E. Ley", "J. Smith said"), inside initials ("U.S. Open"),
+    after a short title ("St. Andrews") and in "No. 4". An initial is one
+    capital letter other than "I", with a capitalised word or nothing
+    before it. Any single letter used to count, and "no" with or without a
+    figure, so "It was just Brian and I.", "That was plan B." and "I said
+    no." did not end, and the sentence after came with them.
+
+    An ellipsis is a speaker trailing off, which is not always the end of
+    the sentence: "So... I think the crew did a great job" and "in March
+    and... Brian came out" are one sentence each. It ends one unless "I"
+    follows, which has its capital anywhere, or the words before it stop
+    on one that leaves a line unfinished (`_CARRIES_ON`).
     """
     starts = [0]
     for stop in _STOP.finditer(text):
         following = text[stop.end() :].lstrip(_OPENERS)
         if not following or not (following[0].isupper() or following[0].isdigit()):
             continue
-        if stop.group().rstrip().rstrip("\"'”’)]") == ".":
-            word = (text[: stop.start()].split() or [""])[-1].lstrip(_OPENERS)
-            if (len(word) == 1 and word.isalpha()) or "." in word or word.lower() in _ABBREVIATIONS:
+        mark = stop.group().rstrip().rstrip("\"'”’)]")
+        said = text[: stop.start()]
+        if mark == ".":
+            words = said.split()
+            word = (words or [""])[-1].lstrip(_OPENERS)
+            ahead = words[-2].lstrip(_OPENERS) if len(words) > 1 else ""
+            initial = (
+                len(word) == 1
+                and word.isupper()
+                and word != "I"
+                and (not ahead or ahead[0].isupper())
+            )
+            numbered = word.lower() == "no" and following[0].isdigit()
+            if initial or numbered or "." in word or word.lower() in _ABBREVIATIONS:
                 continue
+        elif not mark.strip(".…") and (_FIRST_PERSON.match(following) or _CARRIES_ON.search(said)):
+            continue
         starts.append(stop.end())
     return starts
 
@@ -162,15 +198,42 @@ def sentences(segments: list[Segment]) -> list[Segment]:
     return pieces
 
 
+def _early_ms(segment: Segment, at_s: float) -> int:
+    """How long after `at_s` the segment starts, in whole milliseconds.
+    16.15 - 16.1 is a hair under 0.05 as floats, and is 50 here."""
+    return round(segment.start_s * 1000) - round(at_s * 1000)
+
+
+def starting_at(segments: list[Segment], at_s: float) -> int | None:
+    """The segment `at_s` is the start of, when it is the start of one.
+
+    A hit's time is the start of the line that matched, but it does not
+    always arrive to the millisecond. A search answer printed it to a tenth
+    of a second (16.14 s as "16.1"), and whoever passes a time on may round
+    it as well. Rounded down, the time is still inside the line before, and
+    that line was taken. So a time is a line's start when it is that start
+    to the millisecond, or when it is up to 0.05 s before it, which is as
+    far as rounding to a tenth can move it.
+    """
+    early = [_early_ms(seg, at_s) for seg in segments]
+    if 0 in early:
+        return early.index(0)
+    return next((i for i, ms in enumerate(early) if 0 < ms <= ROUNDED_BY_MS), None)
+
+
 def spoken_at(segments: list[Segment], at_s: float) -> int | None:
     """The segment being said at `at_s`, or the next to start within a
-    second of it — a hit time is a segment's start, give or take rounding.
+    second of it. A time just short of a segment's start is that start,
+    rounded (`starting_at`), and means that segment.
 
     A segment's end can run past the start of the next one. Where two hold
     the time, the one that started later is the one being said: the first
     of them was taken, so a moment at the very start of a sentence got the
     sentence before it.
     """
+    start = starting_at(segments, at_s)
+    if start is not None and _early_ms(segments[start], at_s) > 0:
+        return start
     holding = [i for i, seg in enumerate(segments) if seg.start_s <= at_s < seg.end_s]
     if holding:
         return max(holding, key=lambda i: (segments[i].start_s, i))
@@ -180,25 +243,58 @@ def spoken_at(segments: list[Segment], at_s: float) -> int | None:
     return None
 
 
-def _opens_sentence(text: str, before: str) -> bool:
+def names_said(segments: list[Segment]) -> frozenset[str]:
+    """The words a transcript writes with a capital in the middle of a
+    line: its people, courses, companies and months.
+
+    The first word of a line has a capital whatever it is, and so does a
+    word after a full stop, the first word inside quotation marks, and
+    "I"; none of those says anything. A word with a full stop of its own
+    in the middle of a line is a title or an initial ("Mr.", "No. 4") and
+    is left out too. `segments` are a sentence each (`sentences`).
+    """
+    names: set[str] = set()
+    for segment in segments:
+        words = segment.text.split()
+        for position, (before, word) in enumerate(pairwise(words), start=1):
+            last = position == len(words) - 1
+            if _ENDS_SENTENCE.search(before) or word[0] in _OPENERS:
+                continue
+            if not last and _ENDS_SENTENCE.search(word):
+                continue
+            found = _WORD.match(word)
+            if found and found.group()[0].isupper() and found.group() != "I":
+                names.add(found.group())
+    return frozenset(names)
+
+
+def _opens_sentence(text: str, before: str, names: frozenset[str] = frozenset()) -> bool:
     """Whether `text` starts a new sentence although `before`, the line
     ahead of it, has no full stop: it does when it starts with a capital.
 
     The transcriber leaves the full stop off often enough, and with only
     the full stop to go by a select ran back through the sentence before
     ("so that was the hardest part of it" / "Thank you to every one of
-    you."). Two things are not a start: a capital after a line that is
-    plainly unfinished (it stops on a comma, a dash, or a word like "the",
-    "and" or "at": "what we did out here at" / "Coatesville was…"), and
-    "I". A name at the head of a line can still read as a start when the
-    line before gives no such sign ("and then we called" / "Brian to come
-    out."); the select is then the second half of the sentence, which
-    still holds the moment that was asked for.
+    you."). Three things are not a start. A capital after a line that is
+    plainly unfinished: it stops on a comma, a dash, or a word like "the",
+    "and", "at" or "to" ("I just want to say thank you to" / "Brian and
+    the whole crew."). "I". And a name: a word this transcript also writes
+    with a capital in the middle of a line (`names`), so "The first job we
+    did in" / "Coatesville was the mainline." is one sentence when someone
+    says "out at Coatesville" anywhere in the clip.
+
+    A name the transcript never has mid-line, after a line that gives no
+    sign of carrying on, still reads as a start ("and then we called" /
+    "Brian to come out."). The select is then the second half of the
+    sentence, which holds the moment that was asked for.
     """
     words = text.lstrip(" \t\n" + _OPENERS)
     if not words or not words[0].isupper():
         return False
-    return not (_CARRIES_ON.search(before) or _FIRST_PERSON.match(words))
+    if _CARRIES_ON.search(before) or _FIRST_PERSON.match(words):
+        return False
+    first = _WORD.match(words)
+    return first is None or first.group() not in names
 
 
 def speech_span(
@@ -206,6 +302,7 @@ def speech_span(
     hit: int,
     max_s: float = DEFAULT_MAX_SPEECH_S,
     at_s: float | None = None,
+    names: frozenset[str] | None = None,
 ) -> tuple[float, float, str]:
     """The soundbite around segment `hit`: its whole sentence, at most `max_s`.
 
@@ -219,14 +316,19 @@ def speech_span(
     either direction. The cap wins over the sentence: a superintendent who
     talks in one forty-second breath gets twenty, from the start of it, or
     around `at_s` where that is further in than the cap reaches.
+
+    `names` is `names_said(segments)`, for a caller that takes several
+    soundbites from one transcript and has worked it out already.
     """
+    if names is None:
+        names = names_said(segments)
     first = last = hit
     start, end = segments[hit].start_s, segments[hit].end_s
     while first > 0:
         before = segments[first - 1]
         if (
             _ENDS_SENTENCE.search(before.text)
-            or _opens_sentence(segments[first].text, before.text)
+            or _opens_sentence(segments[first].text, before.text, names)
             or segments[first].start_s - before.end_s > SENTENCE_GAP_S
             or end - before.start_s > max_s
         ):
@@ -236,7 +338,7 @@ def speech_span(
     while last + 1 < len(segments) and not _ENDS_SENTENCE.search(segments[last].text):
         after = segments[last + 1]
         if (
-            _opens_sentence(after.text, segments[last].text)
+            _opens_sentence(after.text, segments[last].text, names)
             or after.start_s - segments[last].end_s > SENTENCE_GAP_S
             or after.end_s - start > max_s
         ):

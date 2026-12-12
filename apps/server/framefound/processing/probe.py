@@ -27,6 +27,23 @@ log = structlog.get_logger()
 
 SUBPROCESS_TIMEOUT_S = 60
 
+# assets.frame_count is a 32-bit INTEGER column. PostgreSQL refuses a larger
+# number, and it refused the clip's whole metadata update with it: a file
+# whose table said 2,415,919,104 frames ended `metadata_failed` with no
+# duration or rate stored either. SQLite stores any number, so no test saw
+# it. No recording is this long (414 days at 60 frames a second).
+MAX_FRAME_COUNT = 2**31 - 1
+# How far, in frames, a container's count may sit from the length of its
+# video stream and still be kept: rounding in the two numbers it is checked
+# against, and no more.
+FRAME_COUNT_SLACK = 1.5
+# How far into the file its picture may start and the count still be kept.
+# An encoder that stores frames out of order shows its first one a few
+# frames in. A picture that starts later than this is laid out some other
+# way, and a count of its frames says nothing about where in the file they
+# fall.
+LATE_START_S = 0.5
+
 
 def _run_json_tool(argv: list[str]) -> Any | None:
     try:
@@ -41,19 +58,23 @@ def _run_json_tool(argv: list[str]) -> Any | None:
         return None
 
 
-def _run_exiftool(argv: list[str]) -> list[dict[str, Any]]:
+def _run_exiftool(argv: list[str]) -> list[dict[str, Any]] | None:
     """The first record of each command in one ExifTool run.
 
     `-execute` lets one process answer two questions about a file, which
     costs a third of starting Perl twice. Each command prints its own JSON
-    array, one after the other."""
+    array, one after the other.
+
+    None when ExifTool could not be started or ran out of time: asking it
+    again would fail the same way, and a file that makes it hang would be
+    waited on twice. [] when it ran and refused the question."""
     try:
         completed = subprocess.run(  # noqa: S603 - fixed binary, argv form, no shell
             argv, capture_output=True, timeout=SUBPROCESS_TIMEOUT_S, check=False
         )
     except (OSError, subprocess.TimeoutExpired):
         log.warning("probe.tool_failed", tool=argv[0])
-        return []
+        return None
     if completed.returncode != 0:
         return []
     text = completed.stdout.decode("utf-8", errors="replace")
@@ -99,12 +120,26 @@ MAX_OFFSET_MIN = 14 * 60
 SAME_CLOCK_S = 45 * 60
 
 # 'YYYY:MM:DD HH:MM:SS' as ExifTool prints it, or ISO as ffprobe does, with
-# optional fractions of a second and an optional offset.
+# optional fractions of a second and an optional offset. ExifTool adds
+# ' DST' after the offset of an AVCHD time shot in daylight saving
+# ('2012:07:12 10:25:11-04:00 DST'). The offset already includes that hour,
+# so the word is read past and nothing more is done with it.
 _STAMP = re.compile(
     r"^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?"
-    r"\s*(Z|[+\-]\d{2}:?\d{2})?$"
+    r"\s*(Z|[+\-]\d{2}:?\d{2})?(?:\s*DST)?$"
 )
 _OFFSET = re.compile(r"^([+\-])(\d{2}):?(\d{2})$")
+
+# A date this close to either end of the calendar is a clock that was never
+# set ('0001:01:01 00:00:00' is what some software writes for no date). It is
+# also one that an offset or a zone carries off the calendar, which raised
+# OverflowError where the time was placed. No offset or zone is two days.
+_CALENDAR_EDGE = timedelta(days=2)
+
+
+def _never_set(wall: datetime) -> bool:
+    """True for digits at the very start or end of the calendar."""
+    return wall - datetime.min < _CALENDAR_EDGE or datetime.max - wall < _CALENDAR_EDGE
 
 
 def _offset_minutes(value: Any) -> int | None:
@@ -141,6 +176,8 @@ def parse_stamp(value: Any) -> tuple[datetime, int | None] | None:
         wall = datetime(year, month, day, hour, minute, second)  # noqa: DTZ001 - a wall clock
     except ValueError:
         return None  # '0000:00:00 00:00:00', a clock that was never set
+    if _never_set(wall):
+        return None
     return wall, _offset_minutes(match[7])
 
 
@@ -173,7 +210,8 @@ def capture_from_tags(tags: dict[str, Any]) -> dict[str, Any]:
     One reading is chosen, the first of these the file has:
 
     1. the moment of exposure (DateTimeOriginal), with the offset the camera
-       wrote beside it (OffsetTimeOriginal, or Canon's own TimeZone tag).
+       wrote beside it (OffsetTimeOriginal, or Canon's own TimeZone tag),
+       or the offset on another copy of the same tag with the same digits.
        With no offset, and the same digits as the container's creation time,
        it is the same clock written twice and says no more than 3 does;
     2. a creation time that states its offset: Apple's CreationDate, Sony's
@@ -229,7 +267,8 @@ def capture_from_tags(tags: dict[str, Any]) -> dict[str, Any]:
             ("SubSecDateTimeOriginal", "Composite"),
             ("DateTimeOriginal", "ExifIFD"),
         ):
-            for group, label, wall, offset in stamps(name, first):
+            found = list(stamps(name, first))
+            for group, label, wall, offset in found:
                 if offset is not None:
                     return label, wall, offset, False
                 if group in ("Composite", "ExifIFD", ""):
@@ -237,6 +276,13 @@ def capture_from_tags(tags: dict[str, Any]) -> dict[str, Any]:
                         return f"{label}+OffsetTimeOriginal", wall, beside, False
                     if (zone := canon_zone()) is not None:
                         return f"{label}+Canon:TimeZone", wall, zone, False
+                # The same moment written twice, where only the other copy
+                # states its offset (EXIF without, XMP with): that copy is
+                # the one read. Other digits are another statement and lend
+                # nothing.
+                for _group, other, digits, stated in found[1:]:
+                    if stated is not None and digits == wall:
+                        return other, wall, stated, False
                 same_clock = (
                     container is not None
                     and abs((wall - container[1]).total_seconds()) < SAME_CLOCK_S
@@ -293,6 +339,76 @@ def _fps_from_ratio(ratio: str) -> float | None:
     return None
 
 
+def _ratio(text: Any) -> float | None:
+    """'30000/1001' as a number, not rounded; None for '0/0' and the like."""
+    if not isinstance(text, str):
+        return None
+    with contextlib.suppress(ValueError, ZeroDivisionError):
+        num, _, den = text.partition("/")
+        value = float(num) / float(den or 1)
+        if 0 < value < float("inf"):
+            return value
+    return None
+
+
+def frame_count_of(
+    stream: dict[str, Any], container_start: Any = None
+) -> tuple[int | None, str | None]:
+    """The frames a container says its video stream holds, when that number
+    is the length of the picture: `(count, None)`. `(None, None)` when the
+    container keeps no count (Matroska, a transport stream). `(None, why)`
+    when it gives one that is not kept; `why` is a sentence for a report.
+
+    `stream` is one of ffprobe's streams and `container_start` its format's
+    `start_time`. Both places that read a count go through here (the
+    metadata stage, and ops/frame_counts.py for older files).
+
+    A count is kept when that many frames at the stream's own average rate
+    last as long as the stream does, give or take a frame and a half, and
+    the picture starts where the file does. A camera's file passes, and so
+    does an export whose sound runs past its picture: the stream's length is
+    the picture's, where the container's covers the sound. What does not
+    pass:
+
+    - a file trimmed without re-encoding, whose table still lists the
+      frames before the cut (615 listed, 600 shown);
+    - a fragmented file, whose table lists its first fragment (30 of 600);
+    - a picture that starts more than `LATE_START_S` into the file;
+    - a number past `MAX_FRAME_COUNT`, or one with no stream length or rate
+      to check it against.
+
+    Cuts are held to the stored count (nle/fcp7.py). One that is not the
+    picture's length would drop footage that is there, or point past the
+    last frame; with none, a cut is held to the duration as it always was.
+    """
+    counted = _as_int(stream.get("nb_frames"))
+    if counted is None or counted <= 0:
+        return None, None
+    if counted > MAX_FRAME_COUNT:
+        return None, f"it lists {counted:,} frames, more than any recording holds"
+    seconds = _as_float(stream.get("duration"))
+    rate = _ratio(stream.get("avg_frame_rate")) or _ratio(stream.get("r_frame_rate"))
+    if not seconds or seconds <= 0 or not rate:
+        return (
+            None,
+            f"it lists {counted:,} frames and gives no picture length to check that against",
+        )
+    length = seconds * rate
+    if abs(counted - length) > FRAME_COUNT_SLACK:
+        return (
+            None,
+            f"it lists {counted:,} frames, and its picture is {round(length):,} frames long",
+        )
+    starts = _as_float(stream.get("start_time")) or 0.0
+    late = starts - (_as_float(container_start) or 0.0)
+    if late > LATE_START_S:
+        return (
+            None,
+            f"it lists {counted:,} frames, and its picture starts {late:.1f} s into the file",
+        )
+    return counted, None
+
+
 def probe_ffprobe(path: Path) -> dict[str, Any]:
     if shutil.which("ffprobe") is None:
         return {}
@@ -322,6 +438,8 @@ def probe_ffprobe(path: Path) -> dict[str, Any]:
     if isinstance(created, str):
         with contextlib.suppress(ValueError):
             stamp = datetime.fromisoformat(created.replace("Z", "+00:00"))
+            if _never_set(stamp.replace(tzinfo=None)):
+                raise ValueError(created)  # no time at all, as `parse_stamp` has it
             offset = stamp.utcoffset()
             fields["captured_at"] = stamp if offset is not None else stamp.replace(tzinfo=UTC)
             fields["captured_wall"] = stamp.replace(tzinfo=None)
@@ -349,8 +467,12 @@ def probe_ffprobe(path: Path) -> dict[str, Any]:
             # short about half the time (DJI_0027: 5745 against 5746), and
             # the format's duration includes audio that can outlast the
             # picture. Matroska and transport streams do not say; None then.
-            if (counted := _as_int(stream.get("nb_frames"))) and counted > 0:
+            # Kept only where it is the picture's length (`frame_count_of`).
+            counted, why_not = frame_count_of(stream, fmt.get("start_time"))
+            if counted is not None:
                 fields["frame_count"] = counted
+            elif why_not:
+                log.info("probe.frame_count_not_kept", reason=why_not)
         elif codec_type == "audio" and "audio_codec" not in fields:
             fields["audio_codec"] = stream.get("codec_name")
             fields["sample_rate"] = _as_int(stream.get("sample_rate"))
@@ -498,6 +620,8 @@ def probe_exiftool(path: Path) -> dict[str, Any]:
     records = _run_exiftool(
         ["exiftool", "-json", "-n", str(path), "-execute", *_TIME_ARGS, str(path)]
     )
+    if records is None:
+        return {}  # it did not run or did not finish; a second start would not either
     if not records:
         # An ExifTool too old for the second question still answers the
         # first. Its times then come without groups, which is enough to

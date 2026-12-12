@@ -10,15 +10,17 @@ A file's own account of its time is stubbed here (the tool's
 `read_capture`); tests/test_probe.py covers how it is read from a file.
 """
 
+import csv
 import shutil
 import subprocess
+import unicodedata
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from framefound.config import get_settings
@@ -80,7 +82,7 @@ def container(wall: datetime, **extra: Any) -> dict[str, Any]:
 
 
 async def _library(db: AsyncSession, root: Path, **kwargs: Any) -> Library:
-    library = Library(name="GELCO", root_path=str(root / "GELCO"), **kwargs)
+    library = Library(**{"name": "GELCO", "root_path": str(root / "GELCO"), **kwargs})
     db.add(library)
     await db.flush()
     return library
@@ -698,9 +700,9 @@ async def test_reread_opens_a_file_whose_reading_is_kept(
 async def test_relight_brings_stale_shots_into_line_with_a_time_already_right(
     db: AsyncSession, tmp_path: Path, files: Files
 ) -> None:
-    """A Reprocess puts the clip's time right through the metadata stage
-    and leaves its shots with the sun of the old time. The time no longer
-    moves, so only asking finds them."""
+    """A clip whose file changed on disk is read again by the scanner: the
+    metadata stage puts its time right and leaves its shots with the sun of
+    the old time. The time no longer moves, so only asking finds them."""
     day = await _the_day(db, tmp_path, files, time_zone=NEW_YORK)
     day["mvi"].captured_at = datetime(2026, 12, 10, 14, 20, 15, tzinfo=UTC)
     day["mvi"].captured_wall = datetime(2026, 12, 10, 9, 20, 15)
@@ -712,3 +714,318 @@ async def test_relight_brings_stale_shots_into_line_with_a_time_already_right(
 
     await db.refresh(day["shot"])
     assert day["shot"].light == "low sun"
+
+
+# --- review of the tool, 2026-12 -------------------------------------------------
+
+
+async def test_a_file_the_tool_may_not_look_at_is_counted_not_a_traceback(
+    db: AsyncSession, tmp_path: Path, files: Files, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder the worker may not enter, or a share that stalls: asking
+    whether the file is there raises for anything but "no such file". One
+    such file ended the run with a traceback and no report for any file."""
+    day = await _the_day(db, tmp_path, files)
+    is_file = Path.is_file
+
+    def locked(self: Path) -> bool:
+        if self.name == "MVI_5218.MP4":
+            raise PermissionError(13, "Permission denied", str(self))
+        return is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", locked)
+
+    p = await tool.plan(db, library_name="GELCO", zone=NEW_YORK)
+
+    assert p.unreachable == 1
+    assert [item.asset.filename for item in p.items] == ["DJI_0027.MP4", "DJI_0031.JPG"]
+    assert day["mvi"].id not in {item.asset.id for item in p.items}
+    assert "1 could not be reached" in tool.describe(p)
+
+
+async def test_folder_is_matched_whatever_its_case_on_a_database_that_minds_case(
+    db: AsyncSession, tmp_path: Path, files: Files
+) -> None:
+    """PostgreSQL's LIKE minds case and SQLite's does not, so `--folder
+    "coatesville cc/2026/drone"` found the files here and nothing in
+    production. SQLite is told to mind case for this test, which is what
+    the live database does."""
+    await _the_day(db, tmp_path, files)
+    await db.execute(text("PRAGMA case_sensitive_like = ON"))
+
+    async def chosen(folder: str) -> list[str]:
+        p = await tool.plan(db, library_name="GELCO", zone=NEW_YORK, folder=folder)
+        return [item.asset.filename for item in p.items]
+
+    assert await chosen(DRONE) == ["DJI_0027.MP4", "DJI_0031.JPG"]
+    assert await chosen(DRONE.lower()) == ["DJI_0027.MP4", "DJI_0031.JPG"]
+    assert await chosen(f"/{DRONE.upper()}/") == ["DJI_0027.MP4", "DJI_0031.JPG"]
+    assert await chosen("Coatesville CC/2026/Dro") == []  # whole folder names, still
+    assert await chosen("Coatesville CC/2026/Dron_") == []  # and no wildcards
+
+
+async def test_folder_is_matched_however_its_accents_are_stored(
+    db: AsyncSession, tmp_path: Path, files: Files
+) -> None:
+    """The catalogue holds a path as the disk spells it. A Mac spells
+    'é' as 'e' and an accent; a keyboard types it as one character."""
+    gelco = await _library(db, tmp_path, time_zone=NEW_YORK)
+    typed = "Trips/Montr\u00e9al 2027"
+    on_disk = unicodedata.normalize("NFD", typed)
+    assert typed != on_disk
+    await _canon(db, gelco, f"{on_disk}/MVI_7001.MP4", datetime(2027, 1, 15, 12, 0), files)
+    await _canon(db, gelco, f"{GROUND}/MVI_5218.MP4", datetime(2026, 12, 10, 9, 20, 15), files)
+    await db.commit()
+
+    for asked in (typed, on_disk, typed.upper()):
+        p = await tool.plan(db, library_name="GELCO", folder=asked)
+        assert [item.asset.filename for item in p.items] == ["MVI_7001.MP4"], asked
+
+
+async def test_a_folder_that_matches_nothing_is_said_not_just_nothing_to_change(
+    db: AsyncSession, tmp_path: Path, files: Files, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A mistyped folder ended in "Nothing to change.", which reads as a
+    library already put right."""
+    await _the_day(db, tmp_path, files)
+
+    assert await tool.main(["--library", "GELCO", "--folder", "Coatsville CC", "--apply"]) == 0
+
+    out = capsys.readouterr().out
+    assert "No catalogued file is in the folder 'Coatsville CC' of GELCO." in out
+    assert "Check the spelling" in out
+    found = await tool.plan(db, library_name="GELCO", folder="coatesville cc")
+    assert "No catalogued file" not in tool.describe(found)
+    assert await _audits(db) == []
+
+
+async def test_a_file_dated_at_the_edge_of_the_calendar_does_not_stop_the_run(
+    db: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A still dated 9999:12:31 in a library west of Greenwich: the zone
+    carried it off the calendar, and the OverflowError took the report for
+    every other file with it. The file is read here by the tool's own
+    reader, from what ExifTool would print."""
+    from framefound.processing import probe
+
+    printed = {
+        "unset.jpg": {"ExifIFD:DateTimeOriginal": "9999:12:31 23:59:59"},
+        "MVI_5218.MP4": {
+            "QuickTime:CreateDate": "2026:12:10 09:20:15",
+            "IFD0:Make": "Canon",
+            "IFD0:Model": "Canon EOS R8",
+        },
+    }
+    monkeypatch.setattr(probe.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(probe, "_run_exiftool", lambda argv: [printed[Path(argv[-1]).name]])
+    gelco = await _library(db, tmp_path)
+    await _asset(
+        db,
+        gelco,
+        "Stills/unset.jpg",
+        datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC),
+        media_type="image",
+    )
+    clip = await _asset(
+        db,
+        gelco,
+        f"{GROUND}/MVI_5218.MP4",
+        datetime(2026, 12, 10, 9, 20, 15, tzinfo=UTC),
+        camera_make="Canon",
+        camera_model="Canon EOS R8",
+    )
+    await db.commit()
+
+    p = await tool.plan(db, library_name="GELCO", zone=NEW_YORK)
+
+    assert p.no_time == 1
+    assert [item.asset.id for item in p.items] == [clip.id]
+    assert p.items[0].placed.when == datetime(2026, 12, 10, 14, 20, 15, tzinfo=UTC)
+    assert "1 hold no time" in tool.describe(p)
+
+
+async def test_reread_opens_a_row_that_was_never_given_a_time(
+    db: AsyncSession, tmp_path: Path, files: Files
+) -> None:
+    """The report sent the operator to Reprocess for a row with no capture
+    time. Reprocess does not read a file's metadata again, and neither did
+    --reread: such a row (a summer AVCHD clip from before its time could be
+    read, a probe that timed out) had no way to a time at all."""
+    gelco = await _library(db, tmp_path, time_zone=NEW_YORK)
+    wall = datetime(2012, 7, 12, 10, 25, 11)
+    files["00012.MTS"] = {
+        "captured_at": datetime(2012, 7, 12, 14, 25, 11, tzinfo=UTC),
+        "captured_wall": wall,
+        "captured_offset": -240,
+        "captured_field": "H264:DateTimeOriginal",
+    }
+    clip = await _asset(db, gelco, "Archive/2012/00012.MTS", None)
+    await db.commit()
+
+    default = await tool.plan(db, library_name="GELCO")
+
+    assert (default.untimed, default.items) == (1, [])
+    said = tool.describe(default)
+    assert "1 have no capture time on record (--reread opens them)" in said
+    assert "Reprocess" not in said
+
+    again = await tool.plan(db, library_name="GELCO", reread=True)
+
+    assert again.untimed == 0
+    (item,) = again.items
+    assert (item.asset.id, item.old, item.from_file) == (clip.id, None, True)
+    assert item.placed.when == datetime(2012, 7, 12, 14, 25, 11, tzinfo=UTC)
+    assert "Archive/2012/00012.MTS: none -> 2012-07-12 14:25:11 UTC (new, offset:-04:00)" in (
+        tool.describe(again)
+    )
+
+    assert await tool.main(["--library", "GELCO", "--reread", "--apply"]) == 0
+    await db.refresh(clip)
+    assert _as_utc(clip.captured_at) == datetime(2012, 7, 12, 14, 25, 11, tzinfo=UTC)
+    assert clip.captured_rule == "offset:-04:00"
+
+
+async def test_reread_counts_an_untimed_row_whose_file_still_holds_no_time(
+    db: AsyncSession, tmp_path: Path, files: Files
+) -> None:
+    gelco = await _library(db, tmp_path, time_zone=NEW_YORK)
+    files["logo.png"] = {}
+    await _asset(db, gelco, "Graphics/logo.png", None, media_type="image")
+    await db.commit()
+
+    p = await tool.plan(db, library_name="GELCO", reread=True)
+
+    assert (p.untimed, p.no_time, p.items) == (0, 1, [])
+
+
+def test_the_tools_own_account_of_itself_does_not_send_anyone_to_reprocess() -> None:
+    """Reprocess reads metadata again only for a file marked damaged
+    (api/v1/assets.py). What reads a time again is this tool's --reread,
+    and the scanner when a file changes on disk."""
+    assert tool.__doc__ is not None
+    assert "Reprocess" not in tool.__doc__
+    assert "--reread" in tool.__doc__
+
+
+async def _eight_canon_clips(db: AsyncSession, tmp_path: Path, files: Files) -> Library:
+    gelco = await _library(db, tmp_path, time_zone=NEW_YORK)
+    for n in range(8):
+        await _canon(
+            db, gelco, f"{GROUND}/MVI_60{n:02d}.MP4", datetime(2026, 12, 10, 9, n, 15), files
+        )
+    await db.commit()
+    return gelco
+
+
+def _records(tmp_path: Path) -> list[Path]:
+    return sorted((tmp_path / "data" / "capture_times").glob("*.csv"))
+
+
+async def test_apply_keeps_a_record_of_every_time_it_replaced(
+    db: AsyncSession, tmp_path: Path, files: Files, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The report shows five files of a camera and the audit row holds
+    counts, so an --apply over a few thousand clips left the old time of
+    all but five recorded nowhere. Every one is now written to a file
+    before anything is stored."""
+    await _eight_canon_clips(db, tmp_path, files)
+
+    assert await tool.main(["--library", "GELCO"]) == 0
+    assert _records(tmp_path) == []  # a report writes nothing
+
+    assert await tool.main(["--library", "GELCO", "--apply"]) == 0
+
+    (record,) = _records(tmp_path)
+    assert record.name.startswith("GELCO-")
+    with record.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["path"] for row in rows] == [f"{GROUND}/MVI_60{n:02d}.MP4" for n in range(8)]
+    assert [row["old_utc"] for row in rows] == [f"2026-12-10T09:0{n}:15Z" for n in range(8)]
+    assert [row["new_utc"] for row in rows] == [f"2026-12-10T14:0{n}:15Z" for n in range(8)]
+    assert {row["rule"] for row in rows} == {"zone:America/New_York"}
+    out = capsys.readouterr().out
+    assert "Stored: 8 capture time(s) corrected" in out
+    assert str(record) in out
+    (audit,) = await _audits(db)
+    assert audit.detail["record"] == str(record)
+    assert audit.detail["moved"] == 8
+
+
+async def test_a_record_is_a_new_file_every_time(
+    db: AsyncSession, tmp_path: Path, files: Files
+) -> None:
+    """Two runs in the same second must not share a file: the first one's
+    old times would be gone."""
+    await _eight_canon_clips(db, tmp_path, files)
+    p = await tool.plan(db, library_name="GELCO")
+    now = datetime(2026, 12, 12, 10, 15, 0, tzinfo=UTC)
+
+    first = tool.write_record(p, now)
+    second = tool.write_record(p, now)
+
+    assert first.name == "GELCO-20261212T101500Z.csv"
+    assert second != first
+    assert first.read_text(encoding="utf-8") == second.read_text(encoding="utf-8")
+    assert len(_records(tmp_path)) == 2
+
+
+async def test_a_row_given_its_first_time_is_recorded_with_no_old_one(
+    db: AsyncSession, tmp_path: Path, files: Files
+) -> None:
+    gelco = await _library(db, tmp_path, name="Trips / 2027", time_zone=NEW_YORK)
+    files["00012.MTS"] = container(datetime(2027, 1, 15, 12, 0))
+    await _asset(db, gelco, "Archive/00012.MTS", None)
+    await db.commit()
+
+    assert await tool.main(["--library", "Trips / 2027", "--reread", "--apply"]) == 0
+
+    (record,) = _records(tmp_path)
+    assert "/" not in record.name and " " not in record.name  # a library's name is not a path
+    with record.open(newline="", encoding="utf-8") as handle:
+        (row,) = list(csv.DictReader(handle))
+    assert (row["old_utc"], row["new_utc"]) == ("", "2027-01-15T12:00:00Z")
+
+
+async def test_nothing_is_stored_when_the_record_cannot_be_written(
+    db: AsyncSession, tmp_path: Path, files: Files, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The record is the only copy of the old times. Without it the times
+    stay as they are, and the operator is told why and what to do."""
+    day = await _the_day(db, tmp_path, files, time_zone=NEW_YORK)
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "data" / "capture_times").write_text("a file where the folder should be")
+
+    assert await tool.main(["--library", "GELCO", "--apply"]) == 1
+
+    await db.refresh(day["mvi"])
+    assert _as_utc(day["mvi"].captured_at) == datetime(2026, 12, 10, 9, 20, 15, tzinfo=UTC)
+    assert day["mvi"].captured_rule is None
+    assert await _audits(db) == []
+    out = capsys.readouterr().out
+    assert "Not stored" in out
+    assert "Nothing was changed" in out
+
+
+async def test_an_apply_that_moves_no_time_writes_no_record(
+    db: AsyncSession, tmp_path: Path, files: Files
+) -> None:
+    """Keeping a reading beside a time that stays where it is replaces
+    nothing."""
+    gelco = await _library(db, tmp_path, time_zone=NEW_YORK)
+    wall = datetime(2026, 12, 10, 15, 2, 11)
+    files["DJI_0027.MP4"] = container(wall)
+    await _asset(
+        db,
+        gelco,
+        f"{DRONE}/DJI_0027.MP4",
+        wall.replace(tzinfo=UTC),
+        camera_make="DJI",
+        camera_model="FC8482",
+    )
+    await db.commit()
+
+    assert await tool.main(["--library", "GELCO", "--apply"]) == 0
+
+    assert _records(tmp_path) == []
+    (audit,) = await _audits(db)
+    assert "record" not in audit.detail

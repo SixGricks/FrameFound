@@ -509,3 +509,496 @@ def test_without_exiftool_the_containers_time_is_still_only_a_claim(
     assert fields["captured_wall"] == datetime(2026, 12, 10, 9, 20, 15)
     assert fields["captured_claims_utc"] is True
     assert "captured_offset" not in fields
+
+
+# --- the frame count a container gives ------------------------------------------
+#
+# Review of 2026-12. The count a container states was kept whatever it was.
+# A file trimmed without re-encoding lists 615 frames and shows 600; a
+# fragmented file lists the 30 of its first fragment; a damaged table can
+# say 2,415,919,104, which the INTEGER column refuses on PostgreSQL, and
+# that failed the clip's whole metadata stage. The count is now kept only
+# where counting that many frames from the start of the file ends where the
+# video stream itself ends.
+
+
+def _video_stream(nb_frames: object, seconds: object, **more: object) -> dict[str, object]:
+    return {
+        "codec_type": "video",
+        "codec_name": "h264",
+        "width": 1920,
+        "height": 1080,
+        "avg_frame_rate": "30000/1001",
+        "r_frame_rate": "30000/1001",
+        "start_time": "0.000000",
+        "duration": seconds,
+        "nb_frames": nb_frames,
+        **more,
+    }
+
+
+def _probed(
+    monkeypatch: pytest.MonkeyPatch, stream: dict[str, object], container_s: str = "30.030000"
+) -> dict[str, object]:
+    """What probe_ffprobe makes of an answer from ffprobe, without ffprobe."""
+    from framefound.processing import probe
+
+    answer = {
+        "format": {"duration": container_s, "start_time": "0.000000"},
+        "streams": [stream, {"codec_type": "audio", "codec_name": "aac", "channels": 2}],
+    }
+    monkeypatch.setattr(probe.shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    monkeypatch.setattr(probe, "_run_json_tool", lambda _argv: answer)
+    return probe.probe_ffprobe(Path("clip.mp4"))
+
+
+def test_a_count_that_matches_the_picture_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DJI_0027 as ffprobe reports it, and an export whose music runs a
+    second and a half past its 900 frames: the picture's own length is what
+    the count is checked against, not the container's."""
+    drone = _video_stream(
+        "5746", "95.862433", avg_frame_rate="60000/1001", r_frame_rate="60000/1001"
+    )
+    assert _probed(monkeypatch, drone, "95.862433")["frame_count"] == 5746
+
+    export = _probed(monkeypatch, _video_stream("900", "30.030000"), "31.500000")
+    assert export["frame_count"] == 900
+    assert export["duration_s"] == 31.5
+
+    # Frames stored out of order with no edit list: the first one shown is
+    # two frames in, and the sound starts at nought. All 90 are there.
+    reordered = _video_stream("90", "3.003000", start_time="0.066733")
+    assert _probed(monkeypatch, reordered, "3.069733")["frame_count"] == 90
+
+
+@pytest.mark.parametrize(
+    ("stream", "what"),
+    [
+        (_video_stream("615", "20.030000"), "trimmed without re-encoding: 600 are shown"),
+        (
+            _video_stream("30", "20.021354", avg_frame_rate="1152000/38441", r_frame_rate="30/1"),
+            "fragmented: the table lists its first fragment",
+        ),
+        (_video_stream("90", "3.003000", start_time="2.000000"), "the picture starts 2 s in"),
+        (_video_stream("900", None), "no length to check the count against"),
+        (_video_stream("900", "30.030000", avg_frame_rate="0/0", r_frame_rate="0/0"), "no rate"),
+        (_video_stream("N/A", "30.030000"), "the container keeps no count"),
+        (_video_stream("0", "30.030000"), "nothing counted"),
+        (_video_stream("-5", "30.030000"), "not a count"),
+    ],
+    ids=["trimmed", "fragmented", "late start", "no length", "no rate", "N/A", "zero", "negative"],
+)
+def test_a_count_that_is_not_the_pictures_length_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch, stream: dict[str, object], what: str
+) -> None:
+    fields = _probed(monkeypatch, stream)
+    assert "frame_count" not in fields, what
+    # The rest of what the file says is still read.
+    assert fields["video_codec"] == "h264" and fields["duration_s"] == 30.03
+
+
+def test_a_count_the_column_cannot_hold_is_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """assets.frame_count is a 32-bit INTEGER. SQLite stores any number, so
+    only the value can show this: PostgreSQL refused 2,415,919,104 and the
+    clip ended `metadata_failed` with none of its other fields stored."""
+    from framefound.processing import probe
+
+    assert probe.MAX_FRAME_COUNT == 2_147_483_647
+
+    def says(count: int) -> dict[str, object]:
+        seconds = repr(count / 30)  # a picture that really would be that long
+        stream = _video_stream(str(count), seconds, avg_frame_rate="30/1", r_frame_rate="30/1")
+        return _probed(monkeypatch, stream, seconds)
+
+    assert says(2_147_483_647)["frame_count"] == 2_147_483_647
+    assert "frame_count" not in says(2_147_483_648)
+    # The file the review made: 15 frames whose table says 0x90000000.
+    odd = _video_stream("2415919104", "0.500000", avg_frame_rate="30/1", r_frame_rate="30/1")
+    fields = _probed(monkeypatch, odd, "0.500000")
+    assert "frame_count" not in fields
+    assert (fields["duration_s"], fields["fps"]) == (0.5, 30.0)
+
+
+def test_why_a_count_is_not_kept_is_said_in_words() -> None:
+    """The maintenance tool names each such file with this sentence."""
+    from framefound.processing.probe import frame_count_of
+
+    assert frame_count_of(_video_stream("900", "30.030000")) == (900, None)
+    assert frame_count_of(_video_stream("N/A", "30.030000")) == (None, None)
+    assert frame_count_of(_video_stream("615", "20.030000")) == (
+        None,
+        "it lists 615 frames, and its picture is 600 frames long",
+    )
+    assert frame_count_of(_video_stream("90", "3.003000", start_time="2.000000")) == (
+        None,
+        "it lists 90 frames, and its picture starts 2.0 s into the file",
+    )
+    # Late is measured from where the file starts, and a few frames are not
+    # late: an encoder that reorders frames shows its first one that far in.
+    late = _video_stream("90", "3.003000", start_time="2.000000")
+    assert frame_count_of(late, "2.000000") == (90, None)
+    assert frame_count_of(_video_stream("90", "3.003000", start_time="0.066733")) == (90, None)
+    assert frame_count_of(_video_stream("90", "3.003000", start_time="0.500000")) == (90, None)
+    assert frame_count_of(_video_stream("90", "3.003000", start_time="0.534000"))[0] is None
+    assert frame_count_of(_video_stream("2415919104", "0.500000")) == (
+        None,
+        "it lists 2,415,919,104 frames, more than any recording holds",
+    )
+    assert frame_count_of(_video_stream("900", None)) == (
+        None,
+        "it lists 900 frames and gives no picture length to check that against",
+    )
+
+
+def _generated(path: Path, *args: str) -> Path:
+    subprocess.run(  # noqa: S603 - fixed binary, argv form
+        ["ffmpeg", "-v", "error", "-y", *args, str(path)],  # noqa: S607
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    return path
+
+
+# 90 frames of 29.97 with a keyframe every 30 and no reordering, and sound
+# that lasts a second and a half longer.
+_PICTURE = ("-f", "lavfi", "-t", "3.003", "-i", "testsrc2=size=160x90:rate=30000/1001")
+_SOUND = ("-f", "lavfi", "-t", "4.5", "-i", "sine=frequency=440:sample_rate=48000")
+_ENCODED = ("-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "30", "-bf", "0")
+
+
+@needs_ffmpeg
+def test_ffprobe_gives_a_generated_clip_its_frame_count(tmp_path: Path) -> None:
+    """Needs only ffmpeg. The one assertion that the probe returns a count
+    at all sat in a test that also needs ExifTool."""
+    from framefound.processing.probe import probe_ffprobe
+
+    clip = _generated(tmp_path / "fifteen.mp4", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=30",
+                      "-frames:v", "15", "-pix_fmt", "yuv420p")  # fmt: skip
+    fields = probe_ffprobe(clip)
+    assert (fields["frame_count"], fields["fps"], fields["duration_s"]) == (15, 30.0, 0.5)
+
+    voice = _generated(tmp_path / "voice.m4a", *_SOUND, "-c:a", "aac")
+    heard = probe_ffprobe(voice)
+    assert heard["audio_codec"] == "aac" and "frame_count" not in heard
+
+
+@needs_ffmpeg
+def test_real_files_keep_a_count_only_where_it_is_the_pictures_length(tmp_path: Path) -> None:
+    """The three files of the review, made small: sound that runs a second
+    and a half past the picture (the count stands), a trim that copies the
+    stream from the keyframe before the cut (45 listed, 30 shown), and a
+    fragmented file (the 30 of its first fragment listed, 90 there)."""
+    from framefound.processing.probe import probe_ffprobe
+
+    source = _generated(tmp_path / "source.mp4", *_PICTURE, *_ENCODED)
+    assert probe_ffprobe(source)["frame_count"] == 90
+
+    with_tail = _generated(tmp_path / "tail.mp4", *_PICTURE, *_SOUND, *_ENCODED, "-c:a", "aac")
+    fields = probe_ffprobe(with_tail)
+    assert fields["frame_count"] == 90
+    assert fields["duration_s"] == pytest.approx(4.5, abs=0.05)  # the picture is 3.003 s
+
+    trimmed = _generated(tmp_path / "trimmed.mp4", "-ss", "1.5", "-i", str(source), "-c", "copy",
+                         "-t", "1")  # fmt: skip
+    assert "frame_count" not in probe_ffprobe(trimmed)
+
+    fragmented = _generated(tmp_path / "fragmented.mp4", "-i", str(source), "-c", "copy",
+                            "-movflags", "frag_keyframe")  # fmt: skip
+    assert "frame_count" not in probe_ffprobe(fragmented)
+
+    # Frames stored out of order and no edit list: the picture's first
+    # frame is two frames into the file. That is not a late start.
+    out_of_order = ("-pix_fmt", "yuv420p", "-c:v", "libx264", "-bf", "2", "-use_editlist", "0")
+    reordered = _generated(tmp_path / "reordered.mp4", *_PICTURE, *_SOUND, *out_of_order)
+    assert probe_ffprobe(reordered)["frame_count"] == 90
+
+
+# --- review of the capture times, 2026-12 ----------------------------------------
+#
+# What the review of ADR-0025's first cut found in how a time is read.
+
+
+def test_an_avchd_summer_time_keeps_its_offset_past_the_dst_suffix() -> None:
+    """ExifTool prints an AVCHD time shot in daylight saving as
+    '…-04:00 DST'. The suffix made the whole value unreadable, and a
+    transport stream has no container time to fall back on: every summer
+    clip from such a camera was catalogued with no capture time at all."""
+    from framefound.processing.probe import capture_from_tags, parse_stamp
+
+    assert parse_stamp("2012:07:12 10:25:11-04:00 DST") == (datetime(2012, 7, 12, 10, 25, 11), -240)
+
+    summer = capture_from_tags({"H264:DateTimeOriginal": "2012:07:12 10:25:11-04:00 DST"})
+    winter = capture_from_tags({"H264:DateTimeOriginal": "2012:12:12 10:25:11-05:00"})
+
+    # The offset as printed already includes the daylight-saving hour.
+    assert summer["captured_at"] == datetime(2012, 7, 12, 14, 25, 11, tzinfo=UTC)
+    assert summer["captured_wall"] == datetime(2012, 7, 12, 10, 25, 11)
+    assert summer["captured_offset"] == -240
+    assert summer["captured_field"] == "H264:DateTimeOriginal"
+    assert winter["captured_at"] == datetime(2012, 12, 12, 15, 25, 11, tzinfo=UTC)
+    assert winter["captured_offset"] == -300
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        {"ExifIFD:DateTimeOriginal": "9999:12:31 23:59:59"},
+        {"ExifIFD:DateTimeOriginal": "0001:01:01 00:00:00"},
+        {
+            "ExifIFD:DateTimeOriginal": "0001:01:01 00:00:00",
+            "ExifIFD:OffsetTimeOriginal": "+05:30",
+        },
+        {
+            "ExifIFD:DateTimeOriginal": "9999:12:31 23:59:59",
+            "ExifIFD:OffsetTimeOriginal": "-05:00",
+        },
+        {"QuickTime:CreateDate": "9999:12:31 23:59:59"},
+        {"XMP-xmp:CreateDate": "0001:01:02 12:00:00+14:00"},
+    ],
+)
+def test_a_date_at_the_edge_of_the_calendar_is_a_clock_never_set(tags: dict[str, str]) -> None:
+    """0001:01:01 is what some software writes for no date, and 9999:12:31
+    the same at the other end. An offset or a zone applied to either steps
+    off the calendar: the metadata stage failed for the file, and one such
+    file stopped a whole `fix_capture_times` run."""
+    from framefound.processing.probe import capture_from_tags, parse_stamp
+
+    assert capture_from_tags(tags) == {}
+    assert all(parse_stamp(value) is None for value in tags.values() if " " in value)
+
+
+def test_a_date_near_the_edge_but_not_at_it_is_still_read() -> None:
+    from framefound.processing.probe import parse_stamp
+
+    assert parse_stamp("0001:01:03 00:00:00") == (datetime(1, 1, 3), None)
+    assert parse_stamp("9999:12:29 23:59:59") == (datetime(9999, 12, 29, 23, 59, 59), None)
+
+
+@pytest.mark.parametrize(
+    "created",
+    ["9999-12-31T23:59:59.000000Z", "0001-01-01T00:00:00.000000Z", "0001-01-01T00:00:00+05:30"],
+)
+def test_a_containers_time_at_the_edge_of_the_calendar_is_not_read(
+    monkeypatch: pytest.MonkeyPatch, created: str
+) -> None:
+    """ffprobe's creation time does not pass through `parse_stamp`; it gets
+    the same check."""
+    from framefound.processing import probe
+
+    answer = {
+        "format": {"duration": "1.0", "tags": {"creation_time": created}},
+        "streams": [],
+    }
+    monkeypatch.setattr(probe.shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    monkeypatch.setattr(probe, "_run_json_tool", lambda _argv: answer)
+
+    fields = probe.probe_ffprobe(Path("clip.mp4"))
+
+    assert fields == {"duration_s": 1.0}
+
+
+def test_a_containers_ordinary_time_is_still_read_without_exiftool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framefound.processing import probe
+
+    answer = {
+        "format": {"duration": "1.0", "tags": {"creation_time": "2026-12-10T09:20:15.000000Z"}},
+        "streams": [],
+    }
+    monkeypatch.setattr(probe.shutil, "which", lambda _name: "/usr/bin/ffprobe")
+    monkeypatch.setattr(probe, "_run_json_tool", lambda _argv: answer)
+
+    fields = probe.probe_ffprobe(Path("clip.mp4"))
+
+    assert fields["captured_wall"] == datetime(2026, 12, 10, 9, 20, 15)
+    assert fields["captured_claims_utc"] is True
+
+
+def _exiftool_starts(
+    monkeypatch: pytest.MonkeyPatch, answer: object
+) -> list[tuple[list[str], float | None]]:
+    """Stand in for every process the probe starts: each call is noted, and
+    `answer` is raised if it is an exception, else returned."""
+    from framefound.processing import probe
+
+    started: list[tuple[list[str], float | None]] = []
+
+    def run(argv: list[str], **kwargs: object) -> object:
+        timeout = kwargs.get("timeout")
+        started.append((argv, timeout if isinstance(timeout, int | float) else None))
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(probe.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(probe.subprocess, "run", run)
+    return started
+
+
+def test_an_exiftool_that_hangs_is_waited_for_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file that makes ExifTool hang was given a second ExifTool, the
+    one kept for versions too old for the time question: two minutes on a
+    stalled share where one was the limit."""
+    from framefound.processing import probe
+
+    started = _exiftool_starts(monkeypatch, subprocess.TimeoutExpired(["exiftool"], 60))
+
+    assert probe.probe_exiftool(Path("stalled.mp4")) == {}
+
+    assert [argv[0] for argv, _timeout in started] == ["exiftool"]
+    assert sum(timeout or 0 for _argv, timeout in started) == probe.SUBPROCESS_TIMEOUT_S
+
+
+def test_an_exiftool_that_cannot_start_is_not_tried_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framefound.processing import probe
+
+    started = _exiftool_starts(monkeypatch, OSError("exec format error"))
+
+    assert probe.probe_exiftool(Path("clip.mp4")) == {}
+    assert probe.read_capture(Path("photo.jpg"), "image") == {}
+
+    assert len(started) == 2  # one for each question asked, none repeated
+
+
+def test_an_exiftool_too_old_for_the_time_question_is_still_asked_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reason the second start exists: an ExifTool that refuses the
+    two-question run exits with an error, and the plain listing is then
+    asked for on its own. That stays."""
+    from framefound.processing import probe
+
+    refused = subprocess.CompletedProcess(["exiftool"], 1, stdout=b"", stderr=b"")
+    started = _exiftool_starts(monkeypatch, refused)
+
+    assert probe.probe_exiftool(Path("clip.mp4")) == {}
+
+    assert len(started) == 2
+    assert "-execute" in started[0][0]
+    assert "-execute" not in started[1][0]
+
+
+def test_a_containers_time_is_read_before_a_create_date_with_no_offset() -> None:
+    """An export with both: QuickTime's creation time, and an XMP
+    CreateDate with no offset. The container's is the one read, as a claim
+    of UTC. Before 2026-12 the XMP digits were stored as UTC, so this file
+    can move on a re-read in a library with no zone set (ADR-0025 says so).
+    The order is deliberate; this pins it."""
+    from framefound.processing.probe import capture_from_tags
+
+    read = capture_from_tags(
+        {
+            "QuickTime:CreateDate": "2026:12:10 20:03:22",
+            "XMP-xmp:CreateDate": "2026:12:10 15:03:22",
+        }
+    )
+
+    assert read["captured_field"] == "QuickTime:CreateDate"
+    assert read["captured_claims_utc"] is True
+    assert read["captured_wall"] == datetime(2026, 12, 10, 20, 3, 22)
+    assert read["captured_at"] == datetime(2026, 12, 10, 20, 3, 22, tzinfo=UTC)
+
+
+def test_an_offset_on_the_xmp_copy_of_the_exposure_time_is_used() -> None:
+    """The same exposure time written twice, and only the XMP copy says
+    its offset. The EXIF copy was read first and the offset never looked
+    at: a still shot in Los Angeles was placed by a New York library's
+    zone, three hours early."""
+    from framefound.processing.probe import capture_from_tags
+
+    read = capture_from_tags(
+        {
+            "ExifIFD:DateTimeOriginal": "2026:07:10 10:00:00",
+            "XMP-exif:DateTimeOriginal": "2026:07:10 10:00:00-07:00",
+        }
+    )
+
+    assert read["captured_offset"] == -420
+    assert read["captured_field"] == "XMP-exif:DateTimeOriginal"
+    assert read["captured_wall"] == datetime(2026, 7, 10, 10, 0)
+    assert read["captured_at"] == datetime(2026, 7, 10, 17, 0, tzinfo=UTC)
+
+
+def test_an_xmp_copy_with_other_digits_does_not_lend_its_offset() -> None:
+    """A second time that differs is a different statement (an edit, a
+    conversion), not the same moment with its zone: the EXIF reading stays
+    as it was."""
+    from framefound.processing.probe import capture_from_tags
+
+    read = capture_from_tags(
+        {
+            "ExifIFD:DateTimeOriginal": "2026:07:10 10:00:00",
+            "XMP-exif:DateTimeOriginal": "2026:07:10 17:00:00-07:00",
+        }
+    )
+
+    assert read["captured_field"] == "ExifIFD:DateTimeOriginal"
+    assert "captured_offset" not in read
+    assert read["captured_wall"] == datetime(2026, 7, 10, 10, 0)
+
+
+def test_an_offset_tag_beside_the_exif_time_still_comes_first() -> None:
+    from framefound.processing.probe import capture_from_tags
+
+    read = capture_from_tags(
+        {
+            "ExifIFD:DateTimeOriginal": "2026:07:10 10:00:00",
+            "ExifIFD:OffsetTimeOriginal": "-04:00",
+            "XMP-exif:DateTimeOriginal": "2026:07:10 10:00:00-07:00",
+        }
+    )
+
+    assert read["captured_offset"] == -240
+    assert read["captured_field"] == "ExifIFD:DateTimeOriginal+OffsetTimeOriginal"
+
+
+@needs_exiftool
+def test_a_real_still_with_its_offset_only_in_xmp_is_read_with_it(tmp_path: Path) -> None:
+    from framefound.processing.probe import probe_media, read_capture
+
+    pil = pytest.importorskip("PIL.Image")
+    photo = tmp_path / "IMG_0002.jpg"
+    pil.new("RGB", (64, 48), (90, 120, 60)).save(photo)
+    _exiftool_write(
+        photo,
+        "-ExifIFD:DateTimeOriginal=2026:07:10 10:00:00",
+        "-XMP-exif:DateTimeOriginal=2026:07:10 10:00:00-07:00",
+    )
+
+    for fields in (probe_media(photo, "image"), read_capture(photo, "image")):
+        assert fields["captured_offset"] == -420
+        assert fields["captured_at"] == datetime(2026, 7, 10, 17, 0, tzinfo=UTC)
+
+
+@needs_exiftool
+def test_a_real_still_dated_at_the_edge_of_the_calendar_has_no_time(tmp_path: Path) -> None:
+    from framefound.processing.probe import probe_media, read_capture
+
+    pil = pytest.importorskip("PIL.Image")
+    photo = tmp_path / "unset.jpg"
+    pil.new("RGB", (64, 48), (90, 120, 60)).save(photo)
+    _exiftool_write(photo, "-DateTimeOriginal=0001:01:01 00:00:00", "-OffsetTimeOriginal=+05:30")
+
+    fields = probe_media(photo, "image")
+
+    assert not [key for key in fields if key.startswith("captured_")]
+    assert (fields["width"], fields["height"]) == (64, 48)
+    assert read_capture(photo, "image") == {}
+
+
+@needs_exiftool
+@needs_ffmpeg
+def test_a_real_export_with_an_xmp_date_is_read_from_its_container(tmp_path: Path) -> None:
+    from framefound.processing.probe import probe_media
+
+    clip = tmp_path / "export.mp4"
+    _clip_with_creation_time(clip, "2026-12-10T20:03:22.000000Z")
+    _exiftool_write(clip, "-XMP-xmp:CreateDate=2026:12:10 15:03:22")
+
+    fields = probe_media(clip, "video")
+
+    assert fields["captured_field"] == "QuickTime:CreateDate"
+    assert fields["captured_claims_utc"] is True
+    assert fields["captured_wall"] == datetime(2026, 12, 10, 20, 3, 22)

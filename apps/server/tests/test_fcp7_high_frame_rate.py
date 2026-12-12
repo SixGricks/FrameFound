@@ -37,18 +37,21 @@ from pathlib import Path
 import pytest
 
 from framefound.nle.fcp7 import (
+    VARIABLE_RATE,
     Clip,
     Cut,
     Marker,
     build_bin,
     build_project,
     build_sequence,
+    count_doubt,
     counted_frames,
     editing_fps,
     editing_rate,
     effective_rate,
     frames,
     picture_end_s,
+    rate_for,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "fcp7"
@@ -501,3 +504,158 @@ def test_where_the_picture_ends_in_seconds() -> None:
     assert picture_end_s(_dji_0027()) == pytest.approx(95.8624333)
     assert picture_end_s(_dji_0027(None)) == 95.862433
     assert picture_end_s(Clip(name="barn.jpg", path="/media/barn.jpg")) is None
+
+
+# --- which counts are believed (review of 2026-12) ----------------------------------
+#
+# A count was believed whenever it sat within a second of duration times the
+# declared rate. That let through a count taken at another rate than the one
+# declared (a phone's variable-rate clip) and a count of more frames than
+# are shown (a file trimmed without re-encoding), and it threw away a right
+# count whose sound ran more than a second past the picture.
+
+
+def _clip(name: str, duration_s: float, fps: float, frame_count: int) -> Clip:
+    return Clip(
+        name=name, path=f"/media/{name}", duration_s=duration_s, fps=fps, frame_count=frame_count
+    )
+
+
+def test_a_count_taken_at_another_rate_than_the_declared_one_is_not_believed() -> None:
+    """A phone clip that dropped frames: 60 s, 1770 frames, 29.516 a second
+    on average. The writer declares it at 30 and counts seconds at 30, so
+    1770 frames read as 59.0 s: a cut from 55 s to the end stopped a second
+    early, and a cut from 59.2 s was refused although that picture is there.
+    The other way, 1812 frames of a 30.2 clip put the end 0.4 s past the
+    media. The count is believed only when reading it at the file's own
+    rate and at the declared one ends within a frame of the same place."""
+    assert counted_frames(1770, 60.0, 29.516) is None
+    assert counted_frames(1812, 60.0, 30.2) is None
+    assert counted_frames(8994, 300.0, 29.98) is None  # five ordinary phone minutes
+    assert counted_frames(44963, 1500.0, 29.975) is None  # 25 minutes, 7.5 frames out
+    # What the count is there for is untouched, however long the clip.
+    assert counted_frames(5746, 95.862433, 59.94) == 5746
+    assert counted_frames(107892, 3600.0, 29.97) == 107892
+    assert counted_frames(86314, 3600.0, 23.976) == 86314
+    assert counted_frames(90000, 3600.0, 25.0) == 90000
+    # A stored 29.97 is 30000/1001 rounded to three decimals, not another
+    # rate: twelve hours of it are a frame and a third apart, and are not a
+    # variable-rate clip.
+    assert count_doubt(1_294_705, 43_200.0, 29.97) is None
+    assert counted_frames(1_294_705, 43_200.0, 29.97) == 1_294_705
+    assert counted_frames(2_589_410, 43_200.0, 59.94) == 2_589_410
+    assert count_doubt(1_294_747, 43_200.0, 29.971) == VARIABLE_RATE
+
+    phone = _clip("IMG_0412.MOV", 60.0, 29.516, 1770)
+    assert picture_end_s(phone) == 60.0
+    [item] = _video(_parse(build_sequence("T", [Cut(phone, 55.0, 60.0)])))
+    assert _numbers(item, "in", "out") == (1650, 1800)  # was out 1770
+    assert item.findtext("file/duration") == "1800"
+
+    fast = _clip("IMG_0413.MOV", 60.0, 30.2, 1812)
+    assert picture_end_s(fast) == 60.0
+    [item] = _video(_parse(build_sequence("T", [Cut(fast, 55.0, 60.4)])))
+    assert _numbers(item, "out") == (1800,)  # was 1812: 0.4 s past the end of the media
+
+
+def test_a_count_of_more_frames_than_the_file_is_long_is_not_believed() -> None:
+    """A 29.97 clip trimmed without re-encoding keeps the frames back to the
+    keyframe before the cut: 615 in its table, 600 shown, 20.03 s. A cut
+    from 15 s to the end was written with out 615 and a file of 615 frames,
+    fifteen past the last picture there is."""
+    assert counted_frames(615, 20.03, 29.97) is None
+    assert counted_frames(602, 20.03, 29.97) is None  # 20.03 s is 600.3 frames
+    assert counted_frames(601, 20.03, 29.97) == 601  # rounding, and no more
+
+    trimmed = _clip("trimmed.mp4", 20.03, 29.97, 615)
+    assert picture_end_s(trimmed) == 20.03
+    [item] = _video(_parse(build_sequence("T", [Cut(trimmed, 15.0, 20.521)])))
+    assert _numbers(item, "in", "out") == (449, 600)
+    assert item.findtext("file/duration") == "600"
+    assert item.findtext("duration") == "600"
+
+
+def test_sound_that_runs_far_past_the_picture_does_not_lose_the_count() -> None:
+    """900 frames of picture (30.03 s) under 31.5 s of music. The count was
+    thrown away for being more than a second from the container's length,
+    and a cut to the end was written with out 943 and a file of 944 frames:
+    43 past the last picture, the very thing the count is kept to stop."""
+    assert counted_frames(900, 31.5, 29.97) == 900
+    assert counted_frames(900, 45.0, 29.97) == 900
+
+    export = _clip("Quick 30 with music.mp4", 31.5, 29.97, 900)
+    assert picture_end_s(export) == pytest.approx(30.03)
+    for out_s in (31.5, 30.03, 40.0):
+        [item] = _video(_parse(build_sequence("T", [Cut(export, 25.0, out_s)])))
+        start, end, in_, out = _numbers(item, "start", "end", "in", "out")
+        assert (in_, out) == (749, 900), out_s
+        assert out - in_ == end - start
+        assert item.findtext("file/duration") == "900"
+        assert item.findtext("duration") == "900"
+
+
+def test_a_count_of_a_small_part_of_the_file_is_still_not_believed() -> None:
+    """A fragmented file's table lists its first fragment: 30 frames of a
+    600-frame, 20 s file. The probe no longer stores such a count, and the
+    writer does not lean on that: a count under half of what the duration
+    implies is not a picture with sound running on."""
+    assert counted_frames(30, 20.021354, 29.968) is None
+    assert counted_frames(299, 20.0, 29.97) is None  # 20 s is 599.4 frames
+    assert counted_frames(300, 20.0, 29.97) == 300
+
+    fragmented = _clip("screen.mp4", 20.021354, 29.968, 30)
+    assert picture_end_s(fragmented) == 20.021354
+    [item] = _video(_parse(build_sequence("T", [Cut(fragmented, 10.0, 20.0)])))
+    assert _numbers(item, "in", "out") == (299, 598)  # by its duration, not held to frame 30
+
+
+# --- rates that are an average, not a rate ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fps", "in_file", "declared"),
+    [
+        (59.4, ("59", "FALSE"), ("30", "FALSE")),
+        (58.7, ("59", "FALSE"), ("29", "FALSE")),
+        (60.6, ("61", "FALSE"), ("30", "FALSE")),
+        (49.3, ("49", "FALSE"), ("25", "FALSE")),
+        (75.0, ("75", "FALSE"), ("38", "FALSE")),
+        (59.95, ("60", "FALSE"), ("30", "FALSE")),
+        (59.925, ("60", "FALSE"), ("30", "FALSE")),
+        (47.94, ("48", "FALSE"), ("24", "FALSE")),
+    ],
+)
+def test_an_averaged_high_rate_is_never_declared_on_a_clip(
+    fps: float, in_file: tuple[str, str], declared: tuple[str, str]
+) -> None:
+    """The probe stores a variable-rate phone clip's average: 59.4, say.
+    Its timebase rounds to 59, which is odd, and the rule halved only an
+    even timebase, so the sequence, the clip and the clipitem all said 59:
+    a high frame rate on a clip, which Premiere reads at double length."""
+    clip = Clip(name="IMG_0500.MOV", path="/media/IMG_0500.MOV", duration_s=20.0, fps=fps)
+    root = _parse(build_sequence("T", [Cut(clip, 4.0, 14.0)]))
+    assert _rate(root.find("sequence")) == declared
+    [item] = _video(root)
+    assert _rate(item) == declared
+    assert _rate(item.find("file")) == in_file
+    in_bin = _parse(build_bin("B", [clip])).find("bin/children/clip")
+    assert _rate(in_bin) == declared
+    assert in_bin is not None and _rate(in_bin.find("file")) == in_file
+    assert editing_rate(fps) == rate_for(editing_fps(fps)) == (int(declared[0]), False)
+
+
+def test_the_editing_rate_has_one_definition_at_every_rate_a_probe_can_store() -> None:
+    """The probe stores a rate to three decimals. For 544 of them the rate
+    `editing_rate` named was not the one the writer wrote (59.95: 30 and not
+    NTSC by one, 30 NTSC by the other, beside a file at 60 and not NTSC).
+    Now there is one definition; no clip declares a high frame rate; a clip
+    is NTSC only when its file is, so its frames are its file's frames
+    halved; and a rate that is not high comes back as it was given."""
+    for thousandths in range(1_000, 300_001):
+        fps = thousandths / 1000
+        timebase, ntsc = editing_rate(fps)
+        assert (timebase, ntsc) == rate_for(editing_fps(fps)), fps
+        assert timebase < 48, fps
+        assert ntsc == rate_for(fps)[1], fps
+        if rate_for(fps)[0] < 48:
+            assert editing_fps(fps) == fps, fps

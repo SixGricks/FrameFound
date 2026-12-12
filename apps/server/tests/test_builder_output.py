@@ -11,6 +11,10 @@ What is pinned here: where the file goes for each way of naming a place;
 that nothing already there is written over; that a place outside every
 library is refused before anything is built; that a share which is away or
 not writable does not cost the cut; and how big the answer is.
+
+Writing into a library needs a token with the `export` scope ("Allow
+export" on the Security page), so most tests here use one (`_exporter`).
+What a token without it gets is in the section "who may write".
 """
 
 import os
@@ -54,6 +58,23 @@ SAID = [
 
 
 # --- what the tests stand on --------------------------------------------------
+
+
+async def _exporter(env: dict) -> str:  # noqa: F811
+    """A connector token made with "Allow export" ticked: the one kind
+    whose timelines are written into a library."""
+    made = await env["client"].post(
+        "/api/v1/auth/panel-tokens",
+        json={"name": "Claude with Export", "host": "mcp", "scopes": ["read", "export"]},
+    )
+    assert made.status_code == 201, made.text
+    token: str = made.json()["token"]
+    return token
+
+
+def _tree(root: Path) -> list[str]:
+    """Every file and folder under `root`, for a before-and-after check."""
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*")) if root.exists() else []
 
 
 async def _share(env: dict) -> Path:  # noqa: F811
@@ -173,7 +194,7 @@ async def test_a_rough_cut_is_written_to_the_librarys_output_folder(env: dict) -
         {"id": str(env["ids"]["barn-wide.jpg"]), "out_s": 3},
         {"id": str(video)[:8], "in_s": 40.0},
     ]
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         result = await session.call_tool(
             "build_rough_cut", {"title": "Ledgerock 60", "cuts": cuts, "profile": "Mac Mini"}
         )
@@ -210,7 +231,7 @@ async def test_selects_are_written_to_a_file_and_each_select_has_a_line(env: dic
     were taken, the time that was asked for, and the select's name."""
     root = await _share(env)
     video = await _video(env)
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         result = await session.call_tool(
             "build_selects",
             {
@@ -253,30 +274,50 @@ async def test_an_answer_for_29_selects_or_40_cuts_is_under_4_kb(
 ) -> None:
     """The Dec 10 calls answered with 30 to 115 KB each, nearly all of it
     XML that Claude had no use for. The same calls now answer in under
-    4 KB, and what they used to answer is there for the asking."""
+    4 KB with no XML in them, for a token with Export (the file is in the
+    library) and for one without (the file is in the data folder), and
+    what they used to answer is there for the asking."""
     root, ids = await _road_trip(env, tmp_path)
     selects = {"title": "New Selects Dec 10", "moments": _moments(ids, 29), "profile": "Mac Mini"}
     cut = {"title": "Rough Cut v5", "cuts": _pieces(ids, 40), "profile": "Mac Mini"}
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
-        short_selects = await session.call_tool("build_selects", selects)
-        whole_selects = await session.call_tool("build_selects", {**selects, "return_xml": True})
-        short_cut = await session.call_tool("build_rough_cut", cut)
-        whole_cut = await session.call_tool("build_rough_cut", {**cut, "return_xml": True})
+    async with serving(env["app"]):
+        async with connect(env["app"], await _exporter(env)) as session:
+            short_selects = await session.call_tool("build_selects", selects)
+            whole_selects = await session.call_tool(
+                "build_selects", {**selects, "return_xml": True}
+            )
+            short_cut = await session.call_tool("build_rough_cut", cut)
+            whole_cut = await session.call_tool("build_rough_cut", {**cut, "return_xml": True})
+        async with connect(env["app"], env["reader"]) as session:
+            plain_selects = await session.call_tool("build_selects", selects)
+            plain_cut = await session.call_tool("build_rough_cut", cut)
 
     listed = _said(short_selects)
     assert listed.splitlines()[0].startswith("Selects 'New Selects Dec 10': 29 selects from 12")
     assert sum(" | Coatesville CC 2026-12-10 – " in line for line in listed.splitlines()) == 29
     assert "Rough cut 'Rough Cut v5': 40 cuts, 168.0s." in _said(short_cut)
+    assert len(_said(plain_selects).splitlines()) == len(listed.splitlines()) - 2
     sizes = {
-        "build_selects, 29 selects": (_bytes(whole_selects), _bytes(short_selects)),
-        "build_rough_cut, 40 cuts": (_bytes(whole_cut), _bytes(short_cut)),
+        "build_selects, 29 selects": (whole_selects, short_selects, plain_selects),
+        "build_rough_cut, 40 cuts": (whole_cut, short_cut, plain_cut),
     }
-    for call, (before, after) in sizes.items():
-        record_property(call, f"{before} bytes with the XML, {after} bytes without")
-        print(f"{call}: {before} bytes with the XML, {after} bytes by default")
-        assert after < 4096, call
-        assert before > 10 * after, call
+    for call, (whole, with_export, without) in sizes.items():
+        said = (
+            f"{_bytes(whole)} bytes with the XML, {_bytes(with_export)} bytes with Export, "
+            f"{_bytes(without)} bytes without Export"
+        )
+        record_property(call, said)
+        print(f"{call}: {said}")
+        for short in (with_export, without):
+            assert _bytes(short) < 4096, call
+            assert _bytes(whole) > 10 * _bytes(short), call
+            assert "<xmeml" not in _said(short) and short.structured_content is None
     assert len((root / "_framefound" / "New Selects Dec 10 selects.xml").read_bytes()) > 30_000
+    kept = get_settings().data_dir / "outputs" / "GELCO"
+    assert sorted(p.name for p in kept.iterdir()) == [
+        "New Selects Dec 10 selects.xml",
+        "Rough Cut v5.xml",
+    ]
 
 
 async def test_sixty_selects_still_answer_in_under_4_kb(env: dict, tmp_path: Path) -> None:  # noqa: F811
@@ -284,10 +325,16 @@ async def test_sixty_selects_still_answer_in_under_4_kb(env: dict, tmp_path: Pat
     7 KB. The names give way first (each keeps the start of its reason),
     and every select still has its clip, in, out and time."""
     _, ids = await _road_trip(env, tmp_path)
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
-        result = await session.call_tool(
-            "build_selects", {"title": "Everything", "moments": _moments(ids, 60)}
-        )
+    asked = {"title": "Everything", "moments": _moments(ids, 60)}
+    async with serving(env["app"]):
+        async with connect(env["app"], await _exporter(env)) as session:
+            result = await session.call_tool("build_selects", asked)
+        async with connect(env["app"], env["reader"]) as session:
+            # Without Export the answer also says where the file is and
+            # why; the list gives way for that too.
+            plain = await session.call_tool("build_selects", asked)
+    assert _bytes(result) < 4096 and _bytes(plain) < 4096
+    assert sum(line[:1].isdigit() for line in _said(plain).splitlines()) == 60
     text = _said(result)
     assert len(text.encode()) < 4096
     lines = text.splitlines()
@@ -306,7 +353,7 @@ async def test_a_second_build_of_the_same_title_does_not_replace_the_first(env: 
     video = str(await _video(env))
     first = {"title": "Ledgerock 60", "cuts": [{"id": video, "in_s": 12.0, "out_s": 15.5}]}
     second = {"title": "Ledgerock 60", "cuts": [{"id": video, "in_s": 40.0, "out_s": 46.0}]}
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         await session.call_tool("build_rough_cut", first)
         before = (root / "_framefound" / "Ledgerock 60.xml").read_bytes()
         again = _said(await session.call_tool("build_rough_cut", second))
@@ -336,7 +383,7 @@ async def test_a_file_the_editor_already_has_is_never_written_over(env: dict) ->
     project = root / "Thank-You 2026"
     project.mkdir()
     (project / "Rough Cut v5.xml").write_text("the editor's own", encoding="utf-8")
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         text = _said(
             await session.call_tool(
                 "build_selects",
@@ -413,7 +460,7 @@ async def test_each_way_of_naming_a_place_puts_the_file_there(
     }
     if profile:
         asked["profile"] = profile
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         text = _said(await session.call_tool("build_rough_cut", asked))
     assert (root / relative).read_text(encoding="utf-8").startswith("<?xml")
     assert f"Written to {root / relative}" in text.splitlines()
@@ -432,7 +479,7 @@ async def test_a_library_can_name_its_own_output_folder(env: dict) -> None:  # n
         library = (await db.execute(select(Library))).scalar_one()
         library.output_folder = "Projects/From FrameFound"
         await db.commit()
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         text = _said(
             await session.call_tool(
                 "build_selects", {"title": "Barn", "moments": [{"id": video, "at_s": 30.5}]}
@@ -469,7 +516,7 @@ async def test_selects_go_to_the_library_their_first_clip_is_in(
         db.add(twin)
         await db.commit()
         moment = {"id": str(twin.id), "in_s": 4.0, "out_s": 14.0}
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         for profile in ("Mac Mini", None):
             asked = {"title": "Drone add-ons", "moments": [moment]}
             await session.call_tool("build_selects", {**asked, "profile": profile})
@@ -514,7 +561,7 @@ async def test_a_place_outside_every_library_is_refused_before_anything_is_made(
         "profile": "Mac Mini",
         "output_path": output_path,
     }
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         cut = await session.call_tool("build_rough_cut", asked)
         selects = await session.call_tool(
             "build_selects",
@@ -544,7 +591,7 @@ async def test_the_refusal_names_the_folders_that_would_have_worked(env: dict) -
     profile is for, and the two other things that can be passed."""
     root = await _share(env)
     video = str(await _video(env))
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         refused = await session.call_tool(
             "build_rough_cut",
             {
@@ -582,7 +629,7 @@ async def test_a_share_that_is_away_keeps_the_cut_on_the_server_and_says_so(
         root = Path((await db.execute(select(Library.root_path))).scalar_one())
     if mountpoint == "empty":
         root.mkdir()
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         result = await session.call_tool(
             "build_rough_cut",
             {"title": "Ledgerock 60", "cuts": [{"id": video, "in_s": 12.0, "out_s": 15.5}]},
@@ -613,7 +660,7 @@ async def test_a_folder_that_cannot_be_written_keeps_the_cut_on_the_server(env: 
     root = await _share(env)
     video = str(await _video(env))
     (root / "_framefound").write_text("not a folder", encoding="utf-8")
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         text = _said(
             await session.call_tool(
                 "build_selects", {"title": "Barn", "moments": [{"id": video, "at_s": 30.5}]}
@@ -638,7 +685,7 @@ async def test_with_nowhere_to_write_the_xml_comes_back_in_the_answer(env: dict)
     video = str(await _video(env))
     get_settings().data_dir.mkdir(parents=True, exist_ok=True)
     (get_settings().data_dir / "outputs").write_text("in the way", encoding="utf-8")
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         result = await session.call_tool(
             "build_rough_cut",
             {"title": "Ledgerock 60", "cuts": [{"id": video, "in_s": 12.0, "out_s": 15.5}]},
@@ -655,13 +702,20 @@ async def test_with_nowhere_to_write_the_xml_comes_back_in_the_answer(env: dict)
 # --- the old answer, for a caller that needs it -----------------------------------------
 
 
-async def test_return_xml_answers_as_the_tools_did_and_still_writes_the_file(env: dict) -> None:  # noqa: F811
-    """A caller that reads the XML out of the answer (the chat panel does,
-    to hand the operator a download) gets every field it got before, the
-    XML among them, with one more saying where the file went."""
+@pytest.mark.parametrize("token", ["reader", "exporter"])
+async def test_return_xml_alone_answers_as_the_tools_did_and_writes_no_file(
+    env: dict,  # noqa: F811
+    token: str,
+) -> None:
+    """`return_xml` keeps the old behaviour, and the old behaviour wrote no
+    file: a caller that reads the XML out of the answer gets every field it
+    got before, the XML among them, and nothing appears on the share or in
+    the data folder, whatever the token may do."""
     root = await _share(env)
     video = str(await _video(env))
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    before = _tree(root)
+    bearer = env["reader"] if token == "reader" else await _exporter(env)
+    async with serving(env["app"]), connect(env["app"], bearer) as session:
         cut = await session.call_tool(
             "build_rough_cut",
             {
@@ -676,25 +730,75 @@ async def test_return_xml_answers_as_the_tools_did_and_still_writes_the_file(env
             {"title": "Ledgerock", "moments": [{"id": video, "at_s": 30.5}], "return_xml": True},
         )
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-    for result, before, name in (
-        (cut, roughcut.RoughCut, "Ledgerock 60.xml"),
-        (selects, _selects_result(), "Ledgerock selects.xml"),
-    ):
+    for result, was in ((cut, roughcut.RoughCut), (selects, _selects_result())):
         assert not result.is_error, result.content
         body = result.structured_content
-        assert set(body) == set(before.model_fields) | {"file"}
-        written = root / "_framefound" / name
-        assert body["xml"] == written.read_text(encoding="utf-8")
-        assert body["file"]["path"] == str(written) and body["file"]["fallback"] is False
-    assert cut.structured_content["file"]["local_path"] == (
-        "/Volumes/Intel/_framefound/Ledgerock 60.xml"
-    )
+        assert set(body) == set(was.model_fields) | {"file"}
+        assert body["xml"].startswith('<?xml version="1.0"')
+        assert body["file"] == {
+            "path": None,
+            "local_path": None,
+            "fallback": False,
+            "note": "Not written to a file: return_xml gives the XML in this answer and "
+            "writes no file.",
+            "library": "",
+        }
     assert cut.structured_content["note"] == "1 cuts, 3.5s. Recorded in cut history."
+    assert _tree(root) == before
+    assert not (get_settings().data_dir / "outputs").exists()
+    async with env["factory"]() as db:
+        # The cut is in history as it always was; no file was written, so
+        # there is no row saying one was.
+        assert len((await db.execute(select(Cut))).scalars().all()) == 1
+        assert (
+            await db.execute(select(AuditLog).where(AuditLog.event == "timeline.written"))
+        ).first() is None
     # Two more parameters, both optional: every call made before still works.
     for name, required in (("build_rough_cut", ["cuts", "title"]), ("build_selects", ["title"])):
         schema = tools[name].input_schema
         assert {"output_path", "return_xml"} <= set(schema["properties"])
         assert sorted(schema["required"]) == required
+
+
+async def test_return_xml_with_output_path_writes_the_file_and_returns_the_xml(
+    env: dict,  # noqa: F811
+) -> None:
+    """Naming a place asks for a file there. With Export it is written, and
+    `return_xml` adds the XML and the full structure to the answer."""
+    root = await _share(env)
+    video = str(await _video(env))
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
+        cut = await session.call_tool(
+            "build_rough_cut",
+            {
+                "title": "Ledgerock 60",
+                "cuts": [{"id": video, "in_s": 12.0, "out_s": 15.5}],
+                "profile": "Mac Mini",
+                "output_path": "Ledgerock 60.xml",
+                "return_xml": True,
+            },
+        )
+        selects = await session.call_tool(
+            "build_selects",
+            {
+                "title": "Ledgerock",
+                "moments": [{"id": video, "at_s": 30.5}],
+                "output_path": "Thank-You 2026",
+                "return_xml": True,
+            },
+        )
+    for result, written in (
+        (cut, root / "_framefound" / "Ledgerock 60.xml"),
+        (selects, root / "Thank-You 2026" / "Ledgerock selects.xml"),
+    ):
+        assert not result.is_error, result.content
+        body = result.structured_content
+        assert body["xml"] == written.read_text(encoding="utf-8")
+        assert body["file"]["path"] == str(written) and body["file"]["fallback"] is False
+        assert body["file"]["library"] == "Intel" and body["file"]["note"] == ""
+    assert cut.structured_content["file"]["local_path"] == (
+        "/Volumes/Intel/_framefound/Ledgerock 60.xml"
+    )
 
 
 def _selects_result() -> Any:
@@ -716,7 +820,7 @@ async def test_the_answer_names_every_clip_that_will_import_offline(env: dict) -
         row.availability = "missing"
         await db.commit()
     cuts = [{"id": str(video), "in_s": 12.0, "out_s": 15.5}, {"id": str(photo), "out_s": 3}]
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         text = _said(
             await session.call_tool(
                 "build_rough_cut", {"title": "Ledgerock 60", "cuts": cuts, "record": False}
@@ -731,22 +835,23 @@ async def test_the_answer_names_every_clip_that_will_import_offline(env: dict) -
 
 async def test_a_read_only_accounts_token_writes_nothing_and_gets_the_xml(env: dict) -> None:  # noqa: F811
     """A token is never stronger than its account, and a read-only account
-    can write nothing to the share in a browser. Its timeline comes back in
-    the answer, as every caller's did, and no file is made."""
+    can write nothing to the share in a browser, whatever its token's
+    scopes. Its timeline comes back in the answer, as every caller's did,
+    and no file is made; naming a place is refused with what to do."""
     root = await _share(env)
     video = str(await _video(env))
+    before = _tree(root)
     async with env["factory"]() as db:
         guest = await service.create_user(db, "guest@example.com", "a-strong-password", "readonly")
-        minted = await panel_tokens.mint(db, user=guest, name="Guest", host="mcp")
+        minted = await panel_tokens.mint(
+            db, user=guest, name="Guest", host="mcp", scopes=["read", "export"]
+        )
         await db.commit()
+    asked = {"title": "Barn", "moments": [{"id": video, "at_s": 30.5}]}
     async with serving(env["app"]), connect(env["app"], minted.plaintext) as session:
-        result = await session.call_tool(
-            "build_selects",
-            {
-                "title": "Barn",
-                "moments": [{"id": video, "at_s": 30.5}],
-                "output_path": "Thank-You 2026",
-            },
+        result = await session.call_tool("build_selects", asked)
+        refused = await session.call_tool(
+            "build_selects", {**asked, "output_path": "Thank-You 2026"}
         )
     assert not result.is_error, result.content
     body = result.structured_content
@@ -757,8 +862,15 @@ async def test_a_read_only_accounts_token_writes_nothing_and_gets_the_xml(env: d
         "fallback": False,
         "note": "Not written to a file: this token belongs to a read-only account, which may "
         "not write to the share. The XML is in this answer instead.",
+        "library": "",
     }
-    assert not (root / "_framefound").exists() and not (root / "Thank-You 2026").exists()
+    assert refused.is_error
+    assert refused.content[0].text == (
+        "Error executing tool build_selects: output_path writes the timeline into a library, "
+        "and this token belongs to a read-only account, which may not. Nothing was built. "
+        "Call again without output_path: the XML comes back in the answer."
+    )
+    assert _tree(root) == before
     assert not (get_settings().data_dir / "outputs").exists()
 
 
@@ -806,7 +918,7 @@ async def test_a_title_too_long_for_a_file_name_still_writes_a_file(env: dict) -
     root = await _share(env)
     video = str(await _video(env))
     title = "Ledgerock barn, the long version with every note the client sent " * 8
-    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
         text = _said(
             await session.call_tool(
                 "build_rough_cut",

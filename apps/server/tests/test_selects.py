@@ -327,6 +327,98 @@ async def test_nothing_to_select_says_why(db: AsyncSession) -> None:  # noqa: F8
         await assemble(db, SelectsRequest(title="x", moments=[MomentIn(id="not-an-id")]))
 
 
+async def test_a_moment_that_cannot_be_honoured_is_refused_with_the_reason(
+    db: AsyncSession,  # noqa: F811
+) -> None:
+    """Four moments were accepted that the timeline could not hold, and the
+    answer then said one thing and the XML another. A shot at 64 s of a 60 s
+    clip was listed as a select of 61 to 67 s and had no piece in the
+    sequence. At 62 s the select was 59 to 60 s with its marker past the
+    end of the clip in the bin. A range of 20 to 22 s marked at 50 s had its
+    marker moved inside without a word. `in_s` with no `out_s` was ignored
+    and gave the clip's opening line, with the caller's reason on it."""
+    shoot = await _shoot(db)
+    drone, interview = str(shoot.drone), str(shoot.interview)  # 60 s and 120 s long
+    past = (
+        "is at or past the end of the clip, which is {0}s long. Give a time before that, "
+        "inside the clip."
+    )
+    refused = [
+        (
+            MomentIn(id=drone, at_s=64.0, kind="visual", reason="x"),
+            "DJI_0042.MP4: at_s (64) " + past.format(60),
+        ),
+        (
+            MomentIn(id=drone, at_s=62.0, kind="visual", reason="x"),
+            "DJI_0042.MP4: at_s (62) " + past.format(60),
+        ),
+        (
+            MomentIn(id=interview, at_s=120.0, kind="speech"),
+            "MVI_4513.MP4: at_s (120) " + past.format(120),
+        ),
+        (
+            MomentIn(id=interview, in_s=20.0, out_s=22.0, at_s=50.0, reason="x"),
+            "MVI_4513.MP4: at_s (50) is outside the range given, 20 to 22s. Give an at_s inside "
+            "the range, or leave at_s out and the marker goes at in_s.",
+        ),
+        (
+            # The range stops where the clip does, and the message says so.
+            MomentIn(id=drone, in_s=50.0, out_s=70.0, at_s=65.0, reason="x"),
+            "DJI_0042.MP4: at_s (65) is outside the range given, 50 to 60s (the clip ends at "
+            "60s). Give an at_s inside the range, or leave at_s out and the marker goes at in_s.",
+        ),
+        (
+            MomentIn(id=interview, in_s=20.0, reason="thanks"),
+            "MVI_4513.MP4: in_s (20) was given without out_s. Give both to choose the range, "
+            "or give at_s alone to take the sentence or the shot at that time.",
+        ),
+        (
+            MomentIn(id=interview, out_s=20.0, reason="thanks"),
+            "MVI_4513.MP4: out_s (20) was given without in_s. Give both to choose the range, "
+            "or give at_s alone to take the sentence or the shot at that time.",
+        ),
+    ]
+    for moment, why in refused:
+        with pytest.raises(SelectsError) as said:
+            await assemble(db, _request(MAC, moment))
+        assert str(said.value) == why
+    # One moment that cannot be honoured refuses the request, as a range
+    # with its out before its in always has.
+    with pytest.raises(SelectsError):
+        await assemble(db, _request(MAC, MomentIn(id=interview, at_s=30.0), refused[0][0]))
+
+
+async def test_what_can_be_honoured_is_still_built(db: AsyncSession) -> None:  # noqa: F811
+    """The refusals above stop short of three things that were always
+    fine: an id alone (the clip's opening), a marker on either end of its
+    range, and any time at all in a clip whose length is not known."""
+    shoot = await _shoot(db)
+    drone, interview = str(shoot.drone), str(shoot.interview)
+
+    opening = await assemble(db, _request(MAC, MomentIn(id=drone), MomentIn(id=interview)))
+    assert [(s.at_s, s.in_s, s.out_s) for s in opening.selects] == [
+        (0.0, 0.0, 8.0),
+        (0.0, 0.0, 3.0),
+    ]
+    ends = await assemble(
+        db,
+        _request(
+            MAC,
+            MomentIn(id=interview, in_s=20.0, out_s=22.0, at_s=20.0, reason="first frame"),
+            MomentIn(id=interview, in_s=60.0, out_s=62.0, at_s=62.0, reason="last frame"),
+            MomentIn(id=drone, at_s=59.9, kind="visual", reason="the last second"),
+        ),
+    )
+    assert [m.marker_s for s in ends.selects for m in s.markers] == [20.0, 62.0, 59.9]
+
+    unmeasured = await db.get(Asset, shoot.drone)
+    assert unmeasured is not None
+    unmeasured.duration_s = None
+    await db.commit()
+    late = await assemble(db, _request(MAC, MomentIn(id=drone, at_s=64.0, kind="visual")))
+    assert (late.selects[0].at_s, late.selects[0].in_s) == (64.0, 61.0)
+
+
 async def test_shooting_order_runs_by_capture_time(db: AsyncSession) -> None:  # noqa: F811
     shoot = await _shoot(db)
     moments = (

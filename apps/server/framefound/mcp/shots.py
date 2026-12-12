@@ -34,7 +34,7 @@ from typing import Any, Literal
 import structlog
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -142,22 +142,60 @@ def _shot_fields(fields: list[str] | None) -> list[str]:
     return chosen
 
 
-def _only(shots: list[ShotOut], fields: list[str], summary: str) -> CallToolResult:
-    """The verbose answer cut down to `fields`.
+# Between the columns of a `fields` line, and what an empty one shows.
+FIELD_DIVIDER = " | "
+FIELD_EMPTY = "-"
+
+
+def _cell(value: Any) -> str:
+    """One value of a `fields` line. Text as it is, a list or a dict as
+    compact JSON; never a line break or the divider, so a caption a model
+    wrote cannot be read as two columns or two shots."""
+    if isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, dict | list):
+        text = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    else:
+        text = str(value)
+    return " ".join(text.split()).replace(FIELD_DIVIDER.strip(), "/")
+
+
+def _subject_names(subjects: dict[str, float]) -> str:
+    """Subjects as names, the strongest first; `verbose` has the numbers."""
+    ranked = sorted(subjects.items(), key=lambda item: -item[1])
+    return _cell(",".join(name for name, _strength in ranked))
+
+
+def _only(shots: list[ShotOut], fields: list[str], total: int, notes: list[str]) -> CallToolResult:
+    """The verbose answer cut down to `fields`: one line a shot, the
+    fields in the order asked, as find_media's `fields` answers.
 
     A whole verbose shot is about 1.5 KB, most of it measurements a caller
-    choosing by caption and score never reads. Here each shot is only what
-    was asked for, a field with nothing in it is left out (as in the
-    compact lines), and the JSON is written without the indenting."""
-    rows = []
-    for shot in shots:
-        whole = shot.model_dump(mode="json")
-        rows.append({name: whole[name] for name in fields if whole[name] not in (None, "", [], {})})
-    data = {"result": rows}
-    body = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
-    return CallToolResult(
-        content=[TextContent(type="text", text=f"{summary}\n{body}")], structured_content=data
-    )
+    choosing by caption and score never reads. The names of the fields are
+    said once, in the first line, and each line holds only their values:
+    as JSON rows every shot repeated every name, and the rows were sent a
+    second time as structured content, so the six fields the tool's own
+    description suggests came to 9 KB for twenty shots. Text only, like
+    the compact lines.
+
+    A caption is free text and a shot may have none, so the columns are
+    told apart by a divider and an empty one keeps its place."""
+    formats = {**dict.fromkeys(fields, _cell), "subjects": _subject_names}
+    lines = [
+        compact.pick(
+            shot.model_dump(mode="json"),
+            fields,
+            formats,
+            between=FIELD_DIVIDER,
+            empty=FIELD_EMPTY,
+        )
+        for shot in shots
+    ]
+    header = FIELD_DIVIDER.join([f"{len(shots)} of {total} shots", *fields])
+    said = list(notes)
+    if total > len(shots):
+        said.append(f"{total - len(shots)} more: raise limit or narrow the filters.")
+    return compact.table(header, lines, "\n".join(said))
 
 
 # --- helpers -------------------------------------------------------------------
@@ -308,17 +346,23 @@ def register(server: MCPServer) -> None:
         Capture dates are 2026-12-10 or 2026-12-10T15:00:00. Without an
         offset they are local time in the library's time zone (each
         library's own when none is named; UTC where none is set, and the
-        answer says so), and `captured_before` with a bare date takes in
-        that whole day. An offset or Z is taken as given.
+        answer says so). An offset or Z is taken as given. A bare date is
+        the start of that day, in `captured_before` too: for the whole of
+        the 10th pass captured_after 2026-12-10 and captured_before
+        2026-12-11.
 
         These describe; they do not choose. Pick by the edit's own pace and
         music. Cut a line with build_rough_cut (the id, in_s/out_s inside
         its range); look at lines with contact_sheet(shots=[...]).
         `verbose` returns every field as JSON (about 1.5 KB a shot);
         `fields` returns only the ones named, e.g. ["id", "start_s",
-        "end_s", "caption", "score", "subjects"]. When nothing matches, the
-        answer names the first filter that left nothing, how many shots
-        reached it, and what those shots offer instead.
+        "end_s", "caption", "score", "subjects"], as one text line a shot:
+        the first line names the fields, the values are divided by " | ",
+        an empty one is "-", and subjects are names, strongest first. When
+        nothing matches, the answer names the first filter that left
+        nothing and, for every filter but min_score, how many shots reached
+        it and what those shots offer instead. An empty capture window also
+        counts the clips inside it that are not analysed into shots yet.
 
         A line ending `score NN` is a local model's 0-100 opinion of how
         usable that shot is — an opinion, not a measurement; `verbose` adds
@@ -434,10 +478,9 @@ def register(server: MCPServer) -> None:
                         **_look_fields(seen),
                     )
                 )
-            summary = "\n".join([f"{len(out)} of {total} shots", *notes])
             if only:
-                return _only(out, only, summary)
-            return compact.structured(out, summary)
+                return _only(out, only, total, notes)
+            return compact.structured(out, "\n".join([f"{len(out)} of {total} shots", *notes]))
 
         from framefound.api.v1.panel import _translate_for
 

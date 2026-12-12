@@ -44,13 +44,22 @@ class SelectsError(ValueError):
 class MomentIn(BaseModel):
     """One moment to select. Give `at_s` (where the hit is) and FrameFound
     takes the sentence being said there, or the shot on screen; or give
-    `in_s`/`out_s` to choose the range yourself. The answer says what was
-    taken for each."""
+    `in_s` and `out_s` together to choose the range yourself. The answer
+    says what was taken for each."""
 
     id: str = Field(description="Asset id")
-    at_s: float | None = Field(default=None, ge=0, description="The hit, seconds into the source")
-    in_s: float | None = Field(default=None, ge=0)
-    out_s: float | None = Field(default=None, ge=0)
+    at_s: float | None = Field(
+        default=None,
+        ge=0,
+        description="The hit, seconds into the source, before the clip's end. With in_s and "
+        "out_s: where the marker goes, inside that range",
+    )
+    in_s: float | None = Field(
+        default=None, ge=0, description="Start of a range you choose. Give out_s with it"
+    )
+    out_s: float | None = Field(
+        default=None, ge=0, description="End of that range. Give in_s with it"
+    )
     kind: Kind | None = Field(
         default=None,
         description="speech: the whole sentence being said at at_s; visual/tag/name: the shot "
@@ -98,8 +107,9 @@ class MarkerOut(BaseModel):
     was taken for it, so the two can be compared without opening the XML."""
 
     at_s: float = Field(
-        description="The time asked for, seconds into the source (a range given without one: "
-        "its in_s; a photo: 0; a search hit with a query: where the query was said)"
+        description="The time asked for, seconds into the source, as it was sent (a range "
+        "given without one: its in_s; a photo: 0). A search hit that the query placed on a "
+        "sentence keeps its own time, the start of its transcript line, which can be before in_s"
     )
     in_s: float = Field(description="Where what was taken for it starts, before handles")
     out_s: float = Field(description="Where it ends, before handles")
@@ -122,9 +132,11 @@ class SelectOut(BaseModel):
     name: str
     filename: str
     at_s: float = Field(
-        description="The time asked for (for a search hit in a request with a query: where in "
-        "the hit the query was said). It lies within in_s..out_s, except that a time in the "
-        "second of silence before a sentence takes that sentence"
+        description="The time asked for, as it was sent. It lies within in_s..out_s, with two "
+        "exceptions, both before in_s. A time in the second of silence before a sentence takes "
+        "that sentence, and so does a time up to 0.05 s before its start, so a rounded time is "
+        "safe. A search hit that the query placed on a sentence keeps the time of its "
+        "transcript line"
     )
     in_s: float
     out_s: float
@@ -222,24 +234,50 @@ def _said_at(heard: nle.Segment, words: list[str]) -> list[float]:
     return [piece.start_s for piece in matching or pieces]
 
 
-def _placed(wanted: MomentIn, heard: list[nle.Segment], words: list[str]) -> list[MomentIn]:
-    """A search hit, put on the sentence that says the query.
+def _most_said_at(heard: nle.Segment, words: list[str]) -> float:
+    """The one time to give for a transcript hit, where only one can be
+    given (a search answer's line): the start of its sentence that holds
+    the most of the query's words, the earlier one when two hold as many.
+    When none holds a word as it was typed, that is the hit's own start."""
+    pieces = nle.sentences([heard])
+    return max(pieces, key=lambda p: sum(w in p.text.lower() for w in words)).start_s
+
+
+def _placed(
+    wanted: MomentIn, heard: list[nle.Segment], words: list[str]
+) -> list[tuple[MomentIn, float | None]]:
+    """A search hit, put on the sentence that says the query. Each moment
+    comes back with the time that was sent for it.
 
     A hit's time is the start of the transcript segment that matched: it is
-    what the search page sends and what a search answer shows. A segment
-    can hold two sentences, and its start is in the first, which is not
-    always the one that matched. So a spoken moment at exactly a segment's
-    start, in a request that carries the query, becomes a moment at each of
-    that segment's sentences that say it. Anything else is left alone: a
-    time inside a segment means the sentence being said then.
+    what the search page sends. A segment can hold two sentences, and its
+    start is in the first, which is not always the one that matched. So a
+    spoken moment at a segment's start, in a request that carries the
+    query, becomes a moment at each of that segment's sentences that say
+    it. A start is told the way `nle.spoken_at` tells one
+    (`nle.starting_at`), so a time that was rounded to a tenth of a second
+    is placed too. Only a time within half a millisecond of the start was,
+    and a search answer printed its times to a tenth.
+
+    Two kinds of moment are left alone. A time inside a segment means the
+    sentence being said then. And a moment that carries its own reason was
+    chosen by whoever wrote the reason: a query beside it is there to label
+    the visual moments, and it moved the spoken one to another sentence, or
+    made it two. The search page and `moments_from_search` send a spoken
+    hit with no reason.
+
+    The time that was sent is kept because the answer gives it as the time
+    asked for. The answer gave the time the hit had been moved to.
     """
+    sent = wanted.at_s
     ranged = wanted.in_s is not None and wanted.out_s is not None
-    if not words or wanted.at_s is None or ranged or wanted.kind not in ("speech", None):
-        return [wanted]
-    for segment in heard:
-        if abs(segment.start_s - wanted.at_s) < 0.0005:
-            return [wanted.model_copy(update={"at_s": at}) for at in _said_at(segment, words)]
-    return [wanted]
+    speech = wanted.kind in ("speech", None)
+    if not words or sent is None or wanted.reason or ranged or not speech:
+        return [(wanted, sent)]
+    start = nle.starting_at(heard, sent)
+    if start is None:
+        return [(wanted, sent)]
+    return [(wanted.model_copy(update={"at_s": at}), sent) for at in _said_at(heard[start], words)]
 
 
 # --- building --------------------------------------------------------------------
@@ -249,6 +287,15 @@ def _placed(wanted: MomentIn, heard: list[nle.Segment], words: list[str]) -> lis
 class _Loaded:
     asset: Asset
     library: Library
+
+
+@dataclass
+class _Spoken:
+    """One clip's transcript a sentence at a time (`nle.sentences`), and the
+    names said in it (`nle.names_said`), worked out once for the clip."""
+
+    sentences: list[nle.Segment]
+    names: frozenset[str]
 
 
 async def _load(db: AsyncSession, ids: list[str]) -> dict[str, _Loaded]:
@@ -405,14 +452,17 @@ async def assemble(db: AsyncSession, request: SelectsRequest) -> SelectsResult:
 
     videos = {asset.id: asset for _, _, asset in usable if asset.media_type == "video"}
     heard = await _segments(db, set(videos))
-    spoken = {asset_id: nle.sentences(lines) for asset_id, lines in heard.items()}
+    spoken: dict[uuid.UUID, _Spoken] = {}
+    for asset_id, lines in heard.items():
+        pieces = nle.sentences(lines)
+        spoken[asset_id] = _Spoken(pieces, nle.names_said(pieces))
     scenes = await _scenes(db, videos)
     words = _query_said(request.query)
 
     moments: list[nle.Moment] = []
     for rank, wanted_moment, asset in usable:
-        for placed in _placed(wanted_moment, heard.get(asset.id, []), words):
-            moments.append(_resolve(rank, placed, asset, spoken, scenes, request))
+        for placed, sent_s in _placed(wanted_moment, heard.get(asset.id, []), words):
+            moments.append(_resolve(rank, placed, sent_s, asset, spoken, scenes, request))
 
     merged = nle.merge(moments, request.handles_s)
     by_id = {str(asset.id): asset for _, _, asset in usable}
@@ -521,13 +571,21 @@ def _asked(moment: nle.Moment) -> float:
 def _resolve(
     rank: int,
     wanted: MomentIn,
+    sent_s: float | None,
     asset: Asset,
-    spoken: dict[uuid.UUID, list[nle.Segment]],
+    spoken: dict[uuid.UUID, _Spoken],
     scenes: dict[uuid.UUID, tuple[list[tuple[float, float]], bool]],
     request: SelectsRequest,
 ) -> nle.Moment:
-    """One asked-for moment as a range of its clip. `spoken` is each clip's
-    transcript a sentence at a time (`nle.sentences`)."""
+    """One asked-for moment as a range of its clip. `sent_s` is the time
+    that was sent for it, which is `wanted.at_s` unless the moment is a
+    search hit that `_placed` put on a sentence.
+
+    A moment that cannot be honoured is refused. It used to be accepted,
+    and the answer then named a time or a range the XML did not hold: a
+    time past the end of the clip, a marker outside the range given, and
+    `in_s` alone, which was ignored and gave the clip's opening line.
+    """
     aid = str(asset.id)
     if asset.media_type == "image":
         return nle.Moment(
@@ -535,6 +593,13 @@ def _resolve(
         )
     # Where the picture ends, so the range reported is the range written.
     duration = picture_end_s(_clip(asset, ""))
+    if (wanted.in_s is None) != (wanted.out_s is None):
+        given, missing = ("in_s", "out_s") if wanted.out_s is None else ("out_s", "in_s")
+        raise SelectsError(
+            f"{asset.filename}: {given} ({getattr(wanted, given):g}) was given without {missing}. "
+            "Give both to choose the range, or give at_s alone to take the sentence or the "
+            "shot at that time."
+        )
     if wanted.in_s is not None and wanted.out_s is not None:
         out_s = min(wanted.out_s, duration) if duration else wanted.out_s
         if out_s <= wanted.in_s:
@@ -543,6 +608,13 @@ def _resolve(
                 + (f"; the clip is {duration:g}s long" if duration else "")
             )
         at = wanted.at_s if wanted.at_s is not None else wanted.in_s
+        if not wanted.in_s <= at <= out_s:
+            raise SelectsError(
+                f"{asset.filename}: at_s ({at:g}) is outside the range given, "
+                f"{wanted.in_s:g} to {out_s:g}s"
+                + (f" (the clip ends at {duration:g}s)" if out_s < wanted.out_s else "")
+                + ". Give an at_s inside the range, or leave at_s out and the marker goes at in_s."
+            )
         return nle.Moment(
             aid,
             wanted.in_s,
@@ -550,15 +622,24 @@ def _resolve(
             wanted.reason or "selected",
             rank,
             at_s=at,
-            asked_s=wanted.at_s,
+            asked_s=sent_s,
             took="range",
         )
 
     at_s = wanted.at_s or 0.0
-    sentences = spoken.get(asset.id, [])
+    # Only where the length is known: a clip without one takes any time.
+    if duration and at_s >= duration:
+        raise SelectsError(
+            f"{asset.filename}: at_s ({at_s:g}) is at or past the end of the clip, which is "
+            f"{duration:g}s long. Give a time before that, inside the clip."
+        )
+    asked = at_s if sent_s is None else sent_s
+    heard = spoken.get(asset.id)
+    sentences = heard.sentences if heard else []
     hit = nle.spoken_at(sentences, at_s) if wanted.kind in ("speech", None) else None
     if hit is not None:
-        start, end, text = nle.speech_span(sentences, hit, request.max_speech_s, at_s)
+        names = heard.names if heard else None
+        start, end, text = nle.speech_span(sentences, hit, request.max_speech_s, at_s, names)
         if duration and start < duration:
             end = min(end, duration)
         return nle.Moment(
@@ -568,7 +649,7 @@ def _resolve(
             wanted.reason or text or "speech",
             rank,
             at_s=start,
-            asked_s=at_s,
+            asked_s=asked,
             took="sentence",
             said=text,
         )
@@ -584,7 +665,7 @@ def _resolve(
         "speech": "speech",
     }.get(wanted.kind or "visual", "visual")
     return nle.Moment(
-        aid, start, end, wanted.reason or default, rank, at_s=at_s, asked_s=at_s, took="shot"
+        aid, start, end, wanted.reason or default, rank, at_s=at_s, asked_s=asked, took="shot"
     )
 
 

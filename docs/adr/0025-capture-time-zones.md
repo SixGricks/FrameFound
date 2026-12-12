@@ -78,9 +78,24 @@ a moment, in this order:
    where the Canon lands, by a built-in entry, and where a camera nobody has
    listed lands: a camera with no notion of zones can only write its wall
    clock.
-4. **No zone is set anywhere: as UTC, as before.** Rule `no-zone`. Nothing
-   that lacks an offset moves in a library until its owner says where its
-   clocks are set.
+4. **No zone is set anywhere: as UTC, as before.** Rule `no-zone`. The
+   digits of a time with no offset are not shifted in a library until its
+   owner says where its clocks are set. There is one case where such a file
+   still moves, because a different tag is read: see "Which tag is read"
+   below.
+
+**Which tag is read.** One reading is chosen per file, in the order given in
+`capture_from_tags` (`processing/probe.py`): the moment of exposure, then a
+creation time that states its offset, then the container's creation time,
+then any other creation time. The container's time comes before an XMP or
+EXIF `CreateDate` that has no offset. Before this decision the flat listing
+handed back one `CreateDate`, and for a file with both it was the XMP one.
+So a file that holds a container time and an offset-less XMP or EXIF
+`CreateDate` (an export with an XMP date, typically) is now read from its
+container, as UTC, and its stored time changes by the difference between
+the two when it is read again, with or without a zone set. The container's
+time is the better answer for such a file, the order is kept, and a test
+pins it (`test_a_containers_time_is_read_before_a_create_date_with_no_offset`).
 
 Where a clip carries its start twice, as an EXIF time with no offset and as
 the container's time, and the two are within 45 minutes of each other, they
@@ -188,7 +203,10 @@ state, and the report will show whether they are.
   believes it. The report shows the disagreement with the zone and names
   the `wall-clock` rule that overrules it.
 - **In a library with no zone, files that state an offset now move** to
-  where they say they are. Everything else there is untouched.
+  where they say they are. So does a file that holds both a container time
+  and an offset-less XMP or EXIF `CreateDate`: it is now read from its
+  container (see "Which tag is read"), and the tool's report lists it like
+  any other time that moves. Everything else there is untouched.
 - **The table of makers is knowledge that can be wrong or go stale.** Only
   Canon video and DJI video rest on evidence from this catalogue. Apple's
   entry is from documentation, and firmware can change what a maker writes.

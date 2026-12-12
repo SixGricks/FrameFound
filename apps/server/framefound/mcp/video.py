@@ -28,12 +28,22 @@ served over the connector — they open through the share on the workstation;
 what downloads is the 1080p proxy, which is plenty for an agent to cut,
 caption or preview.
 
-The two builders write one thing: the timeline they made, as a new file in
-the library's output folder (`nle/output.py`). They used to answer with the
-XML itself, 30 to 115 KB a call, which Claude read and then saved to the
-share by hand. The answer is now the file's path and a few lines about the
-cut; `return_xml` brings the old answer back for a caller that needs the
-text (the chat panel, which hands it to the operator as a download).
+The two builders write one thing: the timeline they made, as a new file
+(`nle/output.py`). They used to answer with the XML itself, 30 to 115 KB a
+call, which Claude read and then saved to the share by hand. The answer is
+now the file's path and a few lines about the cut.
+
+Where the file goes depends on what the token may do (`_save`):
+
+- A token with the `export` scope: the library's output folder, or the
+  place `output_path` names inside a library. Writing into a library needs
+  `export`, the scope that already means "have the server produce a new
+  file"; a token without it is refused an `output_path` before anything is
+  built.
+- A token without it: FrameFound's own data folder, never a library.
+- `return_xml` with no `output_path` is the old answer exactly: the XML in
+  the answer and no file anywhere, for any token. The chat panel calls the
+  builders this way and hands the XML to the operator as a download.
 """
 
 import uuid
@@ -84,6 +94,15 @@ READ_ONLY_ACCOUNT = (
     "Not written to a file: this token belongs to a read-only account, which may not "
     "write to the share."
 )
+# The label of the box on the Security page (apps/web PanelTokensCard.tsx).
+# A token's scopes are chosen when it is made and cannot be changed after,
+# so the next step is a new token.
+# Ends the note of an answer that carries the XML because no file was made.
+XML_HERE = "The XML is in this answer instead."
+GRANT_EXPORT = 'a token made with "Allow export" ticked on the Security page'
+# The name `chat.tools.principal_for` gives the chat panel's caller. Used
+# only to choose words: the panel hands a timeline over as a download.
+CHAT_PANEL = "chat panel"
 # How a downloaded link is described to the agent, per derivative kind.
 DOWNLOADS = {
     "proxy": "1080p H.264 MP4 of the video, with sound — download this to cut or caption",
@@ -223,11 +242,37 @@ _has_audio = roughcut.has_audio
 
 
 def _may_write(who: Principal) -> bool:
-    """Whether this caller's timelines are written to the share. A token is
-    never stronger than its account, and a read-only account can write
-    nothing to the share in a browser; it gets the XML in the answer, as
-    every caller did before."""
-    return who.role != "readonly"
+    """Whether this caller may have a timeline written into a library: the
+    token has the `export` scope and its account is not read-only. A token
+    is never stronger than its account, and a read token must not be able
+    to make files and folders on the share."""
+    return who.can_export
+
+
+def _refuse_output_path(who: Principal, output_path: str | None) -> None:
+    """Refuse `output_path` from a caller who may not write into a library.
+    Called before anything is built, so no cut is recorded for a file that
+    was never made. Each refusal gives the reason and what to do next."""
+    if not (output_path and output_path.strip()) or _may_write(who):
+        return
+    if who.token_name == CHAT_PANEL:
+        raise ToolError(
+            "The chat panel does not write into a library, so output_path cannot be used "
+            "here and nothing was built. Call again without output_path: the timeline is "
+            "handed to the operator as a download in this chat."
+        )
+    if who.role == "readonly":
+        raise ToolError(
+            "output_path writes the timeline into a library, and this token belongs to a "
+            "read-only account, which may not. Nothing was built. Call again without "
+            "output_path: the XML comes back in the answer."
+        )
+    raise ToolError(
+        "output_path writes the timeline into a library, and this token does not have "
+        f"Export. Nothing was built. Next: use {GRANT_EXPORT}; or call again without "
+        "output_path to have the file kept in FrameFound's data folder; or pass "
+        "return_xml=true to get the XML itself."
+    )
 
 
 async def _place(
@@ -320,35 +365,68 @@ async def _save(
     tool: str,
     where: output.Destination | None,
     output_path: str | None,
+    return_xml: bool,
     home: uuid.UUID | None,
     profile: str | None,
     detail: dict[str, Any],
 ) -> output.Written:
-    """Write the timeline for a caller who may, to `where` if the place was
-    already worked out, else to what `output_path` names."""
-    if not _may_write(who):
-        return output.Written(path=None, note=READ_ONLY_ACCOUNT)
-    if where is None:
-        where = await _place(db, output_path, home, profile)
-    return await output.write(
-        db,
-        where,
-        xml,
-        filename=filename,
-        tool=tool,
-        title=title,
-        actor=who.user_id,
-        by=who.token_name,
-        detail=detail,
-    )
+    """Put the timeline where this caller's go, and say where that is.
+
+    `output_path` (already refused for a caller without Export): into the
+    library. `return_xml` alone: no file at all, as the tools answered
+    before files were written. Neither: the library's output folder with
+    Export, FrameFound's data folder without, and for a read-only account
+    no file.
+    """
+    asked = bool(output_path and output_path.strip())
+    if return_xml and not asked:
+        if who.token_name == CHAT_PANEL:
+            note = (
+                "The timeline is handed over as a download in this chat; nothing was "
+                "written to the library."
+            )
+        else:
+            note = (
+                "Not written to a file: return_xml gives the XML in this answer and writes no file."
+            )
+        return output.Written(path=None, note=note)
+    if who.role == "readonly":
+        return output.Written(path=None, note=f"{READ_ONLY_ACCOUNT} {XML_HERE}")
+    saved: dict[str, Any] = {
+        "filename": filename,
+        "tool": tool,
+        "title": title,
+        "actor": who.user_id,
+        "by": who.token_name,
+        "detail": detail,
+    }
+    if _may_write(who):
+        if where is None:
+            where = await _place(db, output_path, home, profile)
+        written = await output.write(db, where, xml, **saved)
+    else:
+        library = await db.scalar(select(Library.name).where(Library.id == home)) if home else None
+        written = await output.keep(db, xml, library=library or "", **saved)
+        if written.path is not None:
+            written.note = " ".join(
+                said
+                for said in (
+                    f"Written to {written.path}.",
+                    written.note,
+                    "That is FrameFound's data folder on the server, not the library, because "
+                    f"this token does not have Export. With {GRANT_EXPORT}, timelines go to "
+                    "the library's output folder instead. return_xml=true gives the XML "
+                    "itself.",
+                )
+                if said
+            )
+    if written.path is None:
+        written.note += f" {XML_HERE}"
+    return written
 
 
 def _with_xml(model: RoughCutFile | SelectsFile) -> CallToolResult:
-    """The whole structure, XML included, as the tool answered before. When
-    it is sent because no file could be written, the note says the XML is
-    here."""
-    if model.file.path is None:
-        model.file.note += " The XML is in this answer instead."
+    """The whole structure, XML included, as the tool answered before."""
     return compact.structured(model)
 
 
@@ -365,11 +443,19 @@ def _where_lines(written: output.Written, profile: str | None) -> list[str]:
     named = (profile or "").strip()
     if written.local_path:
         lines.append(f"On {named}: {written.local_path}")
-    elif named:
-        lines.append(f"Profile {named!r} has no folder for that library, so no path on it.")
     if written.note:
         lines.append(written.note)
-    lines.append("Import it in Premiere Pro (File > Import) or Resolve (Import > Timeline).")
+    if named and not written.local_path:
+        # No path on that computer, so "import it" would send the editor
+        # looking for a file they cannot reach: the next step instead.
+        library = written.library or "that library"
+        lines.append(
+            f"Profile {named!r} has no folder for {library}, so there is no path to this "
+            f"file on that computer. Next: add a folder for {library} to profile {named!r} "
+            "on the Libraries page, or pass output_path inside a library that profile has."
+        )
+    else:
+        lines.append("Import it in Premiere Pro (File > Import) or Resolve (Import > Timeline).")
     return lines
 
 
@@ -727,15 +813,19 @@ def register(server: MCPServer) -> None:
         The timeline is written to a file and the answer is short text: the
         file's path (and its path on the profile's computer), the cuts, the
         length in seconds and frames, the cut's id and version, and any clip
-        that has no path or is offline. Without `output_path` the file goes
-        to the output folder of the library the first clip is in
+        that has no path or is offline. With a token that has Export, the
+        file goes to the output folder of the library the first clip is in
         (`_framefound` at its root unless the library names another), named
-        after the title. `output_path` is a folder, or a name ending .xml,
-        inside a library: a path on the profile's computer, a path on the
-        server, or one relative to that library's root; a bare name goes to
-        the output folder under that name. Nothing is overwritten: a taken
-        name gets " (2)". `return_xml: true` also returns the XML and the
-        full structure, as this tool answered before; you rarely need it.
+        after the title, or to `output_path`: a folder, or a name ending
+        .xml, inside a library, as a path on the profile's computer, a path
+        on the server, or one relative to that library's root; a bare name
+        goes to the output folder under that name. Folder names starting
+        with a dot are refused. Nothing is overwritten: a taken name gets
+        " (2)". Without Export the file is kept in FrameFound's data folder
+        on the server, never in a library, and `output_path` is refused.
+        `return_xml: true` returns the XML and the full structure in the
+        answer, as this tool answered before, and writes no file unless
+        `output_path` is passed too; you rarely need it.
 
         Each cut built is recorded in cut history (title, date, client,
         every piece's in/out and the shot it came from), which recent_cuts
@@ -750,8 +840,9 @@ def register(server: MCPServer) -> None:
         recent_cuts with verbose."""
         who = principal()
         async with open_session() as db:
+            _refuse_output_path(who, output_path)
             where: output.Destination | None = None
-            if _may_write(who) and output_path and output_path.strip():
+            if output_path and output_path.strip():
                 # Read before the cut is built: a path that is refused must
                 # not leave a cut in history for a file that was never made.
                 if profile and profile.strip():
@@ -784,6 +875,7 @@ def register(server: MCPServer) -> None:
                 tool="build_rough_cut",
                 where=where,
                 output_path=output_path,
+                return_xml=return_xml,
                 home=home,
                 profile=profile,
                 detail={"cuts": result.cuts, "cut_id": result.cut_id},
@@ -819,31 +911,39 @@ def register(server: MCPServer) -> None:
         Give `query` to select from a search (what was said gives each whole
         sentence, up to max_speech_s; what it shows gives the detected shot,
         up to max_moment_s; photos hold for still_s), or `moments` you chose
-        (asset id plus at_s, or in_s/out_s). A spoken moment takes the
-        sentence being said at at_s; any time inside the sentence will do. A
+        (asset id plus at_s, or in_s and out_s together). A spoken moment
+        takes the sentence being said at at_s; any time inside the sentence
+        will do. The time search_media gives for a transcript hit is where
+        the sentence that says the query starts, so pass it as it is. A
         transcript cue can hold two sentences, and a cue's start means its
-        first, unless `query` is passed too: then the sentence that says the
-        query is taken. Moments of one clip close enough to overlap become
-        one select with a marker each. Pass the `profile` of the computer
-        that will open it (path_profiles) — without it every clip imports
-        offline. order="captured" runs it by shooting date (year-end videos).
+        first. With `query` passed too, a spoken moment with no reason at a
+        cue's start takes the sentence of that cue that says the query.
+        Moments of one clip close enough to overlap become one select with a
+        marker each. Pass the `profile` of the computer that will open it
+        (path_profiles): without it every clip imports offline.
+        order="captured" runs it by shooting date (year-end videos).
 
         The XML is written to a file and the answer is short text: the path
         (and the path on the profile's computer), the counts and length,
         anything left out or without a path (tell the person), and a line
         per select: clip, the in-out taken, the time asked for (one per
         marker) and its name. Check there that each select took what you
-        meant. The file goes to the output folder of the library the first
-        select is in (`_framefound` at its root unless the library names
-        another), or to `output_path`: a folder, or a name ending .xml,
-        inside a library, as a path on the profile's computer, on the
-        server, or relative to that library's root. Nothing is overwritten:
-        a taken name gets " (2)". `return_xml: true` also returns the XML
-        and the full structure (every marker's in, out and words), as this
-        tool answered before."""
+        meant. With a token that has Export, the file goes to the output
+        folder of the library the first select is in (`_framefound` at its
+        root unless the library names another), or to `output_path`: a
+        folder, or a name ending .xml, inside a library, as a path on the
+        profile's computer, on the server, or relative to that library's
+        root. Folder names starting with a dot are refused. Nothing is
+        overwritten: a taken name gets " (2)". Without Export the file is
+        kept in FrameFound's data folder on the server, never in a library,
+        and `output_path` is refused. `return_xml: true` returns the XML and
+        the full structure (every marker's in, out and words) in the answer,
+        as this tool answered before, and writes no file unless
+        `output_path` is passed too."""
         from framefound.api.v1.selects import SelectsError, SelectsRequest, assemble
 
         who = principal()
+        _refuse_output_path(who, output_path)
         async with open_session() as db:
             from framefound.mcp.server import _asset_key, _library_id
 
@@ -873,9 +973,7 @@ def register(server: MCPServer) -> None:
             timeline = output.read_timeline(result.xml)
             # Nothing is recorded for selects, so a refused output_path
             # leaves nothing behind although it is read after the build.
-            home = (
-                await _selects_library(db, result, timeline, profile) if _may_write(who) else None
-            )
+            home = await _selects_library(db, result, timeline, profile)
             written = await _save(
                 db,
                 who,
@@ -885,6 +983,7 @@ def register(server: MCPServer) -> None:
                 tool="build_selects",
                 where=None,
                 output_path=output_path,
+                return_xml=return_xml,
                 home=home,
                 profile=profile,
                 detail={"selects": len(result.selects), "clips": result.clips},

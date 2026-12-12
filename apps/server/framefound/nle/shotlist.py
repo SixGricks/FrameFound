@@ -382,7 +382,7 @@ def smooth_at(window: ShotWindow, at_speed: int) -> float:
 # already places their clocks in.
 
 
-def parse_when(text: str, zone: str | None = None, *, closes: bool = False) -> datetime:
+def parse_when(text: str, zone: str | None = None) -> datetime:
     """A capture bound from ISO text, as a moment in UTC.
 
     An offset or Z in the text is honoured as given. A date or time without
@@ -390,29 +390,37 @@ def parse_when(text: str, zone: str | None = None, *, closes: bool = False) -> d
     with no zone it is UTC, which is how every such bound was read before
     libraries had zones.
 
-    A bare date is the start of that day. When it `closes` a range it is
-    the day's last moment instead, so `captured_before` "2026-12-10" takes
-    in the whole of the 10th and not just its first instant."""
-    return _moment(text, zone, closes=closes)[0]
+    A bare date is the start of that day, for `captured_before` as for
+    `captured_after`: that is what it has always meant to callers that
+    window by day (after the 9th, before the 10th: the 9th), and an
+    existing call must keep its answer. The whole of the 10th is after
+    2026-12-10 and before 2026-12-11, and an answer whose window ends on
+    a bare date says so (`CaptureBounds.note`)."""
+    return _moment(text, zone)[0]
 
 
-def _moment(text: str, zone: str | None, *, closes: bool) -> tuple[datetime, bool]:
+def _day(text: str) -> date | None:
+    """The date a bound is, when it is a date and nothing more."""
+    try:
+        return date.fromisoformat(text.strip())
+    except ValueError:
+        return None
+
+
+def _nth(day: int) -> str:
+    """10 as "10th", 22 as "22nd"."""
+    ending = "th" if 11 <= day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+    return f"{day}{ending}"
+
+
+def _moment(text: str, zone: str | None) -> tuple[datetime, bool]:
     """`parse_when`, and whether the zone decided the answer: the text gave
     no offset of its own."""
     cleaned = text.strip()
     try:
-        try:
-            day = date.fromisoformat(cleaned)
-        except ValueError:
-            day = None
+        day = _day(cleaned)
         if day is not None:
-            midnight = datetime.combine(day, time.min)
-            if closes:
-                # Up to the next local midnight, not 24 hours on: the day
-                # the clocks change is 23 or 25 hours long.
-                next_day = _in_zone(midnight + timedelta(days=1), zone)
-                return next_day - timedelta(microseconds=1), True
-            return _in_zone(midnight, zone), True
+            return _in_zone(datetime.combine(day, time.min), zone), True
         when = datetime.fromisoformat(cleaned)
         if when.tzinfo is not None:
             return when.astimezone(UTC), False
@@ -491,11 +499,52 @@ class CaptureBounds:
             for zone in self.zones
         )
 
+    def _day_after(self) -> tuple[date, date] | None:
+        """The day `captured_before` names when it is a bare date, and the
+        day after it: the date to pass to take that day in. None for a
+        bound with a time, and for the last day a date can be."""
+        day = _day(self.before_text) if self.before_text else None
+        if day is None or day == date.max:
+            return None
+        return day, day + timedelta(days=1)
+
+    def no_room(self) -> str:
+        """What to say when the window has no length because it ends on a
+        bare date that is not after the day it starts on: the same date
+        given twice to mean "that day", most often. "" otherwise."""
+        ends = self._day_after()
+        if ends is None or not self.after_text:
+            return ""
+        try:
+            starts = _day(self.after_text) or datetime.fromisoformat(self.after_text).date()
+        except ValueError:
+            return ""
+        if ends[0] > starts or starts == date.max:
+            return ""
+        return (
+            f"captured_before {self.before_text} stops at the start of that day, which is "
+            f"not after captured_after {self.after_text}. For the whole of the "
+            f"{_nth(starts.day)} pass captured_after {starts.isoformat()} and "
+            f"captured_before {(starts + timedelta(days=1)).isoformat()}."
+        )
+
     def note(self) -> str:
-        """One sentence on how a bound without an offset was read, for the
-        answer to carry; "" when every bound stated its own."""
+        """How a bound without an offset was read, for the answer to carry;
+        "" when every bound stated its own. When `captured_before` is a bare
+        date it also says where that stops, since "before the 10th" reads to
+        many as taking the 10th in."""
         if not self.local:
             return ""
+        said = self._read_as()
+        ends = self._day_after()
+        if ends is not None:
+            said += (
+                f" captured_before {self.before_text} stops at the start of that day; "
+                f"pass {ends[1].isoformat()} to take in the {_nth(ends[0].day)}."
+            )
+        return said
+
+    def _read_as(self) -> str:
         lead = "Capture dates without an offset were read "
         if len(self.zones) > 1:
             each = "; ".join(
@@ -511,7 +560,11 @@ class CaptureBounds:
         elif only.library_names:
             who = f"{_names(only.library_names)} have"
         else:
-            who = "no library has"
+            # Nothing to set a zone on, so that advice is left out.
+            return (
+                f"{lead}as UTC: there is no library to take a time zone from. "
+                "Give an offset (2026-12-10T15:00:00-05:00)."
+            )
         return (
             f"{lead}as UTC: {who} no time zone set. Give an offset "
             "(2026-12-10T15:00:00-05:00), or set the library's time zone in its settings."
@@ -547,8 +600,8 @@ def capture_bounds(
     zones: list[ZoneBounds] = []
     # Libraries with a zone first, by name; those without one last.
     for zone, members in sorted(by_zone.items(), key=lambda item: (item[0] is None, item[0] or "")):
-        starts = _moment(after_text, zone, closes=False) if after_text else None
-        ends = _moment(before_text, zone, closes=True) if before_text else None
+        starts = _moment(after_text, zone) if after_text else None
+        ends = _moment(before_text, zone) if before_text else None
         local = local or bool(starts and starts[1]) or bool(ends and ends[1])
         zones.append(
             ZoneBounds(
@@ -1225,7 +1278,9 @@ async def _captured(db: AsyncSession, where: Sequence[Any]) -> str:
     else:
         said = "They were captured " + "; ".join(f"{name}: {span}" for name, span in spans) + "."
     if untimed:
-        said += f" {_count(untimed, 'shot')} here have no capture time."
+        said += (
+            f" {_count(untimed, 'shot')} here {'has' if untimed == 1 else 'have'} no capture time."
+        )
     return said
 
 
@@ -1400,8 +1455,32 @@ async def why_empty(db: AsyncSession, f: ShotFilter, scan: ShotScan) -> Emptied:
         lead = _left_none(_asked(f, name), reached, names[:at])
         if name in ("captured_after", "captured_before"):
             offered = await _captured(db, before)
-            if f.capture is not None and f.capture.backwards():
+            no_room = f.capture.no_room() if f.capture is not None else ""
+            if no_room:
+                offered += f" {no_room}"
+            elif f.capture is not None and f.capture.backwards():
                 offered += " captured_after is later than captured_before."
+            # The newest clips are the last to be analysed, so on the day
+            # of a shoot a window can hold footage and no shots. Without
+            # this the sentence above reads as "nothing was filmed then".
+            window = [c for n, conditions in sql if n.startswith("captured_") for c in conditions]
+            waiting = int(
+                await db.scalar(
+                    select(func.count(Asset.id)).where(
+                        _ONLINE,
+                        *scope,
+                        *window,
+                        ~select(ShotWindow.id).where(ShotWindow.asset_id == Asset.id).exists(),
+                    )
+                )
+                or 0
+            )
+            if waiting:
+                offered += (
+                    f" {_count(waiting, 'clip')} inside that window "
+                    f"{'is' if waiting == 1 else 'are'} online but not analysed into shots "
+                    "yet; processing_status shows what is still waiting."
+                )
         else:
             column = {"moves": ShotWindow.move, "energy": ShotWindow.energy}.get(
                 name, ShotWindow.light

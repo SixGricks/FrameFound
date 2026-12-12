@@ -13,6 +13,7 @@ times are right: sixteen clips shot every half hour from 9:00 in the
 morning to 4:30 in the afternoon in Pennsylvania, which is 14:00Z to 21:30Z.
 """
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -191,14 +192,15 @@ async def test_an_offset_or_a_z_is_taken_as_given(env: dict) -> None:  # noqa: F
         assert "without an offset" not in _text(answer)
 
 
-async def test_captured_before_a_bare_date_takes_in_that_whole_local_day(
+async def test_a_bare_date_is_the_start_of_that_day_where_the_library_is(
     env: dict,  # noqa: F811
 ) -> None:
-    """`captured_before: "2026-12-10"` meant up to the first instant of the
-    10th, UTC, so it left out the day it named. It is now the whole of that
-    day where the library is: a clip from 11:30 at night belongs to it and
-    one from half past midnight does not. `captured_after` a bare date still
-    starts at the beginning of the day, now the local one."""
+    """`captured_before: "2026-12-10"` has always meant up to the start of
+    the 10th, and a caller that windows by day relies on it. What changed
+    is whose midnight: the library's, not UTC's. A clip from 11:30 at night
+    on the 10th is before the 11th and one from half past midnight is not.
+    The whole of the 10th is after the 10th and before the 11th, and the
+    answer says where a bare date stops."""
     ids = await _road_trip(env)
     await _more(
         env,
@@ -210,26 +212,38 @@ async def test_captured_before_a_bare_date_takes_in_that_whole_local_day(
         },
     )
     async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
-        through = await session.call_tool(
-            "find_shots", {"library": "GELCO", "captured_before": "2026-12-10", "order": "time"}
+        up_to = await session.call_tool(
+            "find_shots", {"library": "GELCO", "captured_before": "2026-12-11", "order": "time"}
         )
         that_day = await session.call_tool(
             "find_shots",
             {
                 "library": "GELCO",
                 "captured_after": "2026-12-10",
-                "captured_before": "2026-12-10",
+                "captured_before": "2026-12-11",
                 "order": "time",
             },
         )
         next_day = await session.call_tool(
             "find_shots", {"library": "GELCO", "captured_after": "2026-12-11"}
         )
+        before_it = await session.call_tool(
+            "find_shots", {"library": "GELCO", "captured_before": "2026-12-10"}
+        )
 
     the_tenth = [*_numbered(5200, 5215), "MVI_5290"]
-    assert _clips(through) == the_tenth
+    assert _clips(up_to) == the_tenth
     assert _clips(that_day) == the_tenth
+    assert _text(that_day).splitlines()[-1] == (
+        f"{READ_AS_LOCAL} captured_before 2026-12-11 stops at the start of that day; "
+        "pass 2026-12-12 to take in the 11th."
+    )
     assert _clips(next_day) == ["MVI_5291"]
+    assert _clips(before_it) == []
+    assert _text(before_it).splitlines()[1] == (
+        f"{READ_AS_LOCAL} captured_before 2026-12-10 stops at the start of that day; "
+        "pass 2026-12-11 to take in the 10th."
+    )
 
 
 async def test_a_library_with_no_time_zone_is_read_as_utc_and_the_answer_says_so(
@@ -291,7 +305,7 @@ async def test_find_media_reads_a_date_the_way_find_shots_does(env: dict) -> Non
             {"library": "GELCO", "media_type": "video", "captured_after": "2026-12-10T15:00:00"},
         )
         that_day = await session.call_tool(
-            "find_media", {"library": "GELCO", "captured_before": "2026-12-10", "verbose": True}
+            "find_media", {"library": "GELCO", "captured_before": "2026-12-11", "verbose": True}
         )
         stated = await session.call_tool(
             "find_media", {"library": "GELCO", "captured_after": "2026-12-10T15:00:00Z"}
@@ -305,7 +319,13 @@ async def test_find_media_reads_a_date_the_way_find_shots_does(env: dict) -> Non
     ]
     assert lines[-1] == READ_AS_LOCAL
     assert that_day.structured_content["total"] == 16
-    assert _text(that_day).splitlines()[0] == READ_AS_LOCAL
+    # `verbose` is a JSON document from its first character: the note is a key.
+    said = (
+        f"{READ_AS_LOCAL} captured_before 2026-12-11 stops at the start of that day; "
+        "pass 2026-12-12 to take in the 11th."
+    )
+    assert json.loads(_text(that_day))["note"] == said
+    assert that_day.structured_content["note"] == said
     assert _text(stated).splitlines()[0].startswith("14 of 14 ")
     assert "without an offset" not in _text(stated)
     assert unreadable.is_error
@@ -314,18 +334,18 @@ async def test_find_media_reads_a_date_the_way_find_shots_does(env: dict) -> Non
 
 def test_a_local_time_follows_daylight_saving_and_a_day_is_as_long_as_it_was() -> None:
     """3 pm in Pennsylvania is 19:00Z in July and 20:00Z in December. The
-    day the clocks go back is 25 hours long, and "before" that date runs to
-    its last moment, not to 24 hours after it began."""
+    day the clocks go back is 25 hours long: it runs from its own midnight
+    to the next one, not for 24 hours."""
     assert shotlist.parse_when("2026-07-01T15:00:00", ZONE) == datetime(2026, 7, 1, 19, tzinfo=UTC)
     assert shotlist.parse_when("2026-12-10T15:00:00", ZONE) == datetime(
         2026, 12, 10, 20, tzinfo=UTC
     )
 
     began = shotlist.parse_when("2026-11-01", ZONE)
-    ended = shotlist.parse_when("2026-11-01", ZONE, closes=True)
+    ended = shotlist.parse_when("2026-11-02", ZONE)
     assert began == datetime(2026, 11, 1, 4, tzinfo=UTC)
-    assert ended == datetime(2026, 11, 2, 5, tzinfo=UTC) - timedelta(microseconds=1)
-    assert ended - began > timedelta(hours=24)
+    assert ended == datetime(2026, 11, 2, 5, tzinfo=UTC)
+    assert ended - began == timedelta(hours=25)
 
     # No zone given: UTC, as every caller that passes none has always had.
     assert shotlist.parse_when("2026-12-10T15:00:00") == datetime(2026, 12, 10, 15, tzinfo=UTC)
@@ -685,15 +705,19 @@ async def _looked_at_all(env: dict) -> None:  # noqa: F811
         await db.commit()
 
 
-def _bytes_per_shot(result: Any) -> float:
-    return len(_text(result).encode("utf-8")) / len(result.structured_content["result"])
+def _sent(result: Any) -> int:
+    """The bytes of an answer as it leaves the server: the text and, where
+    there is one, the structured copy. Counting the text alone once hid
+    that a `fields` answer was sent twice."""
+    return len(result.model_dump_json(by_alias=True, exclude_none=True).encode("utf-8"))
 
 
 async def test_fields_cut_a_shot_down_to_what_was_asked_for(env: dict) -> None:  # noqa: F811
-    """Every field of a shot is about 1.5 KB, and choosing among sixteen
-    shots by what a model said of them cost 24 KB of measurements nobody
-    read. Asked for the caption, the score and the subjects, the answer is
-    those, with the id and the times to tell the shots apart."""
+    """Every field of a shot is about 1.5 KB of text, and choosing among
+    sixteen shots by what a model said of them cost 24 KB of measurements
+    nobody read. Asked for the caption, the score and the subjects, the
+    answer is those, with the id and the times to tell the shots apart: a
+    line a shot, the names of the fields said once."""
     await _road_trip(env)
     await _looked_at_all(env)
     wanted = ["id", "start_s", "end_s", "caption", "score", "subjects"]
@@ -715,32 +739,46 @@ async def test_fields_cut_a_shot_down_to_what_was_asked_for(env: dict) -> None: 
     assert [list(shot) for shot in whole] == [list(mcp_shots.SHOT_FIELDS)] * 16
     assert _text(everything).splitlines()[0] == "16 of 16 shots"
 
-    shots = chosen.structured_content["result"]
-    assert [list(shot) for shot in shots] == [wanted] * 16
-    assert [shot["score"] for shot in shots] == sorted(range(60, 76), reverse=True)
-    assert shots[0]["caption"].startswith("Two of the crew seaming sod")
-    assert shots[0]["subjects"] == whole[0]["subjects"]
+    # Text only, once: no structured copy of the same rows.
+    assert chosen.structured_content is None
+    lines = _text(chosen).splitlines()
+    assert lines[0] == "16 of 16 shots | " + " | ".join(wanted)
+    shots = [dict(zip(wanted, line.split(" | "), strict=True)) for line in lines[1:]]
+    assert len(shots) == 16
+    assert [int(shot["score"]) for shot in shots] == sorted(range(60, 76), reverse=True)
+    assert shots[0]["caption"] == CAPTION
+    # Subjects are names, the strongest first; the numbers stay in `verbose`.
+    assert [shot["subjects"].split(",") for shot in shots] == [
+        sorted(full["subjects"], key=lambda name: -full["subjects"][name]) for full in whole
+    ]
     assert [shot["id"] for shot in shots] == [shot["id"] for shot in whole]
-    assert _text(chosen).splitlines()[0] == "16 of 16 shots"
+    assert [(float(shot["start_s"]), float(shot["end_s"])) for shot in shots] == [
+        (full["start_s"], full["end_s"]) for full in whole
+    ]
     # Naming fields is asking for them: `verbose` need not be said as well.
-    assert without_verbose.structured_content == chosen.structured_content
+    assert _text(without_verbose) == _text(chosen)
 
-    before, after = _bytes_per_shot(everything), _bytes_per_shot(chosen)
-    assert before > 1200, before
-    assert after < 250, after
-    assert len(_text(chosen).encode("utf-8")) < 4096
+    text_before = len(_text(everything).encode("utf-8")) / 16
+    assert text_before > 1200, text_before
+    after = _sent(chosen) / 16
+    assert after < 160, after
+    assert _sent(chosen) < 4096
 
 
-async def test_a_field_with_nothing_in_it_is_left_out(env: dict) -> None:  # noqa: F811
-    """As in the compact lines: a shot no model has looked at has no caption
-    and no score, and says so by not having them."""
+async def test_a_field_with_nothing_in_it_keeps_its_place(env: dict) -> None:  # noqa: F811
+    """The names are said once, so every line has every column: a shot no
+    model has looked at shows `-` for its caption and its score, and a
+    False is a value, not nothing."""
     await _road_trip(env)
 
-    result = await _ask(env, library="GELCO", limit=1, fields=["id", "caption", "score", "made_up"])
+    result = await _ask(
+        env, library="GELCO", limit=1, fields=["id", "caption", "score", "made_up", "local_path"]
+    )
 
-    [shot] = result.structured_content["result"]
-    assert list(shot) == ["id", "made_up"]
-    assert shot["made_up"] is False
+    header, line = _text(result).splitlines()[:2]
+    assert header == "1 of 16 shots | id | caption | score | made_up | local_path"
+    assert line.split(" | ")[1:] == ["-", "-", "false", "-"]
+    assert _text(result).splitlines()[-1] == "15 more: raise limit or narrow the filters."
 
 
 async def test_an_unknown_field_is_refused_with_the_ones_there_are(env: dict) -> None:  # noqa: F811

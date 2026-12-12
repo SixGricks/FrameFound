@@ -19,7 +19,10 @@ that into a moment, in this order:
    folder, or the nearest folder above it that has one (`folder:<zone>`),
    else in the library's zone (`zone:<zone>`), daylight saving included.
 4. No zone is set anywhere: as UTC, exactly as before any of this existed,
-   so nothing moves in a library until its zone is set. Rule `no-zone`.
+   so no wall clock is shifted in a library until its zone is set. Rule
+   `no-zone`. (Which of a file's tags is read is the probe's choice, and
+   for a file with both a container time and a CreateDate with no offset
+   that choice changed too: ADR-0025, "Which tag is read".)
 
 A camera rule set on the library is the owner's word about that camera and
 comes before all of it: `wall-clock` places its digits by the zone whatever
@@ -30,6 +33,7 @@ The digits and the rule are kept on the asset, so a changed zone can be
 applied again without reading the file (ops/fix_capture_times.py).
 """
 
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
@@ -84,6 +88,17 @@ class Placed:
     why: str
 
 
+def fold(name: str) -> str:
+    """`name` as it is compared: accents in one form, and no case.
+
+    The same folder can be stored two ways, 'é' as one character or as 'e'
+    followed by an accent (macOS and some NAS shares hand names back that
+    way), and a rule typed in a form is the first. Compared as stored, the
+    rule did not match its own folder. The scanner folds names the same way
+    (scanner/scan.py)."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def check_zone(name: str) -> str:
     """`name` as an IANA zone name this machine knows, or "" for none.
     Raises ValueError naming the zone when it is not one."""
@@ -124,7 +139,7 @@ def check_rules(rules: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 "A camera rule needs the camera's make and model, for example 'Canon EOS R8'"
             )
-        if any(camera.casefold() == seen.casefold() for seen in cameras):
+        if any(fold(camera) == fold(seen) for seen in cameras):
             raise ValueError(f"The camera {camera!r} is listed twice")
         if not isinstance(rule, str) or rule.strip().lower() not in CAMERA_RULES:
             raise ValueError(
@@ -136,7 +151,7 @@ def check_rules(rules: dict[str, Any]) -> dict[str, Any]:
     folders: dict[str, str] = {}
     for name, zone in _section(rules, "folders").items():
         folder = relative_folder(str(name), "A folder with its own time zone")
-        if any(folder.casefold() == seen.casefold() for seen in folders):
+        if any(fold(folder) == fold(seen) for seen in folders):
             raise ValueError(f"The folder {folder!r} is listed twice")
         if not isinstance(zone, str) or not zone.strip():
             raise ValueError(f"The folder {folder!r} needs a time zone name, like America/New_York")
@@ -178,10 +193,10 @@ def _matching(camera: str, table: dict[str, str]) -> tuple[str, str] | None:
     """The entry of `table` that names `camera`: the whole name or its first
     words ("Canon" covers every Canon), whatever the case. The longest wins,
     so one model can differ from its maker's rule."""
-    name = camera.casefold()
+    name = fold(camera)
     best: tuple[str, str] | None = None
     for key, rule in table.items():
-        want = " ".join(str(key).split()).casefold()
+        want = fold(" ".join(str(key).split()))
         if not want or not (name == want or name.startswith(want + " ")):
             continue
         if best is None or len(want) > len(" ".join(best[0].split())):
@@ -207,11 +222,11 @@ def zone_for(folder: str, time_zone: str | None, rules: dict[str, Any]) -> tuple
     """The zone a wall clock in `folder` is read in, and where it was set:
     ("Europe/London", "folder") for the deepest folder rule at or above
     `folder`, else (the library's zone, "zone"), else None."""
-    here = [part.casefold() for part in PurePosixPath(folder).parts if part not in ("", ".")]
+    here = [fold(part) for part in PurePosixPath(folder).parts if part not in ("", ".")]
     best: tuple[int, str] | None = None
     section = rules.get("folders") if isinstance(rules, dict) else None
     for name, zone in (section or {}).items():
-        want = [part.casefold() for part in PurePosixPath(str(name)).parts]
+        want = [fold(part) for part in PurePosixPath(str(name)).parts]
         if not want or here[: len(want)] != want:
             continue
         usable = _usable(zone)

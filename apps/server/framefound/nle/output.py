@@ -10,9 +10,17 @@ Four rules, each from something that would otherwise go wrong:
 - **Inside a library, nowhere else.** The caller may name a folder, but it
   is checked against the library roots (`scanner.paths.safe_join`), links
   resolved, so a path cannot lead out of them.
+- **Never a folder name FrameFound keeps for itself.** The scanner skips a
+  folder that holds an entry named like one of its storage markers
+  (`storage.stores.STORE_MARKERS`), and flags every file under it missing.
+  A folder of such a name, or any name starting with a dot, is refused
+  when the path is read and again at the moment of writing.
 - **Nothing is overwritten.** A file is created only if its name is free;
   a taken name gets ` (2)`, ` (3)`. The editor's own project files sit in
   the same folders.
+- **No half file under the real name.** The name is reserved with an empty
+  file, the timeline is written beside it under a temporary name, and only
+  a whole file takes the name. A write that fails leaves no `.xml` behind.
 - **The library's own folder is never created.** When a share is not
   mounted its folder is missing, or there and empty. Creating it, or
   writing into the empty one, would put the file on the server's own disk,
@@ -33,6 +41,9 @@ builds a timeline.
 import asyncio
 import errno
 import os
+import re
+import secrets
+import stat
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
@@ -47,8 +58,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.config import get_settings
 from framefound.db.models import Asset, AuditLog, Library, PathMapping
-from framefound.scanner.paths import PathValidationError, relative_folder, safe_join
+from framefound.scanner.paths import (
+    PathLoopError,
+    PathValidationError,
+    relative_folder,
+    safe_join,
+)
 from framefound.storage.reachability import unreachable_reason
+from framefound.storage.stores import STORE_MARKERS
 
 log = structlog.get_logger()
 
@@ -63,6 +80,11 @@ MAX_COPIES = 500
 MAX_STEM_BYTES = 200
 # Characters a Windows or SMB share cannot hold in a name.
 _NOT_IN_NAMES = '\\/:*?"<>|'
+# Names Windows keeps for devices, with or without an extension: a file or
+# folder called one of these cannot be opened on a PC.
+_DEVICE_NAME = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", re.IGNORECASE)
+# A drive letter with its slash (or nothing after it), as a path starts.
+_DRIVE = re.compile(r"[A-Za-z]:([\\/]|$)")
 
 
 class OutputError(ValueError):
@@ -75,8 +97,18 @@ class _NotMounted(OSError):
 
 
 class _CutShort(OSError):
-    """The file was created and the writing of it then failed, so what is
-    there is not the whole timeline."""
+    """The writing of the file failed part-way. `left` names what this call
+    made and could not take away again; it is empty when nothing is left."""
+
+    left: tuple[str, ...] = ()
+
+
+class _TooManyCopies(FileExistsError):
+    """Every numbered copy of the name is taken."""
+
+
+class _OwnName(OSError):
+    """The folder has a name FrameFound keeps for its own storage."""
 
 
 @dataclass(frozen=True)
@@ -94,13 +126,14 @@ class Destination:
     relative: str  # the folder below the root; "" is the root itself
     filename: str | None = None  # a name the caller asked for; None: the builder's
     mapped_prefix: str | None = None  # where the named profile's computer sees the root
+    note: str = ""  # what was changed in the folder names asked for, for the answer
 
 
 class Written(BaseModel):
     """Where a timeline went."""
 
     path: str | None = Field(
-        description="The file, on the FrameFound server; null when it could not be written at all"
+        description="The file, on the FrameFound server; null when no file was written"
     )
     local_path: str | None = Field(
         default=None,
@@ -109,14 +142,14 @@ class Written(BaseModel):
     )
     fallback: bool = Field(
         default=False,
-        description="True when it could not be written where it was meant to go and was "
-        "kept under FrameFound's own data folder instead",
+        description="True when the file is under FrameFound's own data folder and not in a library",
     )
     note: str = Field(
         default="",
         description="Anything to know about the write: a name that was taken, or why the "
         "file is somewhere else and what to do next",
     )
+    library: str = Field(default="", description="The library the file is in or was meant for")
 
 
 @dataclass(frozen=True)
@@ -169,8 +202,9 @@ def read_timeline(xml: str) -> Timeline | None:
 
 
 def _windows(path: str) -> bool:
-    """A drive letter or a \\\\server share: how `panel._translate` tells."""
-    return ":" in path[:3] or path.startswith("\\\\")
+    """A drive letter with its slash, or a \\\\server share. A colon alone is
+    not enough: 'v6: final' is a folder name, not a drive."""
+    return bool(_DRIVE.match(path)) or path.startswith("\\\\")
 
 
 def _absolute(path: str) -> bool:
@@ -233,7 +267,83 @@ def file_name(name: str) -> str:
     stem = _plain_name(stem)
     if not stem:
         raise OutputError("The file needs a name before .xml, such as 'Rough Cut v5.xml'.")
+    if _DEVICE_NAME.fullmatch(stem):
+        raise OutputError(
+            f"'{stem}.xml' is a name Windows keeps for a device, so a PC could not open "
+            "the file; nothing was written. Pass another name, such as 'Rough Cut v5.xml'."
+        )
     return f"{stem}.xml"
+
+
+def _own_name(part: str) -> bool:
+    """A folder name the scanner reads as FrameFound's own storage, or one
+    that is hidden. Every marker starts with a dot today; both are tested
+    so a marker that one day does not is still refused."""
+    return part.startswith(".") or part in STORE_MARKERS
+
+
+def _inside(root: Path, relative: str) -> Path:
+    """`safe_join`, and a link that points at itself refused on every
+    Python: 3.13 resolves such a path without complaint, and the fault
+    would then show only when the folder is made."""
+    joined = safe_join(root, relative)
+    try:
+        os.stat(joined)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise PathLoopError("Path holds a link that points at itself") from exc
+    return joined
+
+
+def _folder(root: Path, relative: str) -> tuple[str, str]:
+    """The folder a caller typed, as it will be made: (path, note).
+
+    A name the scanner keeps for FrameFound's storage, a hidden name and a
+    name with a line break or tab in it are refused. Parts that are on the
+    share already are taken as spelled, whatever is in them. Parts that
+    would be made are cleaned as a file name is (a PC cannot open a folder
+    called `Dec 10: "selects"?`), and the note says what each was named.
+    """
+    parts = relative.split("/") if relative else []
+    for part in parts:
+        if not part.isprintable():
+            raise OutputError(
+                f"The folder name {part!r} holds a line break, a tab or another character "
+                "no folder name can, so nothing was written. Pass output_path without it."
+            )
+        if _own_name(part):
+            raise OutputError(
+                f"{part!r} is a name FrameFound keeps for its own storage (the scanner skips "
+                "a folder that holds one, and names starting with a dot are hidden), so "
+                "nothing was written. Pass a folder whose name does not start with a dot, "
+                "or leave output_path out for the library's output folder."
+            )
+    made: list[str] = []
+    changed: list[str] = []
+    current = root
+    for part in parts:
+        name = part
+        if not os.path.lexists(current / part):
+            name = _plain_name(part)
+            if not name:
+                raise OutputError(
+                    f"The folder name {part!r} has nothing in it a share can keep, so "
+                    "nothing was written. Pass a plain folder name."
+                )
+            if _DEVICE_NAME.fullmatch(name):
+                raise OutputError(
+                    f"{name!r} is a name Windows keeps for a device, so a PC could not "
+                    "open the folder; nothing was written. Pass another folder name."
+                )
+            if name != part:
+                changed.append(
+                    f"The folder {part!r} is named {name!r}: a share cannot hold it as typed."
+                )
+        made.append(name)
+        current = current / name
+    cleaned = "/".join(made)
+    _inside(root, cleaned)
+    return cleaned, " ".join(changed)
 
 
 def _split(asked: str) -> tuple[str, str | None]:
@@ -325,10 +435,23 @@ async def destination(
                 "catalogue. Pass output_path as a folder inside a library."
             )
         library, relative = home, folder or home.output_folder or DEFAULT_FOLDER
+    renamed = ""
     try:
         relative = relative_folder(relative, "output_path", allow_empty=True)
-        if asked:
-            await asyncio.to_thread(safe_join, Path(library.root_path), relative)
+        if folder:
+            # A folder the caller typed. The library's own output folder is
+            # a stored setting and is not rewritten here; `_into_library`
+            # checks it when the file is written.
+            relative, renamed = await asyncio.to_thread(_folder, Path(library.root_path), relative)
+        elif asked:
+            await asyncio.to_thread(_inside, Path(library.root_path), relative)
+    except OutputError:
+        raise
+    except PathLoopError as exc:
+        raise OutputError(
+            f"{asked!r} holds a link that points at itself, so nothing was written. Pass a "
+            f"folder that is really inside {library.root_path}, or leave output_path out."
+        ) from exc
     except PathValidationError as exc:
         raise OutputError(
             f"{asked!r} leads outside the library {library.name} (a link in that path "
@@ -347,31 +470,100 @@ async def destination(
         relative=relative,
         filename=filename,
         mapped_prefix=mapped.get(library.id),
+        note=renamed,
     )
 
 
 # --- writing -------------------------------------------------------------------
 
 
+def _reserve(candidate: Path) -> bool:
+    """Take the name with an empty file. False when the name is in use: the
+    open fails on anything already there, a link included, so nothing that
+    exists is ever opened for writing."""
+    try:
+        os.close(os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+    except FileExistsError:
+        return False
+    return True
+
+
+def _take_back(part: Path | None, reserved: Path) -> tuple[str, ...]:
+    """Remove the two files a failed write made, and name any that would
+    not go.
+
+    This is the one place this module removes a file, and it is held to
+    what this very call created a moment ago: the temporary file,
+    whose random name it made with an exclusive create, and the reservation,
+    removed only while it is still the empty file that was put there.
+    Nothing that existed before the call is removed or replaced, here or
+    anywhere.
+    """
+    left = []
+    try:
+        if part is not None:
+            os.unlink(part)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        left.append(str(part))
+    try:
+        found = os.lstat(reserved)
+        if stat.S_ISREG(found.st_mode) and found.st_size == 0:
+            os.unlink(reserved)
+        else:
+            left.append(str(reserved))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        left.append(str(reserved))
+    return tuple(left)
+
+
+def _fill(reserved: Path, text: str) -> None:
+    """Put `text` under the reserved name, whole or not at all.
+
+    The text is written to a temporary name beside it and moved onto the
+    reservation only when every byte is on the disk. A network share often
+    reports a full disk or a quota when the file is closed, not when it is
+    written, so the close is inside the same `try` as the write. No hard
+    link is used: SMB shares refuse them.
+    """
+    part = reserved.with_name(f".{reserved.stem}.{secrets.token_hex(4)}.part")
+    mine = False  # whether the temporary file is this call's to take away
+    try:
+        with open(part, "x", encoding="utf-8", newline="") as handle:
+            mine = True
+            handle.write(text)
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError as exc:
+                # A file system with no fsync says so with one of these; the
+                # close below still reports a write that was lost.
+                if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                    raise
+        # Replaces only the empty file `_reserve` made for this call.
+        os.replace(part, reserved)
+    except OSError as exc:
+        short = _CutShort(exc.errno, exc.strerror or str(exc), str(reserved))
+        short.left = _take_back(part if mine else None, reserved)
+        raise short from exc
+
+
 def _create(folder: Path, name: str, text: str) -> Path:
     """Write `text` to a new file called `name` in `folder`, or to the first
-    free ` (2)`, ` (3)` of it. The file is opened so that an existing one
-    makes the open fail: two builds of one title at the same moment cannot
-    both get the name, and nothing already there is ever written over."""
+    free ` (2)`, ` (3)` of it. Two builds of one title at the same moment
+    cannot both get the name, and nothing already there is ever written
+    over."""
     stem = name[:-4]
     for copy in range(1, MAX_COPIES + 1):
         candidate = folder / (name if copy == 1 else f"{stem} ({copy}).xml")
-        try:
-            with open(candidate, "x", encoding="utf-8", newline="") as handle:
-                try:
-                    handle.write(text)
-                    handle.flush()
-                except OSError as exc:
-                    raise _CutShort(exc.errno, exc.strerror, str(candidate)) from exc
-        except FileExistsError:
+        if not _reserve(candidate):
             continue
+        _fill(candidate, text)
         return candidate
-    raise FileExistsError(errno.EEXIST, f"there are already {MAX_COPIES} files named like {name}")
+    raise _TooManyCopies(errno.EEXIST, f"there are already {MAX_COPIES} files named like {name}")
 
 
 def _into_library(root: Path, relative: str, name: str, text: str, known_assets: int) -> Path:
@@ -384,6 +576,16 @@ def _into_library(root: Path, relative: str, name: str, text: str, known_assets:
     # path was accepted.
     folder = safe_join(root, relative)
     current = root.resolve()
+    # The default folder is a stored library setting, and a link can lead
+    # to a folder of another name: both spellings are checked, here, so no
+    # folder the scanner would take for FrameFound's storage is ever made.
+    for part in (*relative.split("/"), *folder.relative_to(current).parts):
+        if _own_name(part):
+            raise _OwnName(
+                errno.EPERM,
+                f"{part} is a name FrameFound keeps for its own storage, and the scanner "
+                "would skip every file beside it",
+            )
     for part in folder.relative_to(current).parts:
         current = current / part
         try:
@@ -405,6 +607,10 @@ def _why(exc: Exception) -> str:
     """Why a write failed, as a clause for the answer."""
     if isinstance(exc, _NotMounted):
         return str(exc)
+    if isinstance(exc, _OwnName | _TooManyCopies):
+        return exc.strerror or str(exc)
+    if isinstance(exc, PathLoopError) or getattr(exc, "errno", None) == errno.ELOOP:
+        return "a link in that path points at itself"
     if isinstance(exc, PathValidationError):
         return "a link in that path leads outside the library"
     if isinstance(exc, PermissionError):
@@ -418,12 +624,164 @@ def _why(exc: Exception) -> str:
             return "it is mounted read-only"
         if exc.errno in (errno.ENOSPC, errno.EDQUOT):
             return "the disk is full"
+        if exc.errno == errno.ENAMETOOLONG:
+            return "a name in that path is too long for the disk"
         return exc.strerror or str(exc) or type(exc).__name__
     return str(exc) or type(exc).__name__
 
 
+def _cause(exc: Exception) -> Exception:
+    """The error the disk gave, for a write that stopped part-way: it says
+    what kind of failure it was (no permission, no such folder)."""
+    inner = exc.__cause__
+    return inner if isinstance(exc, _CutShort) and isinstance(inner, Exception) else exc
+
+
+def _reason(exc: Exception) -> str:
+    """`_why`, and for a write that stopped part-way, what became of the
+    file: nobody must take a half file for the timeline."""
+    why = _why(_cause(exc))
+    if isinstance(exc, _CutShort):
+        if exc.left:
+            why += f", and an unfinished file could not be removed: {', '.join(exc.left)}"
+        else:
+            why += " (the unfinished file was removed)"
+    return why
+
+
+def _next(exc: Exception) -> str:
+    """What to do about a write that failed, chosen by what went wrong."""
+    exc = _cause(exc)
+    code = getattr(exc, "errno", None)
+    if isinstance(exc, _NotMounted):
+        return "mount the share"
+    if isinstance(exc, _OwnName):
+        return (
+            "change the library's output folder on the Libraries page to a name that does "
+            "not start with a dot, or pass output_path"
+        )
+    if isinstance(exc, _TooManyCopies):
+        return "pass output_path with another file name"
+    if isinstance(exc, PathLoopError) or code == errno.ELOOP:
+        return "remove or repair that link on the share, or pass another output_path"
+    if isinstance(exc, PathValidationError):
+        return "pass an output_path that is really inside the library"
+    if code in (errno.ENOSPC, errno.EDQUOT):
+        return "free some space on that share, or pass an output_path in another library"
+    if code == errno.ENAMETOOLONG:
+        return "pass output_path with a shorter folder name"
+    if isinstance(exc, FileNotFoundError):
+        return "mount the share"
+    return "make that folder writable by FrameFound, or pass another output_path"
+
+
 def _joined(*parts: str) -> str:
     return "/".join([parts[0].rstrip("/"), *(p for p in parts[1:] if p)])
+
+
+def _data_folder(library: str) -> Path:
+    return get_settings().data_dir / FALLBACK_FOLDER / (_plain_name(library) or "library")
+
+
+def _name(asked: str) -> str:
+    try:
+        return file_name(asked)
+    except OutputError:
+        return "timeline.xml"
+
+
+async def _record(
+    db: AsyncSession,
+    *,
+    tool: str,
+    title: str,
+    library: str,
+    path: str,
+    size: int,
+    fallback: bool,
+    actor: uuid.UUID | None,
+    by: str,
+    detail: Mapping[str, Any] | None,
+) -> None:
+    """A file that was written goes in the log and the audit log, with who
+    asked for it."""
+    log.info("timeline.written", tool=tool, path=path, bytes=size, fallback=fallback, by=by)
+    db.add(
+        AuditLog(
+            event="timeline.written",
+            actor_user_id=actor,
+            detail={
+                "tool": tool,
+                "title": title,
+                "library": library,
+                "path": path,
+                "bytes": size,
+                "fallback": fallback,
+                **(detail or {}),
+            },
+        )
+    )
+    try:
+        await db.commit()
+    except Exception:
+        # The file is written and the answer must say so; the missing row is
+        # in the log line above.
+        await db.rollback()
+        log.warning("timeline.audit_failed", path=path, exc_info=True)
+
+
+def _taken(asked: str, made: str) -> str:
+    return (
+        ""
+        if made == asked
+        else f"{asked} was already there and was left as it is; this one is {made}."
+    )
+
+
+async def keep(
+    db: AsyncSession,
+    text: str,
+    *,
+    library: str,
+    filename: str,
+    tool: str,
+    title: str,
+    actor: uuid.UUID | None = None,
+    by: str = "",
+    detail: Mapping[str, Any] | None = None,
+) -> Written:
+    """Write a built timeline under FrameFound's own data folder
+    (`<data folder>/outputs/<library>`) and nowhere else: for a caller that
+    may not write into a library. No library's folder is read or touched.
+
+    Never raises over the disk: when the file cannot be written, `path` is
+    None and the caller still has the text to hand back.
+    """
+    name = _name(filename)
+    kept = _data_folder(library)
+    try:
+        made = await asyncio.to_thread(_into_data_dir, kept, name, text)
+    except OSError as exc:
+        log.warning("timeline.not_written", tool=tool, meant=str(kept), why=_why(exc), by=by)
+        return Written(
+            path=None,
+            library=library,
+            note=f"Could not write to FrameFound's own folder {kept} ({_reason(exc)}), so no "
+            "file was written.",
+        )
+    await _record(
+        db,
+        tool=tool,
+        title=title,
+        library=library,
+        path=str(made),
+        size=len(text.encode()),
+        fallback=True,
+        actor=actor,
+        by=by,
+        detail=detail,
+    )
+    return Written(path=str(made), fallback=True, note=_taken(name, made.name), library=library)
 
 
 async def write(
@@ -441,16 +799,13 @@ async def write(
     """Write a built timeline to `where` as a new file, and say where it went.
 
     Never raises over the disk. A folder that cannot be written (the share
-    is away, the mount is read-only) sends the file to
+    is away, the mount is read-only, the disk is full) sends the file to
     `<data folder>/outputs/<library>` instead, and the note says why and
     what to do; if that fails too, `path` is None and the caller still has
     the text to hand back. A file that was written is recorded in the audit
     log, in the session given (which this commits), with who asked.
     """
-    try:
-        name = file_name(where.filename or filename)
-    except OutputError:
-        name = "timeline.xml"
+    name = _name(where.filename or filename)
     known = (
         await db.execute(
             select(func.count()).select_from(Asset).where(Asset.library_id == where.library_id)
@@ -465,11 +820,7 @@ async def write(
             _into_library, Path(where.root), where.relative, name, text, int(known)
         )
         path = _joined(where.root, where.relative, made.name)
-        note = (
-            ""
-            if made.name == name
-            else f"{name} was already there and was left as it is; this one is {made.name}."
-        )
+        note = " ".join(said for said in (where.note, _taken(name, made.name)) if said)
         if where.mapped_prefix:
             from framefound.api.v1.panel import _translate
 
@@ -478,56 +829,36 @@ async def write(
                 _joined(root, where.relative, made.name), root, where.mapped_prefix
             )
     except (OSError, PathValidationError) as exc:
-        why = _why(exc)
-        if isinstance(exc, _CutShort):
-            # Nothing is deleted, this included; it is named so that nobody
-            # takes it for the timeline.
-            why += f", and an incomplete file was left at {exc.filename}"
-        fix = (
-            "mount the share"
-            if isinstance(exc, _NotMounted | FileNotFoundError)
-            else "make that folder writable by FrameFound, or pass another output_path"
-        )
-        kept = get_settings().data_dir / FALLBACK_FOLDER / (_plain_name(where.library) or "library")
+        why = _reason(exc)
+        kept = _data_folder(where.library)
         try:
             made = await asyncio.to_thread(_into_data_dir, kept, name, text)
-            path, fallback = str(made), True
-            note = (
-                f"Could not write to {meant}: {why}. The timeline is kept on the FrameFound "
-                f"server instead, at {path}. Next: {fix}, then build it again; or call again "
-                "with return_xml=true to get the XML itself."
-            )
         except OSError as second:
             note = (
                 f"Could not write to {meant} ({why}) or to FrameFound's own folder {kept} "
-                f"({_why(second)}), so no file was written."
+                f"({_reason(second)}), so no file was written."
             )
             log.warning("timeline.not_written", tool=tool, meant=meant, why=why, by=by)
-            return Written(path=None, note=note)
-
-    log.info(
-        "timeline.written", tool=tool, path=path, bytes=len(text.encode()), fallback=fallback, by=by
-    )
-    db.add(
-        AuditLog(
-            event="timeline.written",
-            actor_user_id=actor,
-            detail={
-                "tool": tool,
-                "title": title,
-                "library": where.library,
-                "path": path,
-                "bytes": len(text.encode()),
-                "fallback": fallback,
-                **(detail or {}),
-            },
+            return Written(path=None, note=note, library=where.library)
+        path, fallback = str(made), True
+        note = (
+            f"Could not write to {meant}: {why}. The timeline is kept on the FrameFound "
+            f"server instead, at {path}. Next: {_next(exc)}, then build it again; or call "
+            "again with return_xml=true to get the XML itself."
         )
+
+    await _record(
+        db,
+        tool=tool,
+        title=title,
+        library=where.library,
+        path=path,
+        size=len(text.encode()),
+        fallback=fallback,
+        actor=actor,
+        by=by,
+        detail=detail,
     )
-    try:
-        await db.commit()
-    except Exception:
-        # The file is written and the answer must say so; the missing row is
-        # in the log line above.
-        await db.rollback()
-        log.warning("timeline.audit_failed", path=path, exc_info=True)
-    return Written(path=path, local_path=local_path, fallback=fallback, note=note)
+    return Written(
+        path=path, local_path=local_path, fallback=fallback, note=note, library=where.library
+    )

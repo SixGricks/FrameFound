@@ -22,13 +22,16 @@ framefound/mcp/auth.py; this module never sees a token.
 
 import asyncio
 import io
+import json
 import uuid
+from datetime import UTC, datetime, tzinfo
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult
+from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,9 +95,11 @@ Timeline in Resolve). Final Cut Pro 10/11 cannot open it without a converter to
 FCPXML such as 7toX — say so if the person edits in Final Cut. Paths depend on the
 computer: call path_profiles and pass the person's profile (their Windows PC or
 their Mac) so the paths and the timeline open there. build_rough_cut and
-build_selects write the timeline to a file in the library's output folder and answer
-with its path and a short summary; pass output_path to choose where, and return_xml
-only if you need the XML itself. Originals are never changed or downloaded.
+build_selects write the timeline to a file and answer with its path and a short
+summary. With a token that has Export the file goes to the library's output folder, or
+to the place output_path names inside a library; without Export it is kept in
+FrameFound's data folder on the server and output_path is refused. return_xml gives
+the XML in the answer and writes no file. Originals are never changed or downloaded.
 
 Choosing shots: every analysed video is split into windows where the camera does one
 thing. find_shots filters them across a library: by course or folder, move (orbit,
@@ -438,13 +443,59 @@ def _columns(fields: list[str] | None, profile: str | None, search: bool = False
     return columns
 
 
-def _media_line(item: dict[str, Any], columns: list[str]) -> str:
+def _hit_time(at_ms: int) -> str:
+    """A hit's time in seconds as it is stored, to the millisecond, with no
+    trailing zeros: 16.14, 40.02, 12.
+
+    It was printed to a tenth of a second. A line that starts at 16.14 s
+    read "@16.1s", which is inside the line before it, and that is the
+    sentence build_selects then took for it. Whole numbers of milliseconds
+    are split here, not a float formatted: ":g" would round 1234.567.
+    """
+    whole, thousandths = divmod(int(at_ms), 1000)
+    return f"{whole}.{thousandths:03d}".rstrip("0").rstrip(".")
+
+
+def _zones(libraries: dict[uuid.UUID, Library]) -> dict[str, str | None]:
+    """Each library's time zone by its name, for the `captured` column."""
+    return {library.name: shotlist.library_zone(library) for library in libraries.values()}
+
+
+def _captured_day(captured_at: str | None, zone: str | None) -> str:
+    """The day an item was captured, where its library is: UTC when the
+    library has no zone.
+
+    The capture filters read a date in the library's zone. This column was
+    the UTC date, so a clip filmed at 7:30 in the evening in Pennsylvania
+    was found by its own day and printed as the next one, and the day the
+    tool printed could not be given back to it."""
+    if not captured_at:
+        return ""
+    try:
+        when = datetime.fromisoformat(captured_at)
+    except ValueError:
+        return captured_at[:10]
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    try:
+        here: tzinfo = ZoneInfo(zone) if zone else UTC
+    except (ZoneInfoNotFoundError, ValueError):
+        here = UTC
+    return when.astimezone(here).date().isoformat()
+
+
+def _media_line(
+    item: dict[str, Any], columns: list[str], zones: dict[str, str | None] | None = None
+) -> str:
+    """One compact line. `zones` is `_zones`: the item's library decides
+    which day `captured` prints."""
+    zone = (zones or {}).get(item.get("library") or "")
     row = {
         "id": compact.short_id(item["id"]),
         "filename": item["filename"],
         "type": item["media_type"],
         "library": item.get("library"),
-        "captured": (item.get("captured_at") or "")[:10],
+        "captured": _captured_day(item.get("captured_at"), zone),
         "duration": f"{item['duration_s']:.1f}s" if item.get("duration_s") else None,
         "size": f"{item['width']}x{item['height']}"
         if item.get("width") and item.get("height")
@@ -455,7 +506,7 @@ def _media_line(item: dict[str, Any], columns: list[str]) -> str:
         "local_path": item.get("local_path"),
         "preview_url": item.get("preview_url"),
         "matched": item.get("matched"),
-        "at": f"@{item['at_ms'] / 1000:.1f}s" if item.get("at_ms") is not None else None,
+        "at": f"@{_hit_time(item['at_ms'])}s" if item.get("at_ms") is not None else None,
         "transcript": item.get("transcript"),
     }
     formats = {
@@ -588,13 +639,19 @@ def build_server() -> MCPServer:
 
         A capture date without an offset is local time in the library's time
         zone (each library's own when none is named; UTC where none is set,
-        and the answer says so), and `captured_before` with a bare date takes
-        in that whole day. An offset or Z is taken as given.
+        and the answer says so). An offset or Z is taken as given. A bare
+        date is the start of that day, in `captured_before` too: for the
+        whole of the 10th pass captured_after 2026-12-10 and captured_before
+        2026-12-11.
 
         Answers with one compact line per item (short id, name, type, date,
-        length, confirmed tags). `fields` picks the columns (id, filename,
+        length, confirmed tags). The date, `captured`, is the day in the
+        library's time zone (UTC where none is set), the same day the
+        capture filters go by. `fields` picks the columns (id, filename,
         type, library, captured, duration, size, tags, suggested, path,
-        local_path, preview_url); `verbose` returns everything, as JSON."""
+        local_path, preview_url); `verbose` returns everything, as JSON,
+        with `captured_at` the moment in UTC and, when a date was read
+        without an offset, a `note` saying how."""
         who = principal()
         limit = max(1, min(limit, MAX_RESULTS))
         page = max(1, page)
@@ -688,7 +745,16 @@ def build_server() -> MCPServer:
             items=[_item(asset, libraries, on, who.base_url, profiles) for asset in rows],
         )
         if verbose:
-            return compact.structured(result, read_as)
+            # The text stays a JSON document, as it was before dates had a
+            # note: a caller that parses it must not meet a sentence first.
+            # The key is there only when there is something to say.
+            data = result.model_dump(mode="json")
+            if read_as:
+                data["note"] = read_as
+            return CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(data, indent=1))],
+                structured_content=data,
+            )
         start = (page - 1) * limit
         header = (
             f"{len(result.items)} of {total} (items {start + 1}-{start + len(result.items)})"
@@ -696,9 +762,10 @@ def build_server() -> MCPServer:
             else f"0 of {total}"
         )
         columns = _columns(fields, profile)
+        day_zones = _zones(libraries)
         return compact.table(
             header + " · " + " ".join(columns),
-            [_media_line(item.model_dump(), columns) for item in result.items],
+            [_media_line(item.model_dump(), columns, day_zones) for item in result.items],
             read_as,
         )
 
@@ -717,11 +784,16 @@ def build_server() -> MCPServer:
         A `matched` of "visual" is CLIP's opinion; "tag" is the operator's;
         "AI caption" is a local model's description of it, the weakest.
         `at_ms` is the best moment in a video or recording; for a video, look
-        at it with view_media(id, ts_ms=at_ms). `media_type` narrows to photos, video
-        or audio; `profile` (see path_profiles) adds local paths. One compact
-        line per hit (`fields` picks columns, as in find_media, plus
+        at it with view_media(id, ts_ms=at_ms). For a transcript match it is
+        where the sentence that says the query starts, and the compact line
+        prints it in seconds ("@44.01s"): pass that to build_selects as a
+        moment's at_s and the select is that sentence. `media_type` narrows to
+        photos, video or audio; `profile` (see path_profiles) adds local paths.
+        One compact line per hit (`fields` picks columns, as in find_media, plus
         matched, at, transcript); `verbose` returns everything."""
         from framefound.api.v1.search import run_search
+        from framefound.api.v1.selects import _most_said_at, _query_said
+        from framefound.nle.selects import Segment
 
         who = principal()
         limit = max(1, min(limit, MAX_RESULTS))
@@ -744,20 +816,39 @@ def build_server() -> MCPServer:
                 for key, value in fields.items():
                     extra.setdefault(asset_id, {}).setdefault(key, value)
 
+            # A transcript hit's moment is the start of the sentence that
+            # says the query. It was the start of the hit's whole line, and
+            # a line can hold two sentences: handed to build_selects, that
+            # time took the first of them, which is not always the one
+            # that matched. Where no sentence holds a word as it was typed,
+            # it is the line's start, as before. Keyed by the line's own
+            # start, which is the time the fused ranking carries for it.
+            words = _query_said(term[:200])
+            said_ms: dict[tuple[uuid.UUID, int], int] = {}
+            for heard in found.transcript_hits:
+                line = Segment(heard.start_ms / 1000, heard.end_ms / 1000, heard.text)
+                said_ms[heard.asset_id, heard.start_ms] = round(_most_said_at(line, words) * 1000)
+
             # The fused ranking first: an asset matched by tag, picture and
             # speech outranks one that tops a single list. The per-kind
             # lists below only fill in details fusion did not carry.
             for fused in found.results:
+                at_ms = fused.ts_ms
+                if at_ms is not None:
+                    at_ms = said_ms.get((fused.asset_id, at_ms), at_ms)
                 for reason in fused.reasons:
                     how = MATCHED_WORDS.get(reason, reason)
-                    note(fused.asset_id, how, at_ms=fused.ts_ms, transcript=fused.snippet)
+                    note(fused.asset_id, how, at_ms=at_ms, transcript=fused.snippet)
             for hit in found.tag_hits:
                 note(hit.asset_id, "tag" if hit.confirmed else "suggested tag")
             for visual in found.visual_hits:
                 note(visual.asset_id, "visual", at_ms=visual.ts_ms, similarity=visual.similarity)
             for segment in found.transcript_hits:
                 note(
-                    segment.asset_id, "transcript", transcript=segment.text, at_ms=segment.start_ms
+                    segment.asset_id,
+                    "transcript",
+                    transcript=segment.text,
+                    at_ms=said_ms[segment.asset_id, segment.start_ms],
                 )
             for named in found.filename_hits:
                 note(named.asset_id, "name")
@@ -796,12 +887,14 @@ def build_server() -> MCPServer:
         if verbose:
             return compact.structured(result)
         columns = _columns(fields, profile, search=True)
+        # The day in the item's library's zone, as find_media prints it.
+        day_zones = _zones(libraries)
         header = f"{len(hits)} hits for {term!r}"
         if not found.visual_available:
             header += " (visual search unavailable)"
         return compact.table(
             header + " · " + " ".join(columns),
-            [_media_line(hit.model_dump(), columns) for hit in hits],
+            [_media_line(hit.model_dump(), columns, day_zones) for hit in hits],
         )
 
     @server.tool()

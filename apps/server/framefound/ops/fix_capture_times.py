@@ -26,7 +26,10 @@ that would move.
 
 `--apply` stores the corrected time, the reading and the rule, and works
 out the sun's elevation and the light class again for the shots of each
-clip that moved (no clip is decoded again). It writes one audit row.
+clip that moved (no clip is decoded again). Before it stores anything it
+writes every file whose time moves, with the time it had and the time it
+gets, to a new CSV file under `capture_times` in the data directory; the
+"Stored:" line and the audit row name that file. It writes one audit row.
 A second run finds nothing left to do.
 
 The zone is the library's `time_zone` setting. A library that has none yet
@@ -34,21 +37,32 @@ is given one with `--zone`: the report uses it, and `--apply` stores it on
 the library, so files that arrive later are placed the same way. A library
 that already has a zone is not given another one here; a folder shot
 somewhere else gets a folder rule in the library's capture-time rules.
-With no zone at all, only files that state their own offset can move.
+With no zone at all, a file that states its own offset can move. So can a
+file read from a different tag than before: where a file holds both a
+container time and a CreateDate with no offset (an export with an XMP
+date), the container's time is now the one read, as UTC, and it used to be
+the other (ADR-0025).
 
 Left alone, and counted: files that cannot be reached (the share is not
-mounted, the file has gone), files that hold no time, rows with no capture
-time on record (Reprocess reads a file from scratch), and paired proxies.
+mounted, the file has gone, the folder may not be entered), files that hold
+no time, rows with no capture time on record (`--reread` opens them), and
+paired proxies.
 
-`--folder`, `--camera` and `--limit` narrow a run. `--all` lists every file
+`--folder`, `--camera` and `--limit` narrow a run. `--folder` is a folder's
+path inside the library; capitals do not matter. `--all` lists every file
 and shot that changes rather than the first few of each camera. `--reread`
-opens every file again even where a reading is kept. `--relight` works out
-the sun for every clip looked at, moved or not: a clip whose time was put
-right by a Reprocess keeps its old light until this is run.
+opens every file again even where a reading is kept, and the files of rows
+that have no capture time: it is the way to give such a row a time (the
+web app's reprocess button reads a file's metadata again only for a file
+marked damaged). `--relight` works out the sun for every clip looked at,
+moved or not: a clip whose file changed on disk has its time put right by
+the scanner and keeps its old light until this is run.
 """
 
 import argparse
 import asyncio
+import csv
+import re
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -145,6 +159,7 @@ class Plan:
     zone_note: str = ""
     set_zone: bool = False
     other_zone: str = ""  # a --zone that differs from the library's own
+    folder_empty: str = ""  # a --folder that no catalogued file is in
     items: list[Item] = field(default_factory=list)
     cameras: dict[tuple[str, str], CameraLine] = field(default_factory=dict)
     relit: list[tuple[ShotWindow, float | None, str | None]] = field(default_factory=list)
@@ -242,7 +257,13 @@ async def _read(
         except PathValidationError:
             return None
         async with slots:
-            if not await asyncio.to_thread(path.is_file):
+            try:
+                if not await asyncio.to_thread(path.is_file):
+                    return None
+            except OSError:
+                # A folder that may not be entered, a share that stalls:
+                # `is_file` raises for anything but "no such file". One file
+                # out of reach is counted, and the run goes on.
                 return None
             return await asyncio.to_thread(read_capture, path, asset.media_type)
 
@@ -284,13 +305,19 @@ async def plan(
         .where(Asset.library_id == library.id, catalogued())
         .order_by(Asset.relative_path)
     )
+    assets = list((await db.execute(query)).scalars().all())
     if folder:
         try:
             inside = relative_folder(folder, "--folder")
         except ValueError as err:
             raise SystemExit(str(err)) from err
-        query = query.where(Asset.relative_path.startswith(inside + "/", autoescape=True))
-    assets = list((await db.execute(query)).scalars().all())
+        # Compared here, not in the query: LIKE minds case on PostgreSQL
+        # and not on SQLite, and neither knows that a name can be stored
+        # with its accents apart. Folder rules are matched the same way.
+        under = capture_time.fold(inside) + "/"
+        assets = [a for a in assets if capture_time.fold(a.relative_path).startswith(under)]
+        if not assets:
+            result.folder_empty = inside
     if camera:
         wanted = camera.casefold()
         assets = [
@@ -319,8 +346,11 @@ async def plan(
         kept = {a.id for a in chunk if a.captured_wall is not None and not reread}
         # Never given a time, so there is no reading to put right. Opening
         # every graphic and music bed on the share to confirm it would take
-        # most of the run.
-        untimed = {a.id for a in chunk if a.id not in kept and a.captured_at is None}
+        # most of the run. --reread asks for every file to be opened, and
+        # is the one way such a row gets a time.
+        untimed = (
+            set() if reread else {a.id for a in chunk if a.id not in kept and a.captured_at is None}
+        )
         to_read = [a for a in chunk if a.id not in kept and a.id not in untimed]
         result.untimed += len(untimed)
         answers = dict(zip((a.id for a in to_read), await _read(root, to_read, slots), strict=True))
@@ -421,6 +451,12 @@ def describe(p: Plan, *, full: bool = False) -> str:
     sample = None if full else SAMPLE
     zone = p.zone or "none set"
     lines = [f"{p.library.name}: time zone {zone}" + (f" ({p.zone_note})" if p.zone_note else "")]
+    if p.folder_empty:
+        lines.append(
+            f"No catalogued file is in the folder {p.folder_empty!r} of {p.library.name}. "
+            "Check the spelling: --folder takes the folder's path inside the library, "
+            "and capitals do not matter."
+        )
     if not p.zone:
         lines.append(
             "  With no zone, a time with no offset stays as it is. "
@@ -434,7 +470,7 @@ def describe(p: Plan, *, full: bool = False) -> str:
     left = [
         (p.unreachable, "could not be reached"),
         (p.no_time, "hold no time"),
-        (p.untimed, "have no capture time on record (Reprocess reads a file from scratch)"),
+        (p.untimed, "have no capture time on record (--reread opens them)"),
     ]
     if any(n for n, _ in left):
         lines.append("Left alone: " + ", ".join(f"{n:,} {why}" for n, why in left if n))
@@ -542,7 +578,49 @@ def also_depends(p: Plan) -> str:
     return "\n".join(lines)
 
 
-async def store(db: AsyncSession, p: Plan, narrowed: dict[str, Any]) -> None:
+def _iso(when: datetime | None) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ") if when is not None else ""
+
+
+def write_record(p: Plan, now: datetime | None = None) -> Path:
+    """Write every file whose capture time moves, with the time it had and
+    the time it gets, to a new CSV file under the data directory, and give
+    back its path.
+
+    Storing replaces the old time on the row, and the report lists only
+    the first few files of each camera: this file is the one full record of
+    what was there before. It is named for the library and the moment, and
+    it is always a new file: one that exists is never written over."""
+    folder = get_settings().data_dir / "capture_times"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", p.library.name).strip("_") or "library"
+    stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
+    n = 1
+    while True:
+        path = folder / (f"{name}-{stamp}.csv" if n == 1 else f"{name}-{stamp}-{n}.csv")
+        try:
+            handle = path.open("x", newline="", encoding="utf-8")
+        except FileExistsError:
+            n += 1
+            continue
+        with handle:
+            rows = csv.writer(handle)
+            rows.writerow(["path", "old_utc", "new_utc", "rule"])
+            for item in p.moved:
+                rows.writerow(
+                    [
+                        item.asset.relative_path,
+                        _iso(item.old),
+                        _iso(item.placed.when),
+                        item.placed.rule,
+                    ]
+                )
+        return path
+
+
+async def store(
+    db: AsyncSession, p: Plan, narrowed: dict[str, Any], record: Path | None = None
+) -> None:
     if p.set_zone:
         p.library.time_zone = p.zone
     changed = p.to_store
@@ -568,6 +646,8 @@ async def store(db: AsyncSession, p: Plan, narrowed: dict[str, Any]) -> None:
                 "readings_kept": len(changed),
                 "shots_relit": len(p.relit),
                 "light_changed": len(p.light_changed),
+                # Where the time each moved file had before is written down.
+                **({"record": str(record)} if record is not None else {}),
                 **narrowed,
             },
         )
@@ -641,6 +721,18 @@ async def main(argv: list[str] | None = None) -> int:
                 print("\nNothing to change.")
                 return 0
             moved = len(p.moved)
+            record: Path | None = None
+            if moved:
+                try:
+                    record = await asyncio.to_thread(write_record, p)
+                except OSError as err:
+                    print(
+                        "\nNot stored: the list of old and new times could not be written under "
+                        f"{get_settings().data_dir / 'capture_times'} "
+                        f"({err.strerror or err}). Nothing was changed. Check that the data "
+                        "directory is there and can be written to, then run this again."
+                    )
+                    return 1
             await store(
                 db,
                 p,
@@ -653,11 +745,14 @@ async def main(argv: list[str] | None = None) -> int:
                     )
                     if value is not None
                 },
+                record,
             )
         print(
             f"\nStored: {moved:,} capture time(s) corrected, {waiting[0]:,} reading(s) kept, "
             f"{waiting[1]:,} shot(s) given their sun again."
         )
+        if record is not None:
+            print(f"The time each of those files had before, and its new one, are in {record}")
         if p.set_zone:
             print(
                 f"{p.library.name}'s time zone is now {p.zone}: "

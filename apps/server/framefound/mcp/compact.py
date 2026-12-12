@@ -55,14 +55,27 @@ def structured(model: BaseModel | Sequence[BaseModel], summary: str = "") -> Cal
     )
 
 
-def pick(row: dict[str, Any], fields: list[str], formats: dict[str, Callable[[Any], str]]) -> str:
+def pick(
+    row: dict[str, Any],
+    fields: list[str],
+    formats: dict[str, Callable[[Any], str]],
+    *,
+    between: str = " ",
+    empty: str | None = None,
+) -> str:
     """One line holding just `fields`, in order, each formatted; a field
-    with nothing in it is left out rather than shown empty."""
+    with nothing in it is left out rather than shown empty.
+
+    Give `empty` (and a `between` no value can hold) where the reader has
+    to tell the columns apart by position: a field with nothing in it then
+    keeps its place and shows `empty`."""
     parts = []
     for name in fields:
         value = row.get(name)
         if value in (None, "", [], {}):
+            if empty is not None:
+                parts.append(empty)
             continue
         fmt = formats.get(name)
         parts.append(fmt(value) if fmt else str(value))
-    return " ".join(parts)
+    return between.join(parts)

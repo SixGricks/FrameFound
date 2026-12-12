@@ -6,12 +6,12 @@ byte for byte, and the same sentence for every refusal. Kept apart from
 test_roughcut.py because this one needs the connector's package, and that
 one must run without it.
 
-The XML is asked for here (`return_xml`): the tool writes it to a file and
-answers with the path unless asked (test_builder_output.py).
+The XML is asked for here (`return_xml`), which is the tool's old answer:
+the XML itself and no file. Without it the tool writes a file and answers
+with the path (test_builder_output.py).
 """
 
 import uuid
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,6 +19,7 @@ from sqlalchemy import select
 from test_mcp import connect, env, serving  # noqa: F401 - pytest fixture
 from test_mcp_video import BASE, _video
 
+from framefound.config import get_settings
 from framefound.db.models import Asset, Cut
 from framefound.nle import fcp7, roughcut
 from framefound.nle.roughcut import CutError, CutIn
@@ -72,8 +73,10 @@ async def test_the_function_and_the_tool_write_the_same_timeline(env: dict) -> N
     body = tool.structured_content
     assert body is not None
     assert body["xml"] == made.xml == by_hand
-    # The file the tool wrote is that same document.
-    assert Path(body["file"]["path"]).read_text(encoding="utf-8") == by_hand
+    # Asked for with `return_xml` and no place named, it is in the answer
+    # and in no file, as the tool answered before it wrote files.
+    assert body["file"]["path"] is None
+    assert not (get_settings().data_dir / "outputs").exists()
     assert {k: body[k] for k in ("filename", "duration_s", "cuts", "unmapped")} == {
         "filename": "Ledgerock 60.xml",
         "duration_s": 26.5,

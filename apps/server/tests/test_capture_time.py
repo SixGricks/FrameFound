@@ -421,3 +421,92 @@ async def test_the_metadata_stage_stores_a_canon_clip_in_the_librarys_zone(
     assert asset.captured_at.replace(tzinfo=UTC) == datetime(2026, 12, 10, 14, 20, 15, tzinfo=UTC)
     assert asset.captured_wall == wall
     assert asset.captured_rule == "zone:America/New_York"
+
+
+# --- review of the capture times, 2026-12 ----------------------------------------
+
+NFC_FOLDER = "Trips/Montr\u00e9al 2027"  # as typed in the web form: one character for the e-acute
+NFD_FOLDER = "Trips/Montre\u0301al 2027"  # as a Mac's disk spells it: e, then the accent
+
+
+def test_a_folder_rule_matches_the_folder_however_its_accents_are_stored() -> None:
+    """The same name can be stored two ways: 'é' as one character, or as
+    'e' followed by an accent, which is how macOS and some NAS shares hand
+    names back. A rule typed one way did not match the folder spelled the
+    other, and its files were placed by the library's zone with no word."""
+    assert NFC_FOLDER != NFD_FOLDER
+    rules = {"folders": {NFC_FOLDER: "America/Toronto"}}
+    wall = datetime(2027, 1, 15, 12, 0)
+
+    def placed(folder: str, held: dict[str, Any] = rules) -> capture_time.Placed:
+        return place(Reading(wall), camera=R8, folder=folder, time_zone="Europe/London", rules=held)
+
+    assert placed(NFC_FOLDER).rule == "folder:America/Toronto"
+    assert placed(NFD_FOLDER + "/Day 1").rule == "folder:America/Toronto"
+    assert placed(NFD_FOLDER).when == datetime(2027, 1, 15, 17, 0, tzinfo=UTC)
+    # And the other way round: a rule saved in the disk's spelling.
+    assert (
+        placed(NFC_FOLDER.upper(), {"folders": {NFD_FOLDER: "America/Toronto"}}).rule
+        == "folder:America/Toronto"
+    )
+    assert placed("Trips/Montreal 2027").rule == "zone:Europe/London"  # another name
+
+
+def test_the_same_folder_or_camera_spelled_two_ways_is_refused_as_listed_twice() -> None:
+    with pytest.raises(ValueError, match="listed twice"):
+        capture_time.check_rules(
+            {"folders": {NFC_FOLDER: "America/Toronto", NFD_FOLDER: "America/New_York"}}
+        )
+    with pytest.raises(ValueError, match="listed twice"):
+        capture_time.check_rules(
+            {"cameras": {"Caf\u00e9 Cam X1": "utc", "Cafe\u0301 cam X1": "wall-clock"}}
+        )
+
+
+def test_a_camera_rule_matches_the_camera_however_its_accents_are_stored() -> None:
+    rules = {"cameras": {"Caf\u00e9 Cam": "utc"}}
+    reading = Reading(datetime(2026, 12, 10, 9, 20, 15))
+
+    placed = place(reading, camera="Cafe\u0301 Cam X1", time_zone=NEW_YORK, rules=rules)
+
+    assert placed.rule == "utc"
+
+
+@pytest.mark.parametrize(
+    ("tags", "zone"),
+    [
+        ({"ExifIFD:DateTimeOriginal": "9999:12:31 23:59:59"}, NEW_YORK),
+        ({"ExifIFD:DateTimeOriginal": "0001:01:01 00:00:00"}, "Europe/Berlin"),
+        (
+            {
+                "ExifIFD:DateTimeOriginal": "0001:01:01 00:00:00",
+                "ExifIFD:OffsetTimeOriginal": "+05:30",
+            },
+            NEW_YORK,
+        ),
+        (
+            {
+                "ExifIFD:DateTimeOriginal": "9999:12:31 23:59:59",
+                "ExifIFD:OffsetTimeOriginal": "-05:00",
+            },
+            NEW_YORK,
+        ),
+    ],
+)
+def test_a_date_at_the_edge_of_the_calendar_leaves_the_asset_as_it_was(
+    tags: dict[str, str], zone: str
+) -> None:
+    """A zone or an offset applied to the first or last day of the calendar
+    steps off it, which raised OverflowError and failed the file's metadata
+    stage. Such a date is a clock that was never set: the file gives no
+    time, and the row keeps what it had."""
+    from framefound.processing.probe import capture_from_tags
+
+    library = Library(name="GELCO", root_path="/mnt/gelco", time_zone=zone)
+    asset = Asset(relative_path="To Sort/unset.jpg", media_type="image")
+    fields = capture_from_tags(tags)
+
+    assert capture_time.reading_from_fields(fields) is None
+    capture_time.apply(asset, library, fields)
+
+    assert (asset.captured_at, asset.captured_wall, asset.captured_rule) == (None, None, None)
