@@ -47,12 +47,12 @@ import structlog
 from celery.exceptions import Reject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from framefound.celery_app import celery_app
+from framefound.celery_app import celery_app, send_first
 from framefound.config import get_settings
 from framefound.db.models import PAIRED_PROXY_STATUS, Asset, Job, Library
 from framefound.media import capture_time
 from framefound.processing import derivatives as deriv
-from framefound.processing import integrity
+from framefound.processing import first, integrity
 from framefound.processing.probe import probe_media
 from framefound.scanner import relocate
 from framefound.scanner.paths import PathValidationError, safe_join
@@ -338,6 +338,11 @@ async def _extract(db: AsyncSession, asset: Asset, library: Library, path: Path)
     # "metadata_failed" — every stage is idempotent, and the scanner's
     # maintenance sweep finds any asset left without its visuals.
     try:
+        if first.is_first(asset.relative_path, library.hot_folders):
+            # New footage, or an interview: every stage from here goes ahead
+            # of ordinary work in its queue.
+            send_first()
+            log.info("metadata.first_in_line", asset_id=str(asset.id))
         generate_derivatives.delay(str(asset.id))
         if reads_once(asset, library):
             # Frames and the transcript wait for the proxy and are made from

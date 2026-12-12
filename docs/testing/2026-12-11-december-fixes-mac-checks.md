@@ -1136,3 +1136,12 @@ watch for while doing the rest.
    for those files. If proxies look wrong, set
    `FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY=0` in `framefound.env` and
    restart: that is the encoder used until now.
+9. **New footage first (added 2026-12-12, phase 2).** Checked against a
+   real Redis on Linux, not on the Mac's queues. To see it: while a long
+   job list is waiting (a requeue of old transcripts, say), copy one clip
+   into `To Sort`. Its proxy and transcript should be made as soon as the
+   jobs already running finish, not after the list. The log has
+   `metadata.first_in_line` for it. Manage → System should still show the
+   waiting counts for each queue (they are now added up over four lists).
+   Jobs that were already waiting when the update is installed are done
+   first; that is expected.
