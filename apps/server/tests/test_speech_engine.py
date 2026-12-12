@@ -665,6 +665,24 @@ async def test_a_speech_models_test_runs_it_on_a_minute_of_the_newest_clip(
     assert Path(request["model"]).name and Path(request["model"], "config.json").is_file()
 
 
+async def test_a_speech_models_test_waits_for_the_window_when_it_only_fits_overnight(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_id = await with_whisper(site)
+    await site.needs(model_id, 10.1)
+    child = Child()
+    fake_child(monkeypatch, child)
+    no_ffmpeg(monkeypatch)
+
+    asked = await site.client.post(f"{URL}/models/{model_id}/test")
+    assert asked.status_code == 202, asked.text
+    await site.drain()
+
+    test = next(row for row in (await site.overview())["models"] if row["id"] == model_id)["test"]
+    assert test["state"] == "waiting" and "21:30" in test["message"], test
+    assert child.calls == []  # nothing was loaded by day
+
+
 async def test_try_it_on_a_sample_runs_whatever_the_settings_give(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:

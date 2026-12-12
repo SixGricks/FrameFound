@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framefound.auth.crypto import SecretUnavailable
 from framefound.config import Settings
 from framefound.db.models import Asset, Derivative, LocalAiJob, LocalModel, catalogued
-from framefound.local_models import ROLE_TITLES, ROLES, library, registry, runtimes
+from framefound.local_models import ROLE_TITLES, ROLES, library, registry, runtimes, schedule
 from framefound.local_models.ask import (
     NO_SUCH_MODEL,
     Answer,
@@ -316,6 +316,13 @@ async def _speech_tested(
     )
     if found is None:
         raise Failed(problem or speech_engine.MODEL_GONE)
+    # The memory budget for the hour, as for any other model's Test: one
+    # that fits only overnight waits for the window.
+    decision = schedule.decide(registry.memory_gb(model), ctx.deps.now(), config.budgets())
+    if decision.why == "window":
+        raise NotNow("window", decision.message, decision.not_before)
+    if not decision.run:
+        raise NotNow("never_fits", decision.message)
     choice = speech_engine.Choice("mlx", f"A test of {_name(job)} on the graphics chip.", found)
     try:
         result = await speech_sample.run(db, settings, choice, _asset_id(job.payload))
