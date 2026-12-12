@@ -341,20 +341,20 @@ def proxy_args(
         codec = "libx264"
     argv = ["ffmpeg", "-y", "-v", "error", "-i", str(src)]
     also_speech = speech is not None and streams >= 1
-    if also_speech and streams > 1:
-        inputs = "".join(f"[0:a:{i}]" for i in range(streams))
-        argv += ["-filter_complex", f"{inputs}{speech_mix(streams)}[speech]"]
     if also_speech:
-        # Two outputs: each says which streams it takes. (One output keeps
-        # ffmpeg's own choice, as proxies have always been made.)
+        # Two outputs, the speech track first: each says which streams it
+        # takes, and the proxy stays the last thing on the line, where the
+        # thread cap puts the encoder's `-threads` (_with_thread_cap).
+        if streams > 1:
+            inputs = "".join(f"[0:a:{i}]" for i in range(streams))
+            argv += ["-filter_complex", f"{inputs}{speech_mix(streams)}[speech]"]
+        argv += ["-map", "[speech]" if streams > 1 else "0:a:0", "-vn"]
+        argv += ["-ac", "1", "-ar", str(SPEECH_SAMPLE_RATE), "-c:a", "pcm_s16le"]
+        argv += ["-f", "wav", str(speech)]
         argv += ["-map", "0:v:0", "-map", "0:a:0"]
     argv += ["-vf", scale, *codec_args]
     argv += ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ac", "2"]
     argv += ["-movflags", "+faststart", str(dst)]
-    if also_speech:
-        argv += ["-map", "[speech]" if streams > 1 else "0:a:0", "-vn"]
-        argv += ["-ac", "1", "-ar", str(SPEECH_SAMPLE_RATE), "-c:a", "pcm_s16le"]
-        argv += ["-f", "wav", str(speech)]
     return argv, codec
 
 

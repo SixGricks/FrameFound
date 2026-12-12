@@ -388,6 +388,28 @@ def test_one_output_keeps_the_command_proxies_were_always_made_with(
     )
 
 
+def test_the_thread_cap_reaches_the_proxy_encoder_with_two_outputs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`-threads` belongs to the file that follows it. With the speech track
+    last on the line the cap landed on a WAV, and x264 took every core."""
+    monkeypatch.setattr(ffmpeg, "nvenc_available", lambda: False)
+    monkeypatch.setattr(ffmpeg, "videotoolbox_available", lambda: False)
+    monkeypatch.setenv("FRAMEFOUND_FFMPEG_THREADS", "2")
+    get_settings.cache_clear()
+    try:
+        proxy, speech = tmp_path / "a.mp4", tmp_path / "a.wav"
+        argv, _codec = ffmpeg.proxy_args(tmp_path / "a.mov", proxy, 1080, speech, 2)
+        capped = ffmpeg._with_thread_cap(argv)
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+    assert capped[-3:] == ["-threads", "2", str(proxy)]
+    encoder, wav = capped.index("libx264"), capped.index(str(speech))
+    assert wav < encoder < len(capped) - 3, "the proxy's own options sit between the two files"
+    assert capped[1:3] == ["-threads", "2"]
+
+
 def test_the_media_engine_makes_proxies_at_constant_quality(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -441,3 +463,126 @@ def test_one_run_writes_the_proxy_and_the_same_speech_track_as_before(
     rate, channels, data = samples(beside)
     assert (rate, channels) == (16000, 1) and len(data) > 0
     assert samples(alone) == (rate, channels, data)
+
+
+# --- the scanner's repair sweeps ---------------------------------------------
+
+
+async def _swept(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """What the scanner's two repair sweeps queue, with every queue idle."""
+    import sys
+    import types
+
+    from framefound.scanner import __main__ as scanner
+
+    queued: dict[str, list[str]] = {}
+    stages = types.ModuleType("framefound.processing.tasks")
+    for name in (
+        "transcribe_asset",
+        "generate_derivatives",
+        "sample_frames",
+        "embed_frames",
+        "analyze_motion",
+    ):
+        setattr(stages, name, types.SimpleNamespace(delay=queued.setdefault(name, []).append))
+
+    async def idle(_name: str) -> bool:
+        return False
+
+    async def reachable(_db: Any) -> list[Any]:
+        return [env["library"].id]
+
+    with monkeypatch.context() as during:
+        during.setitem(sys.modules, "framefound.processing.tasks", stages)
+        during.setattr(scanner, "_queue_busy", idle)
+        during.setattr(scanner, "_reachable_library_ids", reachable)
+        await scanner._requeue_missing_transcripts(env["db"])
+        await scanner._requeue_missing_visuals(env["db"])
+    return queued
+
+
+async def _ingested(env: dict[str, Any], hours_ago: float = 3.0) -> Asset:
+    """A video whose metadata was read `hours_ago`: ready, with a thumbnail,
+    and neither frames nor a transcript yet."""
+    from datetime import timedelta
+
+    from framefound.db.models import Derivative, Job
+
+    then = datetime.now(UTC) - timedelta(hours=hours_ago)
+    asset = await _video(env, processing_status="ready", first_indexed_at=then, video_codec="h264")
+    env["db"].add_all(
+        [
+            Derivative(
+                asset_id=asset.id,
+                kind="thumbnail",
+                relative_path=f"t/{asset.id}.webp",
+                media_format="webp",
+                status="ready",
+            ),
+            Job(
+                task_name="extract_metadata",
+                asset_id=asset.id,
+                status="succeeded",
+                started_at=then,
+            ),
+        ]
+    )
+    await env["db"].commit()
+    return asset
+
+
+async def _proxy_ran(env: dict[str, Any], asset: Asset, status: str, times: int = 1) -> None:
+    from datetime import timedelta
+
+    from framefound.db.models import Job
+
+    for _ in range(times):
+        env["db"].add(
+            Job(
+                task_name="generate_proxy",
+                asset_id=asset.id,
+                status=status,
+                started_at=datetime.now(UTC) - timedelta(hours=2),
+            )
+        )
+    await env["db"].commit()
+
+
+async def test_the_sweeps_leave_a_video_alone_while_its_proxy_is_still_to_come(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ready, no frames, no transcript: what the sweeps look for, and what
+    every new video is until its proxy ends. Queued from the sweep it was
+    read from the share again, and transcribed a second time when the proxy
+    finished. A proxy in a long queue, running, or on its first retries is
+    waited for."""
+    asset = await _ingested(env)
+    assert not any((await _swept(env, monkeypatch)).values())
+
+    await _proxy_ran(env, asset, "running")
+    await _proxy_ran(env, asset, "failed", times=2)
+    assert not any((await _swept(env, monkeypatch)).values())
+
+
+@pytest.mark.parametrize("case", ["proxy done", "proxy gave up", "long ago", "no proxies", "braw"])
+async def test_the_sweeps_still_catch_a_video_nothing_is_coming_for(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The hold is only for a chain that can still arrive. A proxy that
+    finished (and whose enqueue was lost), one that failed every try, a
+    file read half a day ago, and files that get no proxy are swept as
+    they always were."""
+    asset = await _ingested(env, hours_ago=13.0 if case == "long ago" else 3.0)
+    if case == "proxy done":
+        await _proxy_ran(env, asset, "succeeded")
+    elif case == "proxy gave up":
+        await _proxy_ran(env, asset, "failed", times=3)
+    elif case == "no proxies":
+        env["library"].generate_proxies = False
+    elif case == "braw":
+        asset.extension = "braw"
+    await env["db"].commit()
+
+    queued = await _swept(env, monkeypatch)
+    assert queued["transcribe_asset"] == [str(asset.id)]
+    assert queued["sample_frames"] == [str(asset.id)]
