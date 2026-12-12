@@ -72,9 +72,11 @@ export default function ModelsRedo({
       "speech",
       async () => {
         try {
-          return await api.redoTranscripts(ask);
+          return await api.redoTranscripts({ ...ask, written_by: report.written_by });
         } catch (err) {
           if (!(err instanceof ApiError)) throw err;
+          // The report on screen may no longer be what would be done.
+          setReport(null);
           setProblem(err.message);
           return null;
         }

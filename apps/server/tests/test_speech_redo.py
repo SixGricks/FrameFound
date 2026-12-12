@@ -203,6 +203,19 @@ async def test_nothing_to_redo_is_refused_and_a_second_run_is_too(
     assert asked.json()["clips"] == 1
     again = await site.client.post(REDO, json={})
     assert again.status_code == 409 and message(again) == api.REDO_RUNNING
+
+
+async def test_a_run_is_refused_when_the_settings_changed_since_the_report(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Worker(monkeypatch)
+    library = await a_library(site)
+    await a_transcript(site, library, "MVI_5249.MP4")
+    shown = (await site.client.get(REDO)).json()["written_by"]
+    stale = await site.client.post(REDO, json={"written_by": "mlx-whisper/0.4.3/demo@5555555"})
+    assert stale.status_code == 409 and message(stale) == api.REDO_CHANGED
+    assert (await site.overview())["speech"]["redo"] is None
+    assert (await site.client.post(REDO, json={"written_by": shown})).status_code == 202
     assert "local_models.transcripts_redo" in await site.events()
 
 
@@ -303,6 +316,45 @@ async def test_a_clip_that_fails_keeps_its_transcript_and_is_not_tried_again(
     assert (kept.model_name, kept.version) == (OLD, 1)
 
 
+async def test_a_clip_left_for_another_engines_turn_has_not_used_a_turn(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three deliveries found the graphics chip busy and left the clip. The
+    run still comes back to it; three that changed nothing for no stated
+    reason are where it stops."""
+    worker = Worker(monkeypatch)
+    library = await a_library(site)
+    clip = await a_transcript(site, library, "MVI_5249.MP4")
+    assert (await site.client.post(REDO, json={})).status_code == 202
+    site.clock.at = datetime(2026, 11, 12, 22, 0)  # noqa: DTZ001
+    await site.drain()
+
+    async def deliveries(task_name: str, status: str) -> None:
+        async with site.factory() as db:
+            for _ in range(speech_redo.MOST_TURNS):
+                db.add(
+                    Job(
+                        task_name=task_name,
+                        asset_id=clip,
+                        status=status,
+                        started_at=datetime.now(UTC) + timedelta(seconds=5),
+                    )
+                )
+            await db.commit()
+
+    await deliveries("transcribe_asset", "succeeded")
+    await deliveries(speech_redo.REDO_LEFT, "skipped")
+    site.clock.at += speech_redo.TICK
+    await site.drain()
+    assert len(worker.given) == 2 and (await redo_job(site))["state"] == "waiting"
+
+    await deliveries("transcribe_asset", "succeeded")
+    site.clock.at += speech_redo.TICK
+    await site.drain()
+    job = await redo_job(site)
+    assert job["state"] == "done" and job["result"]["not_redone"] == 1
+
+
 async def test_a_run_waits_while_tonights_engine_is_not_the_one_asked_for(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -396,6 +448,10 @@ async def test_a_redo_replaces_a_corrected_transcript_only_when_told_to(
     # Another engine's turn: the corrected words are still there.
     left = await run({"written_by": "mlx-whisper/0.4.3/demo@5555555", "include_corrected": True})
     assert left.model_name == OLD and left.version == 1 and len(asked) == 1
+    async with site.factory() as db:
+        said = (await db.scalars(select(Job).where(Job.task_name == tasks.REDO_LEFT))).all()
+    assert len(said) == 1 and said[0].status == "skipped" and said[0].asset_id == clip_id
+    assert tasks.REDO_LEFT == speech_redo.REDO_LEFT
 
     redone = await run({"written_by": NOW, "include_corrected": True})
     assert (redone.model_name, redone.version, redone.corrected_at) == (NOW, 2, None)

@@ -440,6 +440,10 @@ async def _proxy(
             log.warning("proxy.motion_enqueue_failed", asset_id=str(asset.id), exc_info=True)
 
 
+# The history row of a redo delivery that left its clip for another turn.
+REDO_LEFT = "transcribe_asset.redo_left"
+
+
 class _AnotherEngine(Exception):
     """A redo asked for one model and this moment would give another."""
 
@@ -572,6 +576,18 @@ async def _transcribe(
         except _AnotherEngine as other:
             # The old transcript stays; the redo comes back to this clip.
             log.info("transcript.redo_left", asset_id=str(asset.id), reason=str(other))
+            # Said in the history, so the redo does not count this delivery
+            # as one of the clip's turns (ai/speech_redo.py).
+            db.add(
+                Job(
+                    task_name=REDO_LEFT,
+                    asset_id=asset.id,
+                    status="skipped",
+                    error=f"Left for later: {other}"[:500],
+                    finished_at=datetime.now(UTC),
+                )
+            )
+            await db.commit()
             return
         # Known mis-hearings put right. A subtitle file somebody wrote is
         # left exactly as they wrote it.

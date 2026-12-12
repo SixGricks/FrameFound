@@ -1755,6 +1755,8 @@ export interface SpeechRedoReport {
 export interface SpeechRedoAsk {
   library_id?: string | null;
   include_corrected?: boolean;
+  /** The model the report on screen named; a run is refused if it changed. */
+  written_by?: string;
 }
 
 export interface LocalModelsPublishers {
@@ -3926,6 +3928,7 @@ export const api = {
       body: JSON.stringify({
         library_id: ask.library_id || null,
         include_corrected: Boolean(ask.include_corrected),
+        written_by: ask.written_by ?? null,
       }),
     }),
   setModelPublishers: (patch: LocalModelsPublishersPatch) =>

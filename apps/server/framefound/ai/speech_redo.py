@@ -45,6 +45,9 @@ TICK = timedelta(minutes=5)
 MOST_TURNS = 3
 # A worker's row still "running" after this long is a worker that died.
 IN_FLIGHT = timedelta(hours=12)
+# The history row the worker writes when it leaves a redo for another turn
+# (processing/tasks.py writes the same name).
+REDO_LEFT = "transcribe_asset.redo_left"
 
 
 @dataclass
@@ -185,6 +188,16 @@ async def turns(db: AsyncSession, since: datetime, now: datetime) -> Turns:
         .where(Job.task_name == "transcribe_asset", Job.started_at >= since)
         .group_by(Job.asset_id, Job.status)
     )
+    # Deliveries that left the clip because another engine had the turn: the
+    # worker says so in a row of its own, and those are not the clip's turns.
+    deferred: Counter[uuid.UUID] = Counter()
+    for asset_id, count in await db.execute(
+        select(Job.asset_id, func.count())
+        .where(Job.task_name == REDO_LEFT, Job.started_at >= since)
+        .group_by(Job.asset_id)
+    ):
+        if asset_id is not None:
+            deferred[asset_id] = count
     taken: Counter[uuid.UUID] = Counter()
     failed: set[uuid.UUID] = set()
     running: set[uuid.UUID] = set()
@@ -199,7 +212,9 @@ async def turns(db: AsyncSession, since: datetime, now: datetime) -> Turns:
                 running.add(asset_id)
                 continue
         taken[asset_id] += count
-    given_up = failed | {asset_id for asset_id, n in taken.items() if n >= MOST_TURNS}
+    given_up = failed | {
+        asset_id for asset_id, n in taken.items() if n - deferred[asset_id] >= MOST_TURNS
+    }
     return Turns(frozenset(given_up), frozenset(running - given_up))
 
 

@@ -139,6 +139,10 @@ SPEECH_SUBJECT = "speech to text"
 REDO_RUNNING = "Transcripts are already being redone. Cancel that run first."
 NOTHING_TO_REDO = "No transcript would be redone: none was written by another model."
 NO_SUCH_LIBRARY = "That library is no longer there."
+REDO_CHANGED = (
+    "The speech-to-text settings changed since that report was made. "
+    "Press See what would be redone again."
+)
 TOKEN_SPACES = "That does not look like a token (it has spaces in it)."  # noqa: S105 - a sentence about a token, not one
 TOKEN_TOO_LONG = "That does not look like a token (it is longer than 300 characters)."  # noqa: S105 - a sentence about a token, not one
 TOKEN_ODD = "That does not look like a token (it has characters a token never has)."  # noqa: S105 - a sentence about a token, not one
@@ -493,6 +497,9 @@ class RedoBody(BaseModel):
 
     library_id: uuid.UUID | None = None
     include_corrected: bool = False
+    # The model the report on screen named. When tonight's settings would
+    # now write another, the run is refused until the report is seen again.
+    written_by: str | None = None
 
 
 class Overview(_Out):
@@ -2694,6 +2701,8 @@ async def redo_transcripts(
     new one is saved; one that fails keeps the old. Cancel stops the run
     (the few clips already handed to the worker are still finished)."""
     found, starts = await _redo_report(db, deps, body.library_id, body.include_corrected)
+    if body.written_by is not None and body.written_by != found.written_by:
+        raise HTTPException(409, REDO_CHANGED)
     if not found.clips:
         raise HTTPException(409, NOTHING_TO_REDO)
     try:
