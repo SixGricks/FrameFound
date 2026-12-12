@@ -1,0 +1,143 @@
+"""A library's glossary: hints for the recogniser and known mis-hearings put
+right (media/glossary.py), and the names found to start one with
+(media/glossary_seed.py)."""
+
+import pytest
+
+from framefound.media import glossary, glossary_seed
+from framefound.media.glossary import BadGlossary, Entry
+
+GELCO = glossary.checked(glossary_seed.kept("GELCO"))
+
+
+def test_a_company_name_heard_three_ways_is_spelled_one_way() -> None:
+    for heard in (
+        "We are the George Eli Company.",
+        "we are the george e. lee company.",
+        "We are the George E Lay Company.",
+    ):
+        text, changes = glossary.fix(heard, GELCO)
+        assert text.endswith("the George E. Ley Company.")
+        assert len(changes) == 1
+
+
+def test_names_are_put_right_inside_a_sentence_and_before_an_apostrophe() -> None:
+    text, changes = glossary.fix("Ask Cory, or Andrew Malik's crew at gelco.", GELCO)
+    assert text == "Ask Corey, or Andrew Mallick's crew at GELCO."
+    assert [(c.heard, c.term) for c in changes] == [
+        ("Cory", "Corey"),
+        ("Andrew Malik", "Andrew Mallick"),
+        ("gelco", "GELCO"),
+    ]
+
+
+def test_only_whole_words_match() -> None:
+    assert glossary.fix("An accordion and a Maliki scholar.", GELCO) == (
+        "An accordion and a Maliki scholar.",
+        [],
+    )
+
+
+def test_text_already_right_reports_no_change() -> None:
+    right = "Brian Ley and Corey at the George E. Ley Co. yard."
+    assert glossary.fix(right, GELCO) == (right, [])
+
+
+def test_a_plain_one_word_name_is_not_capitalised_wherever_the_word_appears() -> None:
+    assert glossary.fix("the junior crew", GELCO) == ("the junior crew", [])
+
+
+def test_a_term_ending_in_a_full_stop_does_not_double_the_sentence_end() -> None:
+    text, _ = glossary.fix("He works for George Eli Co.", GELCO)
+    assert text == "He works for George E. Ley Co."
+    text, _ = glossary.fix("Ask Cory.", GELCO)
+    assert text == "Ask Corey."
+
+
+def test_hints_are_the_terms_in_order_and_stop_before_they_are_too_long() -> None:
+    assert glossary.hints([Entry("GELCO"), Entry("Brian Ley", ("Brian Lee",))]) == (
+        "GELCO, Brian Ley"
+    )
+    assert glossary.hints([]) is None
+    many = [Entry(f"Name Number {n:03d}") for n in range(200)]
+    line = glossary.hints(many)
+    assert line is not None and len(line) <= glossary.HINT_CHARS
+    assert line.startswith("Name Number 000, Name Number 001")
+
+
+def test_the_page_form_round_trips() -> None:
+    typed = "Mallick = Malik, Mallik\nGELCO\n\n  Brian Ley =  Brian Lee "
+    saved = glossary.from_lines(typed)
+    assert saved == [
+        Entry("Mallick", ("Malik", "Mallik")),
+        Entry("GELCO"),
+        Entry("Brian Ley", ("Brian Lee",)),
+    ]
+    assert glossary.as_lines(saved) == "Mallick = Malik, Mallik\nGELCO\nBrian Ley = Brian Lee"
+
+
+def test_a_repeated_term_is_merged() -> None:
+    assert glossary.checked(
+        [{"term": "Corey", "heard_as": ["Cory"]}, {"term": "corey", "heard_as": ["Kory", "Cory"]}]
+    ) == [Entry("Corey", ("Cory", "Kory"))]
+
+
+@pytest.mark.parametrize(
+    ("raw", "why"),
+    [
+        ([{"term": " "}], "needs a term"),
+        ([{"term": "x" * 81}], "too long"),
+        ([{"term": "Ley", "heard_as": ["Lee"]}, {"term": "Leigh", "heard_as": ["Lee"]}], "both"),
+        ([{"term": "Ley", "heard_as": ["Lee"]}, {"term": "Lee"}], "term of its own"),
+        ([{"term": "Ley", "heard_as": "Lee"}], "must be a list"),
+    ],
+)
+def test_an_entry_that_cannot_be_kept_says_why(raw: list, why: str) -> None:
+    with pytest.raises(BadGlossary, match=why):
+        glossary.checked(raw)
+
+
+def test_a_stored_glossary_that_no_longer_parses_is_read_as_far_as_it_goes() -> None:
+    assert glossary.entries([{"term": "GELCO"}, "junk", {"heard_as": ["x"]}, None]) == [
+        Entry("GELCO")
+    ]
+    assert glossary.entries(None) == []
+
+
+def test_the_kept_list_is_by_library_name_and_is_a_valid_glossary() -> None:
+    assert glossary_seed.kept("Auctions") == []
+    terms = {e.term for e in glossary_seed.kept("gelco 2026")}
+    assert {"George E. Ley Company", "GELCO", "Brian Ley", "Corey", "Joel Brown"} <= terms
+
+
+def test_lower_third_graphics_give_names() -> None:
+    paths = [
+        "2026/Job/Graphics/LT_Brian_Ley.png",
+        "Graphics/lt-Jim Lanza.PNG",
+        "Graphics/LT_Brian_Ley.png",
+        "Graphics/Logo.png",
+        "Other/LT_Not_Here.png",
+        "Graphics/LT_Tom_Campbell.psd",
+    ]
+    assert glossary_seed.lower_third_names(paths) == ["Brian Ley", "Jim Lanza"]
+
+
+def test_folders_give_names_without_their_dates() -> None:
+    paths = [
+        "Courses/2026-12-10 Pine Valley/A/clip.mp4",
+        "Courses/Merion_East/clip.mp4",
+        "Courses/2026-12-11/clip.mp4",
+        "Courses/readme.txt",
+        "Elsewhere/Oakmont/clip.mp4",
+    ]
+    assert glossary_seed.folder_names(paths, "Courses") == ["Merion East", "Pine Valley"]
+    assert glossary_seed.folder_names(paths, "") == ["Courses", "Elsewhere"]
+
+
+def test_found_names_are_added_without_touching_what_is_there() -> None:
+    mine = [Entry("Corey", ()), Entry("Mallick", ("Malik",))]
+    whole, added = glossary_seed.merged(
+        mine, [Entry("Corey", ("Cory",)), Entry("GELCO", ("Gelko",)), Entry("Malik")]
+    )
+    assert added == [Entry("GELCO", ("Gelko",))]
+    assert whole == [*mine, Entry("GELCO", ("Gelko",))]

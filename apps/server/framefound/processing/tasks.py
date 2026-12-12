@@ -23,7 +23,11 @@ Stage chain: extract_metadata -> generate_derivatives + generate_proxy
 (+ sample_frames for video); generate_derivatives -> sample_frames for
 stills, whose one frame is their thumbnail; sample_frames -> embed_frames +
 detect_faces; generate_proxy -> analyze_motion (shot windows, from the
-proxy); embed_frames and analyze_motion -> describe_shots once a video has
+proxy). A new video with a proxy to make is read once: extract_metadata
+queues only generate_derivatives + generate_proxy(chain=True), and that
+proxy pass queues sample_frames and transcribe_asset when it ends, to read
+the proxy and the speech track it wrote; embed_frames and analyze_motion
+-> describe_shots once a video has
 both windows and vectors. Anything the chain drops, the scanner's maintenance sweep
 re-queues. Every task is idempotent; each execution writes a Job history row (the
 processing dashboard's data source). Each task run creates and disposes its
@@ -46,8 +50,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from framefound.celery_app import celery_app
 from framefound.config import get_settings
 from framefound.db.models import PAIRED_PROXY_STATUS, Asset, Job, Library
+from framefound.media import capture_time
 from framefound.processing import derivatives as deriv
+from framefound.processing import integrity
 from framefound.processing.probe import probe_media
+from framefound.scanner import relocate
 from framefound.scanner.paths import PathValidationError, safe_join
 from framefound.storage import stores, worker_roots
 from framefound.storage.reachability import unreachable_reason
@@ -96,6 +103,7 @@ _ASSET_FIELDS = (
     "gps_lat",
     "gps_lon",
     "captured_at",
+    "frame_count",
 )
 
 LoadedHandler = Callable[[AsyncSession, Asset, Library, Path], Awaitable[None]]
@@ -125,6 +133,11 @@ async def _hand_back(job: Job, reason: str) -> NoReturn:
 # Named rather than repeated so the two cannot drift into a comparison that
 # silently never matches.
 METADATA_TASK = "extract_metadata"
+# The stages that read a file's bytes to say what it is, and make nothing
+# from its picture or sound. They are the ones that still run on a file
+# marked damaged: the metadata stage is what looks at it again, and the hash
+# is how the Duplicates page shows that two damaged copies are one file.
+BYTE_ONLY_TASKS = frozenset({METADATA_TASK, "verify_content_hash"})
 
 
 def _as_epoch(when: datetime | None) -> float:
@@ -164,10 +177,23 @@ async def _with_asset(task_name: str, asset_id: uuid.UUID, handler: LoadedHandle
                 if asset.proxy_of_id is not None:
                     # A paired editing proxy is decoded on its original's
                     # behalf (_sample_frames) and is never a subject itself:
-                    # no second transcript, embedding or tag pass.
-                    asset.processing_status = PAIRED_PROXY_STATUS
+                    # no second transcript, embedding or tag pass. One that
+                    # a failed copy has since emptied keeps saying damaged:
+                    # the next pairing pass lets it go (scanner/proxies.py).
+                    if asset.damaged is None:
+                        asset.processing_status = PAIRED_PROXY_STATUS
                     job.status = "skipped"
                     job.error = "Editing proxy of another asset"
+                    return
+                if asset.damaged is not None and task_name not in BYTE_ONLY_TASKS:
+                    # The metadata stage (or the scanner, for an empty file)
+                    # found this file broken (processing/integrity.py). No
+                    # stage that makes something from it works on it,
+                    # whoever queued the job: a reprocess, an ops tool, a
+                    # stage queued before the file was replaced by a bad
+                    # copy. The stages that only read its bytes still run.
+                    job.status = "skipped"
+                    job.error = f"Damaged file, not processed: {asset.damaged}"[:500]
                     return
                 # A worker on another machine (docs/remote-workers.md) writes
                 # into a shared store; if that share is down it must write
@@ -207,9 +233,23 @@ async def _with_asset(task_name: str, asset_id: uuid.UUID, handler: LoadedHandle
                         # gone and the scanner will say so: skip, no hand-back.
                         job.error = f"Original file is not reachable from {_worker_label()}"
                         return
-                    asset.availability = "missing"
-                    job.error = "Original file is not reachable"
-                    return
+                    # --- moved-file hook (scanner/relocate.py) ---
+                    # Sorted into its folder while this job waited: the path
+                    # was read from the row a moment ago, and the row still
+                    # says where the file used to be. Look for the same bytes
+                    # before calling it missing.
+                    # "running" while it looks: a find is saved at once, this
+                    # row with it, and a worker killed in the stage that
+                    # follows must leave a row that says it was running.
+                    job.status = "running"
+                    found = await relocate.look_for(db, asset, library, root)
+                    if found.path is None:
+                        job.status = "skipped"
+                        asset.availability = "missing"
+                        job.error = found.reason[:500]
+                        return
+                    path = found.path
+                    # --- end moved-file hook ---
                 await handler(db, asset, library, path)
                 job.status = "succeeded"
             except Reject:
@@ -258,6 +298,38 @@ async def _extract(db: AsyncSession, asset: Asset, library: Library, path: Path)
     for name in _ASSET_FIELDS:
         if name in fields:
             setattr(asset, name, fields[name])
+    # --- capture-time hook (media/capture_time.py) ---
+    capture_time.apply(asset, library, fields)
+    # --- end capture-time hook ---
+    # --- integrity hook (processing/integrity.py) ---
+    problem = await asyncio.to_thread(integrity.check_media, path, asset.media_type, fields)
+    if problem is integrity.NOT_CHECKED:
+        if asset.damaged is not None:
+            # A second look at a file already marked damaged (Reprocess
+            # sends it here), and this time nothing could look: a read error
+            # on the share, ffprobe out of time. That says nothing new about
+            # the file, so the mark stays and nothing is queued. Clearing it
+            # turned one bad moment on the share into a damaged file
+            # processed as a whole one.
+            asset.processing_status = integrity.DAMAGED_STATUS
+            await db.commit()
+            log.warning(
+                "metadata.damage_not_rechecked", asset_id=str(asset.id), reason=asset.damaged
+            )
+            return
+        # A first look that could not be made: not known to be damaged, and
+        # the stage that needs the file will say what it finds.
+        problem = None
+    if problem is not None:
+        # Catalogued so it can be reported, and nothing downstream runs on
+        # it: a proxy or a transcript of half a file is worse than none.
+        asset.damaged = problem[:200]
+        asset.processing_status = integrity.DAMAGED_STATUS
+        await db.commit()
+        log.warning("metadata.damaged", asset_id=str(asset.id), reason=problem)
+        return
+    asset.damaged = None
+    # --- end integrity hook ---
     asset.processing_status = "ready"
     await db.commit()
     log.info("metadata.extracted", asset_id=str(asset.id), fields=sorted(fields.keys()))
@@ -267,19 +339,37 @@ async def _extract(db: AsyncSession, asset: Asset, library: Library, path: Path)
     # maintenance sweep finds any asset left without its visuals.
     try:
         generate_derivatives.delay(str(asset.id))
+        if reads_once(asset, library):
+            # Frames and the transcript wait for the proxy and are made from
+            # what it leaves on local disk (_proxy). Queued beside it, each
+            # read the whole original over the share for itself.
+            generate_proxy.delay(str(asset.id), chain=True)
+            return
         if asset.media_type == "video" and library.generate_proxies:
             generate_proxy.delay(str(asset.id))
-        has_audio = asset.media_type == "audio" or asset.audio_codec is not None
-        if has_audio and library.transcribe_enabled:
-            transcribe_asset.delay(str(asset.id))
-        # Video is sampled straight from the file. Stills are sampled too (one
-        # frame at ts=0, so stills and motion share one vector table — see
-        # docs/data-model.md §frames), but from their thumbnail, so they are
-        # chained after derivatives in _visuals rather than raced against them.
-        if asset.media_type == "video":
-            sample_frames.delay(str(asset.id))
+        _queue_frames_and_words(asset, library)
     except Exception:
         log.warning("metadata.enqueue_failed", asset_id=str(asset.id), exc_info=True)
+
+
+def reads_once(asset: Asset, library: Library) -> bool:
+    """Whether this file's proxy pass is the one read of the original, with
+    frames and the transcript made afterwards from local files. Not for
+    Blackmagic RAW, which gets no proxy."""
+    return asset.media_type == "video" and library.generate_proxies and asset.extension != "braw"
+
+
+def _queue_frames_and_words(asset: Asset, library: Library) -> None:
+    has_audio = asset.media_type == "audio" or asset.audio_codec is not None
+    if has_audio and library.transcribe_enabled:
+        transcribe_asset.delay(str(asset.id))
+    # Video is sampled from its proxy when there is one, else straight from
+    # the file. Stills are sampled too (one frame at ts=0, so stills and
+    # motion share one vector table — see docs/data-model.md §frames), but
+    # from their thumbnail, so they are chained after derivatives in _visuals
+    # rather than raced against them.
+    if asset.media_type == "video":
+        sample_frames.delay(str(asset.id))
 
 
 async def _visuals(db: AsyncSession, asset: Asset, library: Library, path: Path) -> None:
@@ -299,14 +389,42 @@ class ProcessingPaused(Exception):
 
 
 async def _proxy(
-    db: AsyncSession, asset: Asset, library: Library, path: Path, requested: bool = False
+    db: AsyncSession,
+    asset: Asset,
+    library: Library,
+    path: Path,
+    requested: bool = False,
+    chain: bool = False,
 ) -> None:
     # Re-checked at run time so disabling proxies on a library immediately
     # no-ops any jobs already sitting in the queue — unless this proxy was
     # asked for by name (the shot backfill, for a course being edited).
     if asset.media_type != "video" or not (library.generate_proxies or requested):
+        if chain:  # switched off while this waited: the rest of ingest still runs
+            _queue_frames_and_words(asset, library)
         return
-    await deriv.generate_video_proxy(db, get_settings().data_dir, asset, library, path)
+    # `chain` is set only by the ingest of a new file (_extract): this pass
+    # is then the one read of the original, and it also writes the speech
+    # track. A proxy remade later must do neither, or the file would be
+    # transcribed twice. If this raises, the task retries and the chain
+    # waits; a file that never gets here is picked up by the scanner's sweep.
+    try:
+        await deriv.generate_video_proxy(
+            db, get_settings().data_dir, asset, library, path, speech=chain
+        )
+    except deriv.OutOfSpace:
+        # No room for a proxy is not retried (the task ends quietly), so the
+        # rest of ingest must not wait for one.
+        if chain:
+            _queue_frames_and_words(asset, library)
+        raise
+    if chain:
+        # Whether or not the proxy was made (a codec ffmpeg lacks is recorded,
+        # not raised): without it these read the original, as they always could.
+        try:
+            _queue_frames_and_words(asset, library)
+        except Exception:
+            log.warning("proxy.enqueue_failed", asset_id=str(asset.id), exc_info=True)
     # The motion analysis reads only the proxy, so it follows the proxy.
     from framefound.processing import shots
 
@@ -317,31 +435,52 @@ async def _proxy(
             log.warning("proxy.motion_enqueue_failed", asset_id=str(asset.id), exc_info=True)
 
 
-async def _transcribe_audio(asset: Asset, path: Path) -> "TranscriptionResult":
+async def _transcribe_audio(
+    asset: Asset, path: Path, hints: str | None = None
+) -> "TranscriptionResult":
     """Run speech recognition, mixing every audio stream first when there
-    are several (Whisper alone hears stream 0 — see speech_mix_args)."""
+    are several (Whisper alone hears stream 0 — see speech_mix_args).
+    `hints` is the library's glossary as a line of names."""
     import tempfile
 
     from framefound.ai.transcription import get_transcription_provider
     from framefound.processing import ffmpeg
 
     provider = get_transcription_provider()
+    # The proxy pass left this file's speech track on local disk: every
+    # audio stream already mixed, and nothing to fetch from the share.
+    ready = deriv.speech_path(get_settings().data_dir, asset.id)
+    if ready.is_file():
+        try:
+            result = await asyncio.to_thread(provider.transcribe, ready, hints)
+        except Exception:
+            # Unreadable (a worker stopped mid-write on an older run): fall
+            # through to the original, and do not meet this file again.
+            log.warning("transcript.local_audio_unreadable", asset_id=str(asset.id), exc_info=True)
+            ready.unlink(missing_ok=True)
+        else:
+            ready.unlink(missing_ok=True)
+            log.info("transcript.from_local_audio", asset_id=str(asset.id))
+            return result
     streams = await asyncio.to_thread(ffmpeg.audio_stream_count, path)
     if streams <= 1:
-        return await asyncio.to_thread(provider.transcribe, path)
+        return await asyncio.to_thread(provider.transcribe, path, hints)
     scratch = get_settings().data_dir / "tmp"
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as work:
         mixed = Path(work) / f"{asset.id}.wav"
         await asyncio.to_thread(ffmpeg.extract_speech_audio, path, mixed, streams)
         log.info("transcript.mixed_streams", asset_id=str(asset.id), streams=streams)
-        return await asyncio.to_thread(provider.transcribe, mixed)
+        return await asyncio.to_thread(provider.transcribe, mixed, hints)
 
 
 async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Path) -> None:
+    from dataclasses import replace
+
     from sqlalchemy import delete, select
 
     from framefound.db.models import Derivative, Transcript, TranscriptSegment
+    from framefound.media import glossary
     from framefound.media.subtitles import build_vtt, find_sidecar, import_sidecar
 
     if not library.transcribe_enabled:
@@ -350,19 +489,41 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
     if not has_audio:
         return
 
+    existing = (
+        await db.execute(select(Transcript).where(Transcript.asset_id == asset.id))
+    ).scalar_one_or_none()
+    if existing is not None and existing.corrected_at is not None:
+        # Somebody put these words right by hand. Listening again would
+        # throw that away, so the transcript stays as they left it.
+        log.info("transcript.kept_corrected", asset_id=str(asset.id))
+        deriv.speech_path(get_settings().data_dir, asset.id).unlink(missing_ok=True)
+        return
+
     # A hand-authored sidecar beats ASR: import it and skip transcription.
+    names = glossary.entries(library.glossary)
+    heard: dict[int, str] = {}
     result = None
     sidecar = await asyncio.to_thread(find_sidecar, path)
     if sidecar is not None:
         result = await asyncio.to_thread(import_sidecar, sidecar)
         if result is not None:
             log.info("transcript.sidecar_imported", asset_id=str(asset.id), file=sidecar.name)
+            deriv.speech_path(get_settings().data_dir, asset.id).unlink(missing_ok=True)
     if result is None:
-        result = await _transcribe_audio(asset, path)
+        result = await _transcribe_audio(asset, path, glossary.hints(names))
+        # Known mis-hearings put right. A subtitle file somebody wrote is
+        # left exactly as they wrote it.
+        fixed = []
+        for index, seg in enumerate(result.segments):
+            text, changes = glossary.fix(seg.text, names)
+            if changes:
+                heard[index] = seg.text
+                seg = replace(seg, text=text)
+            fixed.append(seg)
+        if heard:
+            result = replace(result, segments=fixed)
+            log.info("transcript.glossary_fixed", asset_id=str(asset.id), segments=len(heard))
 
-    existing = (
-        await db.execute(select(Transcript).where(Transcript.asset_id == asset.id))
-    ).scalar_one_or_none()
     version = 1
     if existing is not None:
         version = existing.version + 1
@@ -383,7 +544,7 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
     )
     db.add(transcript)
     await db.flush()
-    for seg in result.segments:
+    for index, seg in enumerate(result.segments):
         db.add(
             TranscriptSegment(
                 transcript_id=transcript.id,
@@ -391,6 +552,9 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
                 end_ms=int(seg.end_s * 1000),
                 text=seg.text,
                 confidence=seg.confidence,
+                words=[[int(w.start_s * 1000), int(w.end_s * 1000), w.text] for w in seg.words]
+                or None,
+                heard=heard.get(index),
             )
         )
 
@@ -462,9 +626,11 @@ def generate_derivatives(asset_id: str) -> None:
     retry_backoff=True,
     retry_kwargs={"max_retries": 2},
 )
-def generate_proxy(asset_id: str, requested: bool = False) -> None:
+def generate_proxy(asset_id: str, requested: bool = False, chain: bool = False) -> None:
     """Browser-playable H.264 proxy for one video asset (idempotent).
-    `requested` makes one even where the library has proxies switched off."""
+    `requested` makes one even where the library has proxies switched off.
+    `chain` marks the ingest of a new file: the same read of the original
+    also writes the speech track, and frames and transcription follow it."""
     import functools
 
     try:
@@ -472,7 +638,7 @@ def generate_proxy(asset_id: str, requested: bool = False) -> None:
             _with_asset(
                 "generate_proxy",
                 uuid.UUID(asset_id),
-                functools.partial(_proxy, requested=requested),
+                functools.partial(_proxy, requested=requested, chain=chain),
             )
         )
     except deriv.OutOfSpace as exc:  # low disk, or the proxy store is away
@@ -495,7 +661,15 @@ async def _editing_proxy_path(db: AsyncSession, asset: Asset, library: Library) 
         (
             await db.execute(
                 select(Asset)
-                .where(Asset.proxy_of_id == asset.id, Asset.availability == "online")
+                .where(
+                    Asset.proxy_of_id == asset.id,
+                    Asset.availability == "online",
+                    # Not a proxy that a failed copy left empty or cut: the
+                    # row stays linked until the next pairing pass, and
+                    # frames decoded from it would be none, or half.
+                    Asset.damaged.is_(None),
+                    Asset.size_bytes > 0,
+                )
                 .order_by(Asset.relative_path)
                 .limit(1)
             )

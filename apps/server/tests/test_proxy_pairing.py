@@ -16,6 +16,9 @@ from test_scan import db, make_library, scan_once, write_old  # noqa: F401 - fix
 
 from framefound.db.models import PAIRED_PROXY_STATUS, Asset, AssetTag, Library, Tag
 from framefound.ops import pair_proxies
+from framefound.processing import tasks as task_module
+from framefound.processing.integrity import DAMAGED_STATUS
+from framefound.scanner import scan as scan_engine
 from framefound.scanner.proxies import ProxyMatch, ProxyPattern, match_proxy, reconcile
 
 DEFAULT = ProxyPattern.parse("Proxies/{stem}_Proxy")
@@ -169,6 +172,127 @@ async def test_pairing_off_keeps_proxies_as_assets(db: AsyncSession, tmp_path: P
     assert len(enqueued) == 2
 
 
+# --- a proxy that is damaged ---------------------------------------------------
+
+TRIP = "Coatesville"
+ORIGINAL = f"{TRIP}/MVI_5243.MP4"
+PROXY = f"{TRIP}/Proxies/MVI_5243_Proxy.mp4"
+
+
+async def test_an_empty_proxy_is_not_paired_and_stays_damaged(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """A proxy that arrived as 0 bytes, the way MVI_5243 did on Dec 10. An
+    empty file has a row now so it can be reported, and the pairing pass
+    linked that row to its original: "damaged" became "paired", and frame
+    sampling of the original was handed the empty file to decode."""
+    root = tmp_path / "gelco"
+    write_old(root / ORIGINAL, b"the 4k original")
+    write_old(root / PROXY, b"")
+    library = await make_library(db, root)
+
+    enqueued: list[uuid.UUID] = []
+    await scan_once(db, library, enqueued)
+
+    original, proxy = await _row(db, ORIGINAL), await _row(db, PROXY)
+    assert (proxy.damaged, proxy.processing_status) == ("zero length", DAMAGED_STATUS)
+    assert proxy.proxy_of_id is None
+    assert enqueued == [original.id], "nothing is queued for the empty file"
+    assert await task_module._editing_proxy_path(db, original, library) is None
+
+    # The next scan finds the same and still leaves it alone.
+    await scan_once(db, library, enqueued)
+    await db.refresh(proxy)
+    assert (proxy.proxy_of_id, proxy.processing_status) == (None, DAMAGED_STATUS)
+    assert enqueued == [original.id]
+
+
+async def test_a_fresh_copy_of_an_empty_proxy_is_paired(db: AsyncSession, tmp_path: Path) -> None:  # noqa: F811
+    """The cure for a failed copy is to copy it again, and then it is an
+    editing proxy like any other: paired, and never queued."""
+    root = tmp_path / "gelco"
+    write_old(root / ORIGINAL, b"the 4k original")
+    write_old(root / PROXY, b"")
+    library = await make_library(db, root)
+    await scan_once(db, library, [])
+
+    write_old(root / PROXY, b"the proxy, all of it this time")
+    enqueued: list[uuid.UUID] = []
+    await scan_once(db, library, enqueued)
+
+    original, proxy = await _row(db, ORIGINAL), await _row(db, PROXY)
+    assert (proxy.damaged, proxy.processing_status) == (None, PAIRED_PROXY_STATUS)
+    assert proxy.proxy_of_id == original.id
+    assert enqueued == []
+    assert await task_module._editing_proxy_path(db, original, library) == root / PROXY
+
+
+async def test_a_paired_proxy_that_is_now_empty_is_released_and_left_alone(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """A good proxy replaced by a failed copy of itself. The scan marks it
+    damaged, and the pairing pass lets it go: it is no longer a file to
+    decode from. Released, it must not be queued the way a proxy whose
+    original went is. There is nothing in it to process."""
+    root = tmp_path / "gelco"
+    write_old(root / ORIGINAL, b"the 4k original")
+    write_old(root / PROXY, b"the proxy")
+    library = await make_library(db, root)
+    await scan_once(db, library, [])
+    original, proxy = await _row(db, ORIGINAL), await _row(db, PROXY)
+    assert proxy.proxy_of_id == original.id
+
+    write_old(root / PROXY, b"")
+    enqueued: list[uuid.UUID] = []
+    await scan_once(db, library, enqueued)
+
+    await db.refresh(proxy)
+    assert (proxy.damaged, proxy.processing_status) == ("zero length", DAMAGED_STATUS)
+    assert proxy.proxy_of_id is None
+    assert enqueued == []
+    assert await task_module._editing_proxy_path(db, original, library) is None
+
+
+async def test_frames_are_never_decoded_from_a_damaged_proxy(
+    db: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """Between the moment a paired proxy is found empty and the next pairing
+    pass, its row is still linked (the watcher marks the file and leaves the
+    pair for the scan). Frame sampling asks for the editing proxy in that
+    time too, and was given the empty file."""
+    root = tmp_path / "gelco"
+    write_old(root / ORIGINAL, b"the 4k original")
+    write_old(root / PROXY, b"the proxy")
+    library = await make_library(db, root)
+    await scan_once(db, library, [])
+    original, proxy = await _row(db, ORIGINAL), await _row(db, PROXY)
+    assert await task_module._editing_proxy_path(db, original, library) == root / PROXY
+
+    write_old(root / PROXY, b"")
+    await scan_engine._apply_change(db, root, proxy, (root / PROXY).stat(), datetime.now(UTC))
+    await db.commit()
+    assert (proxy.proxy_of_id, proxy.damaged) == (original.id, "zero length")
+
+    assert await task_module._editing_proxy_path(db, original, library) is None
+
+    # A proxy with something in it that the metadata stage found broken,
+    # back when it was catalogued on its own, is no better a source.
+    write_old(root / PROXY, b"half a proxy")
+    proxy.size_bytes, proxy.damaged = len(b"half a proxy"), "no moov atom"
+    await db.commit()
+
+    assert await task_module._editing_proxy_path(db, original, library) is None
+
+    # And a row that says the file is empty is not read from, marked or not.
+    proxy.size_bytes, proxy.damaged = 0, None
+    await db.commit()
+
+    assert await task_module._editing_proxy_path(db, original, library) is None
+
+
 # --- rows from before pairing ------------------------------------------------
 
 
@@ -210,6 +334,52 @@ async def test_the_backfill_reports_before_it_changes_anything(db: AsyncSession)
     assert "dated 2026-02-12 as a proxy, 2025-10-28 as the original" in report
     await db.refresh(proxy)
     assert proxy.proxy_of_id is None  # a dry run writes nothing
+
+
+async def test_a_damaged_proxy_is_not_paired_by_the_backfill(db: AsyncSession) -> None:  # noqa: F811
+    """A proxy catalogued on its own before pairing, which the metadata
+    stage found cut short. Pairing would take the report of it out of the
+    catalogue and offer half a file as the original's stand-in."""
+    library, _original, proxy = await _legacy(db)
+    proxy.damaged, proxy.processing_status = "no moov atom", DAMAGED_STATUS
+    await db.commit()
+
+    plans = await pair_proxies.plan_all(db)
+    report = await pair_proxies.describe(db, plans)
+    assert "0 to pair" in report and "0 with no original" in report
+
+    plan, requeue = await reconcile(db, library)
+    await db.commit()
+
+    assert (plan.changes, requeue) == (0, [])
+    await db.refresh(proxy)
+    assert (proxy.proxy_of_id, proxy.processing_status) == (None, DAMAGED_STATUS)
+
+
+async def test_a_damaged_proxy_released_with_its_original_gone_is_not_queued(
+    db: AsyncSession,  # noqa: F811
+) -> None:
+    """A released proxy goes back to pending and into the queue, because it
+    may be the only copy of the footage. One that is damaged has nothing to
+    process: it would lose its status and go to the metadata stage only to
+    be marked again."""
+    library, original, proxy = await _legacy(db)
+    proxy.proxy_of_id = original.id
+    proxy.size_bytes, proxy.damaged, proxy.processing_status = 0, "zero length", DAMAGED_STATUS
+    original.availability = "missing"
+    await db.commit()
+
+    plan, requeue = await reconcile(db, library)
+    await db.commit()
+
+    assert [row.id for row in plan.unlink] == [proxy.id]
+    assert requeue == []
+    await db.refresh(proxy)
+    assert (proxy.proxy_of_id, proxy.processing_status, proxy.damaged) == (
+        None,
+        DAMAGED_STATUS,
+        "zero length",
+    )
 
 
 async def test_tag_decisions_on_a_proxy_move_to_the_original(db: AsyncSession) -> None:  # noqa: F811

@@ -9,9 +9,18 @@ import Link from "next/link";
 
 import Shell from "@/components/Shell";
 import { ApiError, api, type LookActivity, type LookReview, type ProcessingReport } from "@/lib/api";
-import { relativeTime } from "@/lib/format";
+import { bytes, relativeTime } from "@/lib/format";
 import { usePageTitle, usePoll } from "@/lib/hooks";
 import { focusIfLost } from "@/lib/localModels";
+import {
+  NO_FIX,
+  codeParts,
+  damagedCount,
+  damagedPlace,
+  errorShare,
+  listedBelow,
+  stageCounts,
+} from "@/lib/processing";
 import {
   CANCEL_QUESTION,
   ingestStopped,
@@ -302,6 +311,134 @@ function Looking() {
   );
 }
 
+/** A sentence the server wrote, its commands (between backticks there)
+ *  drawn as commands. */
+function Said({ text }: { text: string }) {
+  return (
+    <>
+      {codeParts(text).map(([part, isCommand], index) =>
+        isCommand ? <code key={index}>{part}</code> : part,
+      )}
+    </>
+  );
+}
+
+/**
+ * The stages that are failing now, above everything else on the page.
+ *
+ * Every transcription failed for a month in 2026-11. The page had the
+ * evidence all along, as twenty rows of "Recent failures" under four other
+ * sections, and nobody read it as "a stage is down". The server now decides
+ * that (the last five files a stage was given all failed, or most of a
+ * day's), and this says it first: which stage, how much of it, the error
+ * the failures share, and what to do where the cause is a known one.
+ *
+ * Nothing is drawn while every stage works, or on a server from before it
+ * could tell.
+ */
+function FailingStages({ report }: { report: ProcessingReport }) {
+  const failing = report.stage_health ?? [];
+  if (failing.length === 0) return null;
+  return (
+    <section className="card stagefail" aria-label="Stages that are failing">
+      {failing.map((stage) => {
+        const share = errorShare(stage);
+        return (
+          <div className="stagefail-stage" key={stage.stage}>
+            <h3>
+              {stage.label} is failing{stage.where ? ` ${stage.where}` : ""}
+            </h3>
+            <p className="stagefail-counts">{stageCounts(stage)}.</p>
+            <dl>
+              <dt>Error</dt>
+              <dd>
+                <span className="mono stagefail-error">{stage.error}</span>
+                {share && <span className="faint"> ({share})</span>}
+              </dd>
+              <dt>What to do</dt>
+              <dd>
+                {stage.fix ? <Said text={stage.fix} /> : NO_FIX}
+                {!stage.fix && listedBelow(stage, report) && (
+                  <>
+                    {" "}
+                    <a className="linkish" href="#recent-failures">
+                      The newest failures are listed below
+                    </a>
+                    , each with its file.
+                  </>
+                )}
+              </dd>
+            </dl>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+/**
+ * Files that arrived unusable: empty, cut short by a copy that stopped, or
+ * with no index a player could read.
+ *
+ * MVI_5243 came over as 0 bytes on 2026-12-10 and sat in To Sort with
+ * nothing to say so. Such a file is now marked when it is first read, with
+ * the reason, and listed here until a whole copy replaces it. Nothing is
+ * drawn when there are none.
+ */
+function DamagedFiles({ report }: { report: ProcessingReport }) {
+  const damaged = report.damaged ?? [];
+  if (damaged.length === 0) return null;
+  return (
+    <>
+      <div className="sectionhead">
+        <h2>Damaged files</h2>
+        <span className="faint mono">{damagedCount(damaged.length, report.damaged_total)}</span>
+      </div>
+      <p className="faint damaged-note">
+        These could not be read when they arrived, and nothing more is made from one until a
+        whole copy replaces it. Copy the file again over the same name: the next scan reads it
+        afresh.
+      </p>
+      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="table damaged-files">
+          <thead>
+            <tr>
+              <th>File</th>
+              <th>Size</th>
+              <th>First seen</th>
+              <th>What is wrong</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {damaged.map((file) => (
+              <tr key={file.id}>
+                <td>
+                  {file.filename}
+                  <div className="faint damaged-place">{damagedPlace(file)}</div>
+                </td>
+                <td className="mono" data-label="Size">
+                  {bytes(file.size_bytes)}
+                </td>
+                <td className="faint mono" data-label="First seen">
+                  {relativeTime(file.first_indexed_at)}
+                </td>
+                <td className="muted">{file.reason}</td>
+                <td>
+                  {/* Not prefetched: the list is re-read every five seconds. */}
+                  <Link className="navlink" href={`/assets/${file.id}`} prefetch={false}>
+                    View
+                  </Link>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
 export default function ProcessingPage() {
   // Live view while work drains. A hidden tab stops asking, and one failed
   // tick no longer leaves its error on screen after the next one succeeds.
@@ -320,6 +457,8 @@ export default function ProcessingPage() {
 
       {report && (
         <>
+          <FailingStages report={report} />
+
           <div className="statgrid">
             {Object.entries(report.queue_depths)
               .filter(([name, depth]) => name !== "default" || depth > 0)
@@ -350,6 +489,8 @@ export default function ProcessingPage() {
               </div>
             ))}
           </div>
+
+          <DamagedFiles report={report} />
 
           {Object.keys(report.workers_last_hour ?? {}).length > 1 && (
             <>
@@ -430,7 +571,7 @@ export default function ProcessingPage() {
 
           {report.recent_failures.length > 0 && (
             <>
-              <div className="sectionhead">
+              <div className="sectionhead" id="recent-failures">
                 <h2>Recent failures</h2>
                 <span className="faint mono">originals are never affected</span>
               </div>

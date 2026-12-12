@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import Select, case, func, select
 from sqlalchemy.sql.elements import UnaryExpression
 
@@ -689,6 +689,66 @@ async def get_transcript(asset_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> 
     )
 
 
+class CorrectionIn(BaseModel):
+    find: str = Field(min_length=1, max_length=200)
+    replace: str = Field(min_length=1, max_length=200)
+    # Only the cue being said at this moment.
+    at_ms: int | None = Field(default=None, ge=0)
+    # Also add the pair to the library's glossary.
+    remember: bool = False
+    apply: bool = False
+
+
+class CorrectionLineOut(BaseModel):
+    at_ms: int
+    before: str
+    after: str
+
+
+class CorrectionOut(BaseModel):
+    applied: bool
+    lines: int
+    examples: list[CorrectionLineOut]
+    added_to_glossary: bool
+
+
+@router.post("/{asset_id}/transcript/corrections", response_model=CorrectionOut)
+async def correct_transcript(
+    asset_id: uuid.UUID, body: CorrectionIn, user: CurrentUser, db: DbDep
+) -> CorrectionOut:
+    """Put a wrongly heard word or name right in this file's transcript.
+    Reports what would change unless `apply` is true. What was heard is
+    kept, and a corrected transcript is not replaced by listening again."""
+    from framefound.media import transcript_fixes
+
+    asset = await db.get(Asset, asset_id)
+    if asset is None:
+        raise HTTPException(404, "Item not found")
+    if body.remember and user.role != "admin":
+        raise HTTPException(403, "Only an administrator can add to a library's glossary")
+    try:
+        report = await transcript_fixes.correct(
+            db,
+            asset,
+            body.find,
+            body.replace,
+            apply=body.apply,
+            at_ms=body.at_ms,
+            remember=body.remember,
+        )
+    except transcript_fixes.CannotCorrect as err:
+        raise HTTPException(422, str(err)) from err
+    return CorrectionOut(
+        applied=body.apply and bool(report.segments or report.added_to_glossary),
+        lines=report.segments,
+        examples=[
+            CorrectionLineOut(at_ms=line.at_ms, before=line.before, after=line.after)
+            for line in report.examples
+        ],
+        added_to_glossary=report.added_to_glossary,
+    )
+
+
 @router.get("/{asset_id}/subtitles")
 async def download_subtitles(
     asset_id: uuid.UUID,
@@ -833,8 +893,19 @@ async def reprocess_asset(asset_id: uuid.UUID, db: DbDep, _user: CurrentUser) ->
     if asset is None:
         raise HTTPException(404, "Asset not found")
     try:
-        from framefound.processing.tasks import generate_derivatives, generate_proxy
+        from framefound.processing.tasks import (
+            extract_metadata,
+            generate_derivatives,
+            generate_proxy,
+        )
 
+        if asset.damaged is not None:
+            # A file marked damaged gets its metadata stage again and nothing
+            # else: that stage looks at the file afresh, clears the mark if a
+            # good copy is there now, and queues the other stages itself. The
+            # other stages skip a damaged file (processing/tasks.py).
+            extract_metadata.delay(str(asset_id))
+            return {"status": "queued"}
         generate_derivatives.delay(str(asset_id))
         if asset.media_type == "video":
             generate_proxy.delay(str(asset_id))

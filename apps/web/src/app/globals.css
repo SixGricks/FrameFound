@@ -6242,3 +6242,192 @@ s.pill.compare-truth-tag {
 .disclosure[tabindex="-1"]:focus {
   outline: none;
 }
+
+/* ---- 2026-12 failing stages, damaged files, a library's zone and folders ---- */
+
+/* A command inside a sentence: the fix for a failing stage in the alert bar
+   and on Processing, the command named under a library's time zone. Drawn
+   as a command, and allowed to break, because one is longer than a phone is
+   wide. */
+.alertbar code,
+.stagefail code,
+.libsettings code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--ink-deep);
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  overflow-wrap: anywhere;
+  /* Broken over two lines, each piece keeps its own edges. */
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+/* An alert about a failing stage is a paragraph (how much failed, the error,
+   the fix) where the others are a sentence. It takes the row under the
+   title to itself, in lines short enough to read. */
+.alertbar span {
+  max-width: 110ch;
+  overflow-wrap: anywhere;
+}
+
+/* Processing: the stages that are failing, above the queues. The colours
+   of the alert bar, since it is the same news with its detail set out. */
+.stagefail {
+  margin-bottom: 18px;
+  padding: 16px 20px;
+  border-color: rgba(228, 87, 46, 0.4);
+  background: rgba(228, 87, 46, 0.07);
+}
+.stagefail-stage + .stagefail-stage {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.stagefail h3 {
+  font-size: 1.2rem;
+  color: var(--ember);
+}
+.stagefail-counts {
+  margin: 4px 0 0;
+  font-size: 0.92rem;
+}
+/* "Error" and "What to do" beside what each says; one under the other on a
+   phone, where a column of labels would leave the fix a few words a line. */
+.stagefail dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 12px 0 0;
+  font-size: 0.88rem;
+}
+.stagefail dt {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--paper-faint);
+  padding-top: 3px;
+}
+.stagefail dd {
+  margin: 0;
+  max-width: 100ch;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.stagefail-error {
+  font-size: 0.82rem;
+  color: var(--paper-dim);
+}
+@media (max-width: 640px) {
+  .stagefail dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .stagefail dd + dt {
+    margin-top: 8px;
+  }
+}
+
+/* Processing: the files that arrived damaged. A long file name or reason
+   wraps in its cell instead of pushing View off the side of the card. */
+.damaged-note {
+  max-width: 90ch;
+  margin: 0 0 12px;
+  font-size: 0.86rem;
+}
+.damaged-files td {
+  overflow-wrap: anywhere;
+}
+.damaged-files td:first-child {
+  min-width: 180px;
+}
+/* A size and an age are a word or two, never broken in half. */
+.damaged-files th,
+.damaged-files td[data-label] {
+  white-space: nowrap;
+}
+.damaged-place {
+  margin-top: 3px;
+  font-size: 0.74rem;
+}
+@media (max-width: 720px) {
+  /* Five columns on a phone left the reason one word to a line. Each file
+     becomes a block instead, as a review does above: its cells one under
+     another, the column heads kept for a screen reader alone, and the two
+     bare figures (a size, an age) given their names back. */
+  .damaged-files thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .damaged-files,
+  .damaged-files tbody,
+  .damaged-files tr,
+  .damaged-files td {
+    display: block;
+  }
+  .damaged-files tr {
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+  .damaged-files tr:last-child {
+    border-bottom: none;
+  }
+  .damaged-files td {
+    padding: 3px 10px;
+    border-bottom: none;
+  }
+  .damaged-files td:first-child {
+    min-width: 0;
+  }
+  .damaged-files td[data-label]::before {
+    content: attr(data-label) " ";
+    font-family: var(--font-ui);
+    color: var(--paper-faint);
+  }
+}
+
+/* Libraries: a library's time zone, hot folders and output folder. Boxes as
+   wide as what goes in them, and the lines under each short enough to read
+   in a card that spans the page. */
+.libsettings .field {
+  max-width: 78ch;
+}
+.libsettings .field .input {
+  max-width: 44ch;
+}
+.libsettings textarea.input {
+  resize: vertical;
+  line-height: 1.5;
+}
+.libsettings small {
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.libsettings-rules {
+  max-width: 78ch;
+  margin-top: 10px;
+  font-size: 0.8rem;
+}
+.libsettings-rules ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.libsettings .toolbar {
+  margin: 16px 0 0;
+}
+
+/* "The newest failures are listed below" goes to that list, and its heading
+   lands below the bar that stays at the top of the window (two rows on a
+   phone), not under it. */
+#recent-failures {
+  scroll-margin-top: 78px;
+}
+@media (max-width: 900px) {
+  #recent-failures {
+    scroll-margin-top: 128px;
+  }
+}

@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE xmeml>
+<xmeml version="5">
+  <project>
+    <name>Import check 59.94 fps</name>
+    <children>
+      <bin>
+        <name>Import check 59.94 fps</name>
+        <children>
+          <clip id="clip-1">
+            <name>framefound-check-59.94fps.mp4</name>
+            <duration>600</duration>
+            <rate>
+              <timebase>30</timebase>
+              <ntsc>TRUE</ntsc>
+            </rate>
+            <in>-1</in>
+            <out>-1</out>
+            <file id="file-1">
+              <name>framefound-check-59.94fps.mp4</name>
+              <pathurl>file://localhost/Users/Shared/framefound-import-check/framefound-check-59.94fps.mp4</pathurl>
+              <rate>
+                <timebase>60</timebase>
+                <ntsc>TRUE</ntsc>
+              </rate>
+              <duration>1200</duration>
+              <media>
+                <video>
+                  <duration>1200</duration>
+                  <samplecharacteristics>
+                    <width>640</width>
+                    <height>360</height>
+                  </samplecharacteristics>
+                </video>
+                <audio>
+                  <channelcount>2</channelcount>
+                </audio>
+              </media>
+            </file>
+            <marker>
+              <name>5 s in</name>
+              <comment>five seconds in</comment>
+              <in>149</in>
+              <out>-1</out>
+            </marker>
+          </clip>
+        </children>
+      </bin>
+      <sequence id="sequence-1">
+        <name>Import check 59.94 fps</name>
+        <duration>299</duration>
+        <rate>
+          <timebase>30</timebase>
+          <ntsc>TRUE</ntsc>
+        </rate>
+        <media>
+          <video>
+            <format>
+              <samplecharacteristics>
+                <width>640</width>
+                <height>360</height>
+                <rate>
+                  <timebase>30</timebase>
+                  <ntsc>TRUE</ntsc>
+                </rate>
+              </samplecharacteristics>
+            </format>
+            <track>
+              <clipitem id="clipitem-v1">
+                <name>framefound-check-59.94fps.mp4</name>
+                <duration>600</duration>
+                <rate>
+                  <timebase>30</timebase>
+                  <ntsc>TRUE</ntsc>
+                </rate>
+                <start>0</start>
+                <end>299</end>
+                <in>119</in>
+                <out>418</out>
+                <file id="file-1" />
+                <marker>
+                  <name>5 s in</name>
+                  <comment>five seconds in</comment>
+                  <in>149</in>
+                  <out>-1</out>
+                </marker>
+              </clipitem>
+            </track>
+          </video>
+          <audio>
+            <track>
+              <clipitem id="clipitem-a1-1">
+                <name>framefound-check-59.94fps.mp4</name>
+                <duration>600</duration>
+                <rate>
+                  <timebase>30</timebase>
+                  <ntsc>TRUE</ntsc>
+                </rate>
+                <start>0</start>
+                <end>299</end>
+                <in>119</in>
+                <out>418</out>
+                <file id="file-1" />
+                <marker>
+                  <name>5 s in</name>
+                  <comment>five seconds in</comment>
+                  <in>149</in>
+                  <out>-1</out>
+                </marker>
+                <sourcetrack>
+                  <mediatype>audio</mediatype>
+                  <trackindex>1</trackindex>
+                </sourcetrack>
+              </clipitem>
+            </track>
+            <track>
+              <clipitem id="clipitem-a2-1">
+                <name>framefound-check-59.94fps.mp4</name>
+                <duration>600</duration>
+                <rate>
+                  <timebase>30</timebase>
+                  <ntsc>TRUE</ntsc>
+                </rate>
+                <start>0</start>
+                <end>299</end>
+                <in>119</in>
+                <out>418</out>
+                <file id="file-1" />
+                <marker>
+                  <name>5 s in</name>
+                  <comment>five seconds in</comment>
+                  <in>149</in>
+                  <out>-1</out>
+                </marker>
+                <sourcetrack>
+                  <mediatype>audio</mediatype>
+                  <trackindex>2</trackindex>
+                </sourcetrack>
+              </clipitem>
+            </track>
+          </audio>
+        </media>
+      </sequence>
+    </children>
+  </project>
+</xmeml>

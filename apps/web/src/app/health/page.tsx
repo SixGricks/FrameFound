@@ -1,6 +1,8 @@
 "use client";
 
+import IngestTimes from "@/components/IngestTimes";
 import Shell from "@/components/Shell";
+import SystemUpdate from "@/components/SystemUpdate";
 import { api, type HealthReport } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
 import { usePageTitle, usePoll } from "@/lib/hooks";
@@ -85,6 +87,10 @@ export default function HealthPage() {
         </div>
       )}
 
+      {/* Outside the health check: an update restarts the server, and this
+          has to stay on the page to say so while nothing else answers. */}
+      <SystemUpdate />
+
       {health && (
         <>
           {/* Every disk and share FrameFound depends on. Built server-side
@@ -130,6 +136,8 @@ export default function HealthPage() {
           </table>
         </>
       )}
+
+      <IngestTimes />
     </Shell>
   );
 }
