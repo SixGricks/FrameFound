@@ -416,6 +416,7 @@ async def assemble(db: AsyncSession, request: SelectsRequest) -> SelectsResult:
     from framefound.api.v1.panel import _profiles, _translate_for
 
     wanted = list(request.moments)
+    found_here = not wanted
     if not wanted:
         if not request.query.strip():
             raise SelectsError("Give moments to select, or a query to find them")
@@ -460,9 +461,25 @@ async def assemble(db: AsyncSession, request: SelectsRequest) -> SelectsResult:
     words = _query_said(request.query)
 
     moments: list[nle.Moment] = []
+    past_picture: list[str] = []
     for rank, wanted_moment, asset in usable:
         for placed, sent_s in _placed(wanted_moment, heard.get(asset.id, []), words):
-            moments.append(_resolve(rank, placed, sent_s, asset, spoken, scenes, request))
+            try:
+                moments.append(_resolve(rank, placed, sent_s, asset, spoken, scenes, request))
+            except SelectsError:
+                # A time the caller gave is the caller's to correct. One the
+                # search found (speech after the picture has ended) is left
+                # out and said, and the rest of the reel is still built.
+                if not found_here:
+                    raise
+                if asset.filename not in past_picture:
+                    past_picture.append(asset.filename)
+    if not moments:
+        raise SelectsError(
+            f"Everything that matched {request.query.strip()!r} is after the end of its "
+            f"clip's picture ({', '.join(past_picture[:5])}). Try other words, or give "
+            "moments with times inside the clips."
+        )
 
     merged = nle.merge(moments, request.handles_s)
     by_id = {str(asset.id): asset for _, _, asset in usable}
@@ -524,6 +541,10 @@ async def assemble(db: AsyncSession, request: SelectsRequest) -> SelectsResult:
         note += (
             f" {marked} markers: moments of one clip that would overlap share a select, "
             "and each has its own marker."
+        )
+    if past_picture:
+        note += (
+            f" Left out: matches after the end of the picture in {', '.join(past_picture[:10])}."
         )
     if unmapped:
         note += (

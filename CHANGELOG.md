@@ -192,6 +192,23 @@ Catalogue changes: migration 0037.
 - **A sound-only file with a video extension** (a voice memo `.mp4`, a
   sound-only `.mov`) gets a waveform and no thumbnail, and no longer
   counts as a failed thumbnail. Blackmagic RAW is left out of this rule.
+  The scanner's sweep asks such a file for its waveform, once, and no
+  longer queues it for a thumbnail on every pass.
+- **A folder that leaves the share takes only its own files with it.** A
+  folder named `Pete_Dye` that was renamed or removed marked the files of
+  a neighbour named `Pete Dye` missing as well, until the next scan.
+- **A catalogued file being copied over during a scan** is no longer
+  marked missing by that scan. It is counted as too fresh and read again
+  when the copy has settled.
+- **A file replaced in place loses its old frame count**, so a count from
+  the shorter file it replaced cannot cut the new one short.
+- **A selects reel built from a search** leaves out a match that falls
+  after the end of a clip's picture (sound that runs on) and says so in
+  its note. It used to stop the whole reel with an error.
+- `fix_capture_times` holds no database transaction open while it reads
+  files from the share.
+- `overview` names a library whose share is not mounted, and
+  `processing_status` counts the files the last scan left as too fresh.
 
 ### Added (2026-12-11) — December fixes, phase 1
 - **Timelines are written to a file.** `build_rough_cut` and

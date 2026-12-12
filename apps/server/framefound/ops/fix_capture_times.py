@@ -306,6 +306,9 @@ async def plan(
         .order_by(Asset.relative_path)
     )
     assets = list((await db.execute(query)).scalars().all())
+    # Files are read from the share next, which can take minutes: no
+    # transaction is held open on the catalogue while that happens.
+    await db.commit()
     if folder:
         try:
             inside = relative_folder(folder, "--folder")

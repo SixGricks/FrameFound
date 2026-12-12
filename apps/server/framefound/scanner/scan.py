@@ -511,6 +511,9 @@ async def _apply_change(
     asset.size_bytes = st.st_size
     asset.mtime = datetime.fromtimestamp(st.st_mtime, tz=UTC)
     asset.content_hash = None  # stale; recomputed on demand
+    # The old content's count: the probe sets a new one where it keeps one,
+    # and a count left from a shorter file would cut the new one short.
+    asset.frame_count = None
     asset.availability = "online"
     asset.last_verified_at = scan_time
     return asset
@@ -738,10 +741,14 @@ async def run_scan(
                     if not _settled(st, now_epoch, min_quiet_seconds):
                         scan.files_deferred += 1
                         too_fresh.append(rel)
+                        # Seen, on disk: without this the missing check at
+                        # the end marked a file being copied over as gone.
+                        asset.last_verified_at = scan_time
                         continue
                     updated = await _apply_change(db, root, asset, st, scan_time)
                     if updated is None:
                         scan.files_deferred += 1
+                        asset.last_verified_at = scan_time
                     else:
                         scan.files_changed += 1
                         if updated.damaged is not None:

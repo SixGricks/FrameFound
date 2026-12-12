@@ -34,6 +34,7 @@ from framefound.config import get_settings
 from framefound.db.engine import session_factory
 from framefound.db.models import Asset, Derivative, Face, Frame, Job, Library, Scan, Transcript
 from framefound.logging import configure_logging
+from framefound.media import folders
 from framefound.scanner import scan as scan_engine
 from framefound.scanner.hot import HotFolders
 from framefound.scanner.proxies import is_proxy_path
@@ -436,7 +437,10 @@ async def _drain_departures(db: AsyncSession, queue: WatchQueue) -> None:
         where = [Asset.library_id == library.id, Asset.availability == "online"]
         if departure.is_directory:
             prefix = departure.relative_path.rstrip("/")
-            where.append(Asset.relative_path.startswith(f"{prefix}/"))
+            # Exact (`folders.under`): in a bare LIKE the `_` of `Pete_Dye`
+            # matches any character, and its files' neighbours in `Pete Dye`
+            # were marked missing with it.
+            where.extend(folders.under(prefix))
         else:
             where.append(Asset.relative_path == departure.relative_path)
 
