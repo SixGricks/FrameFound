@@ -13,7 +13,7 @@ measured the VM's own root disk under the library's name and called it fine.
 
 So "reachable" means the folder exists and, when the catalogue already knows
 files in it, is not empty. An empty folder is only suspicious in that second
-case — a brand-new library legitimately starts with nothing.
+case: a brand-new library legitimately starts with nothing.
 """
 
 import os
@@ -45,6 +45,6 @@ def unreachable_reason(root: Path, known_assets: int) -> str | None:
     if state == "empty" and known_assets > 0:
         return (
             f"Library folder is empty, but the catalogue holds {known_assets:,} files "
-            "from it — the network share is almost certainly not mounted."
+            "from it: the network share is almost certainly not mounted."
         )
     return None

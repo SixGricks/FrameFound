@@ -591,6 +591,8 @@ async def _scans(
                     f": {last.files_seen:,} seen, {last.files_new:,} new, "
                     f"{last.files_missing:,} missing"
                 )
+                if last.files_deferred:
+                    before += f", {last.files_deferred:,} too fresh and being watched"
         if not active:
             current = "none waiting or running"
         else:

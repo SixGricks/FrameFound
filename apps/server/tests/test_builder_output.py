@@ -642,7 +642,7 @@ async def test_a_share_that_is_away_keeps_the_cut_on_the_server_and_says_so(
     why = (
         "library folder is not reachable"
         if mountpoint == "gone"
-        else "library folder is empty, but the catalogue holds 4 files from it — the network "
+        else "library folder is empty, but the catalogue holds 4 files from it: the network "
         "share is almost certainly not mounted"
     )
     assert _line(text, "Could not write") == (

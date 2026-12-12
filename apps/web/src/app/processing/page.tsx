@@ -345,7 +345,9 @@ function FailingStages({ report }: { report: ProcessingReport }) {
         const share = errorShare(stage);
         return (
           <div className="stagefail-stage" key={stage.stage}>
-            <h3>{stage.label} is failing</h3>
+            <h3>
+              {stage.label} is failing{stage.where ? ` ${stage.where}` : ""}
+            </h3>
             <p className="stagefail-counts">{stageCounts(stage)}.</p>
             <dl>
               <dt>Error</dt>

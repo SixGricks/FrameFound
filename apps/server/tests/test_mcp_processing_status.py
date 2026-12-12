@@ -230,6 +230,38 @@ async def test_a_hot_folder_with_nothing_in_it_is_empty_not_unknown(env: dict) -
     assert not any(line.startswith("Newest arrivals") for line in lines)
 
 
+async def test_files_the_last_scan_left_for_later_are_counted(env: dict) -> None:  # noqa: F811
+    """A scan passes over a file still being copied. Its line said "3 new"
+    and nothing of the two it left, so a copy in progress looked missed."""
+    gelco = await _gelco(env)
+    async with env["factory"]() as db:
+        db.add(
+            Scan(
+                library_id=gelco,
+                status="completed",
+                created_at=_now() - timedelta(minutes=2),
+                finished_at=_now() - timedelta(minutes=2),
+                files_seen=5,
+                files_new=3,
+                files_deferred=2,
+            )
+        )
+        db.add(
+            Scan(
+                library_id=gelco,
+                status="completed",
+                created_at=_now() - timedelta(hours=9),
+                finished_at=_now() - timedelta(hours=9),
+                files_seen=5,
+            )
+        )
+        await db.commit()
+    async with _asking(env) as ask:
+        lines = _text(await ask(library="GELCO")).splitlines()
+    [scans] = [line for line in lines if line.startswith("GELCO: last scan")]
+    assert "5 seen, 3 new, 0 missing, 2 too fresh and being watched" in scans
+
+
 # --- what is wrong -----------------------------------------------------------------
 
 
@@ -292,7 +324,7 @@ async def test_a_failing_stage_is_named_with_its_error_and_fix(env: dict) -> Non
     assert "`framefound ops requeue_transcripts --library <name>`" in failing
     assert failing in here.splitlines()
     assert "6 transcripts (6 failed before)" in here
-    assert overview["health"] == [failing]
+    assert overview["health"] == [failing, INTEL_AWAY]
 
 
 async def test_the_answer_stays_under_2_kb_for_a_folder_of_150_files(env: dict) -> None:  # noqa: F811
@@ -480,7 +512,7 @@ async def test_a_fix_three_stages_share_is_printed_once_and_the_answer_fits(
     assert text.count("zero length") == 1 and text.count("no moov atom") == 1
 
     # overview keeps the error and the fix, as the brief asks, once a cause.
-    assert overview["health"] == failing
+    assert overview["health"] == [*failing, INTEL_AWAY]
     assert "".join(overview["health"]).count("FRAMEFOUND_MIN_FREE_GB") == 1
     assert len("\n".join(overview["health"]).encode()) < 1024
 
@@ -702,6 +734,26 @@ async def test_a_library_whose_share_is_not_mounted_is_not_promised_new_files(
     for text in empty:
         assert f"GELCO: never scanned; none waiting or running. {EMPTY}" in text.splitlines()
         assert PROMISE not in text
+
+
+# The fixture's own library has no folder on this disk, and overview says so.
+INTEL_AWAY = (
+    "Intel cannot be read right now: Library folder is not reachable. "
+    "Nothing new is picked up until the share is mounted on the server."
+)
+
+
+async def test_overview_names_a_library_whose_share_is_not_mounted(env: dict) -> None:  # noqa: F811
+    """overview is the first call of a conversation, and a share that has
+    dropped off the server is the commonest reason nothing new appears."""
+    gelco = await _gelco(env)
+    await _file(env, gelco, "To Sort/MVI_5200.MP4")
+    async with serving(env["app"]), connect(env["app"], env["reader"]) as session:
+        mounted = (await session.call_tool("overview", {})).structured_content
+        _root("GELCO").rename(_root("GELCO").with_name("gelco-away"))
+        away = (await session.call_tool("overview", {})).structured_content
+    assert mounted["health"] == [INTEL_AWAY]
+    assert away["health"] == [AWAY, INTEL_AWAY]
 
 
 async def test_overview_can_carry_the_same_line_for_an_unmounted_library(env: dict) -> None:  # noqa: F811

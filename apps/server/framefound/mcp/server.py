@@ -271,8 +271,9 @@ class Overview(BaseModel):
     health: list[str] = Field(
         default_factory=list,
         description=(
-            "Processing stages that are failing now, one line each with the error and "
-            "what to do. Empty when nothing is. processing_status has the detail."
+            "Processing stages that are failing now, and libraries whose share is not "
+            "mounted, one line each with the error and what to do. Empty when nothing "
+            "is. processing_status has the detail."
         ),
     )
 
@@ -555,6 +556,11 @@ def build_server() -> MCPServer:
             )
             untagged = await tag_review.count_untagged(db)
             failing = stage_health.alert_lines(await stage_health.stage_alerts(db))
+            # A share that is not mounted is the commonest reason nothing new
+            # arrives, so it is said here too, not only in processing_status.
+            from framefound.mcp import status
+
+            failing += await status.unreadable_lines(db, libraries.values())
         return Overview(
             server_version=__version__,
             connected_as=f"{who.token_name} ({who.email})",

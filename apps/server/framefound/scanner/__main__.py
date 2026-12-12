@@ -771,7 +771,15 @@ async def _requeue_missing_visuals(db: AsyncSession) -> None:
             .all()
         )
 
-    need_thumb = await ids(~has_thumb, settled("generate_derivatives"))
+    # A video with sound and no picture (a voice memo saved as .mp4) never
+    # gets a thumbnail, so it is not asked for one on every pass.
+    sound_only = (
+        (Asset.media_type == "video")
+        & Asset.video_codec.is_(None)
+        & Asset.audio_codec.is_not(None)
+        & (Asset.extension != "braw")
+    )
+    need_thumb = await ids(~has_thumb, ~sound_only, settled("generate_derivatives"))
     # A thumbnail first: stills are sampled from it, and so is the fallback
     # frame for video no decoder here can read.
     need_frames = await ids(has_thumb, ~has_frames, settled("sample_frames"))

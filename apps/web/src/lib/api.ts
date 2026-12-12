@@ -1099,6 +1099,8 @@ export interface StageHealth {
   stage: string;
   /** In plain words: "Transcribing speech". */
   label: string;
+  /** Which part is failing, when it is not the whole stage: "in GELCO". */
+  where?: string;
   /** Files whose newest attempt failed, of the files that finished either
    *  way, in the window looked at. */
   failed: number;
