@@ -66,7 +66,7 @@ photographs** at no per-use cost:
 12. **The bulk store is a `Framefound` folder on the NAS's Photos drive**
     (`/Volumes/Photos/Framefound` on the mini, if the drive mounts under
     that name).
-13. **Memory budgets start at 8 GB by day and 20 GB overnight.**
+13. **Memory budgets start at 16 GB by day and 24 GB overnight** (8 and 20 until 2026-12-13).
 14. **The mini's own disk is not the constraint** — assume it has room.
     Bulk still goes to the NAS; memory, not disk, limits which models can
     hold a role.
@@ -242,8 +242,8 @@ maker. A conversion that does not say what it was built from is refused.
 
 ### Sharing the Mac with Adobe
 
-- A **daytime memory budget** (default 8 GB) and an **overnight budget**
-  (default 20 GB, **21:30–05:30**). A model larger than the daytime budget
+- A **daytime memory budget** (default 16 GB) and an **overnight budget**
+  (default 24 GB, **21:30–05:30**). A model larger than the daytime budget
   only runs overnight. Gemma 4 E4B fits the day; Nemotron Omni is overnight
   only. Both budgets and the window are settings on the page.
 - One model loaded at a time, unloaded after a few idle minutes.

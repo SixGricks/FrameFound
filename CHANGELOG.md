@@ -183,6 +183,59 @@ versioning: [Semantic Versioning](https://semver.org/).
   Nothing reads them yet: trimming selects to the gaps between words comes
   with the loudness work.
 
+### Fixed (2026-12-13) — December fixes, phase 2: what the first measurements on the Mac mini found
+- **Whisper builds whose pages do not say what they were made from.**
+  `mlx-community/whisper-large-v3-turbo` and every
+  `Systran/faster-whisper-*` were refused: a converter's build has to name
+  a model from an approved maker, and those pages name none. FrameFound
+  now knows these builds by name (`local_models/policy.py`,
+  `KNOWN_BUILDS`): the two converters' plain Whisper conversions, each
+  mapped to the `openai/whisper-*` it is made from. The maker is still
+  asked about, so `openai` must be on the makers list, and what a page
+  does say always wins. No converter became a maker. The names were
+  written from the hand-back and from memory: Hugging Face cannot be
+  reached from where this was built.
+- **A build MLX Whisper cannot open is refused before it downloads.**
+  `mlx-community/whisper-large-v3-turbo-fp16` passed every check, then
+  failed to load: its weights are `model.safetensors`, and MLX Whisper
+  opens `weights.safetensors`. Check now says so.
+- **Installs, downloads and comparisons no longer wait behind folder
+  reviews.** They were queued at the reviews' own priority, and a review
+  only gives way to something more urgent. Work asked for on the AI models
+  page is now priority 3 (reviews are 5, tests 0).
+- **"Try it on a sample" listens to a clip somebody speaks in**: the
+  newest video whose transcript has eight lines or more, and only then the
+  newest clip with sound. For the processor it loads the model first and
+  reports that time apart (`load_seconds`), so the speed is the
+  listening alone.
+- **Built-in memory budgets are 16 GB by day and 24 GB overnight** (were
+  8 and 20). Only an install that has never saved its sharing settings
+  sees the change; one that has keeps what it saved, so on the mini set
+  them under AI models → Sharing this Mac.
+
+### Added (2026-12-13) — December fixes, phase 2: correcting and redoing one clip
+- **Correct a transcript on the clip's page.** Above the transcript,
+  **Correct** turns each line into a box; the time beside it plays that
+  moment. A line is saved when you leave it. What the engine wrote is kept
+  beside it ("First written as"), the line keeps its times, and the
+  subtitle file is rewritten. `PUT
+  /assets/{id}/transcript/segments/{segment_id}`. `GET
+  /assets/{id}/transcript` gains each line's
+  `id` and `heard`, and `corrected_at` and `reference_kept`.
+- **Listen again**, beside it: one clip's transcript is made again by
+  whichever engine the settings give the next file. A transcript corrected
+  by hand asks first (`POST /assets/{id}/transcript/redo`, 409 until
+  `include_corrected`).
+- **Corrections outlive a redo.** When a corrected transcript is replaced,
+  its lines are kept as the clip's reference (`transcript_references`,
+  migration 0042, additive). The comparison reads corrected transcripts
+  and kept references alike, so a clip can be corrected once, redone with
+  a new model, and still be compared against.
+- **Read what each engine wrote.** The comparison now keeps each engine's
+  words for each clip beside your corrected words (the first ten minutes;
+  `GET /local-models/speech/compare/heard`). The page's regular refresh
+  still carries the figures alone.
+
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.

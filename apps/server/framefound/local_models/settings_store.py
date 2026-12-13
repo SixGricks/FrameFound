@@ -43,8 +43,8 @@ class LocalModelsConfig:
     makers: list[str] = field(default_factory=lambda: list(policy.DEFAULT_MAKERS))
     converters: list[str] = field(default_factory=lambda: list(policy.DEFAULT_CONVERTERS))
     blocked_added: list[str] = field(default_factory=list)
-    day_budget_gb: float = 8.0
-    night_budget_gb: float = 20.0
+    day_budget_gb: float = field(default_factory=lambda: schedule.DEFAULT_DAY_GB)
+    night_budget_gb: float = field(default_factory=lambda: schedule.DEFAULT_NIGHT_GB)
     night_start: str = "21:30"
     night_end: str = "05:30"
     idle_unload_minutes: int = 5

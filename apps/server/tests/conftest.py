@@ -20,8 +20,17 @@ from framefound.auth.router import address_limiter, login_limiter
 from framefound.config import get_settings
 from framefound.db.base import Base
 from framefound.db.engine import get_session
+from framefound.local_models import schedule as _schedule
 
 TEST_SETUP_TOKEN = "test-setup-token-123"
+
+# The local AI memory budgets these tests were written with: 8 GB by day and
+# 20 GB overnight, the defaults until 2026-12-13. Many tests place a model
+# between the two to make it wait for the night. What an install really
+# starts with is asserted in test_local_models_schedule.py. Set here, at
+# import, because test modules build `Budgets()` as they are loaded.
+_schedule.DEFAULT_DAY_GB = 8.0
+_schedule.DEFAULT_NIGHT_GB = 20.0
 
 
 @pytest.fixture()

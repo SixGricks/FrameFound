@@ -41,3 +41,17 @@ export function savedText(count: number): string {
   if (count === 0) return "";
   return count === 1 ? "1 line saved" : `${count} lines saved`;
 }
+
+// "Try it on a sample" can be pointed at one clip: its page's address, or
+// just its id, pasted into a box. Anything else is no clip.
+const CLIP_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+export function clipIdFrom(pasted: string): string | null {
+  const found = CLIP_ID.exec(pasted.trim());
+  return found ? found[0].toLowerCase() : null;
+}
+
+export const SAMPLE_CLIP_HELP =
+  "Leave empty for the newest clip somebody speaks in, or paste the address of a clip's page.";
+export const SAMPLE_CLIP_UNREADABLE =
+  "That is not the address of a clip's page. Open the clip and copy the address from the browser.";

@@ -1196,3 +1196,36 @@ watch for while doing the rest.
     If b-roll shots that plainly differ share a caption, or interview
     shots are each asked about, say so. The switch is AI models → What the
     Looker does → Skip shots that show the same picture.
+
+15. **Compare speech to text (added 2026-12-13, phase 2).** Tested with
+    stand-ins. On the mini: correct the first ten minutes of MVI_5249,
+    MVI_5248 and MVI_5219 (step 17), then AI models → Speech to text →
+    Compare on your corrected clips. Copy the table into
+    `docs/benchmarks.md`.
+16. **The processor's model (added 2026-12-13, phase 2).** Tested with
+    stand-ins. On the mini: add `Systran/faster-whisper-large-v3`, choose
+    it under Model for the processor, Try it on a sample. If Check says
+    "not a CTranslate2 Whisper model", say so: the header check is the
+    place to look.
+17. **Fixes from the first measurements (added 2026-12-13, phase 2).**
+    None of this has run on a Mac. On the mini, after the update:
+    - AI models → Sharing this Mac: set 16 GB by day and 24 GB overnight
+      (the mini saved 8 and 20 before the defaults changed).
+    - Add a model, Check: `mlx-community/whisper-large-v3-turbo` and
+      `Systran/faster-whisper-large-v3` should each be allowed, with the
+      line "Its page does not say what it was made from; FrameFound knows
+      this build by name." If either is still refused, or the MLX one
+      downloads and will not load, say which and what the page said.
+      `mlx-community/whisper-large-v3-turbo-fp16` should now be refused
+      at Check; Remove the copy already downloaded.
+    - Start a folder review, then press Download on a model: the download
+      should start within a minute, not after the review.
+    - Try it on a sample: the sample named should be a clip with speech,
+      and the processor's line should give the load apart.
+    - Open MVI_5249: Correct, fix "George Lake Company" to "George E. Ley
+      Company" against the sound, Done. The line should show "First
+      written as". Press Listen again, confirm, and when the new
+      transcript arrives read the same line.
+    - After the comparison (step 15), Read what each engine wrote: look
+      for "George E. Ley Company" (MVI_5249), "Mallick" (MVI_5248) and
+      "Corey" (MVI_5219) under each engine.

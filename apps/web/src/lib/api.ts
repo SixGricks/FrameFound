@@ -4003,8 +4003,11 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   /** Try speech to text on a sample; 409 while one is already waiting. */
-  tryLocalSpeech: () =>
-    request<LocalModelTest>("/local-models/speech/test", { method: "POST" }),
+  tryLocalSpeech: (assetId?: string | null) =>
+    request<LocalModelTest>("/local-models/speech/test", {
+      method: "POST",
+      body: JSON.stringify(assetId ? { asset_id: assetId } : {}),
+    }),
   speechRedoReport: (ask: SpeechRedoAsk = {}) => {
     const query = new URLSearchParams();
     if (ask.library_id) query.set("library_id", ask.library_id);

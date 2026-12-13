@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  clipIdFrom,
   correctedNote,
   lineChanged,
   savedText,
@@ -36,4 +37,12 @@ test("the count of saved lines reads as a sentence", () => {
   assert.equal(savedText(0), "");
   assert.equal(savedText(1), "1 line saved");
   assert.equal(savedText(4), "4 lines saved");
+});
+
+test("a clip is named by its page's address or its id, and nothing else", () => {
+  const id = "c5806766-1111-4222-8333-444455556666";
+  assert.equal(clipIdFrom(`https://mini.local/assets/${id.toUpperCase()}?t=12`), id);
+  assert.equal(clipIdFrom(`  ${id} `), id);
+  assert.equal(clipIdFrom("MVI_5249.MP4"), null);
+  assert.equal(clipIdFrom(""), null);
 });

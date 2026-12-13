@@ -110,7 +110,7 @@ def test_what_mlx_whisper_refuses_it_refuses_in_words() -> None:
     original = whisper.supports(*page(repo="openai/whisper-demo", library="transformers", tags=()))
     assert not original.ok and "not one packaged for the Mac" in original.note
     old = whisper.supports(*page(weights="weights.npz"))
-    assert not old.ok and "no safetensors weights" in old.note
+    assert not old.ok and "no weights.safetensors beside its config.json" in old.note
     code = whisper.supports(*page(custom_code=True))
     assert not code.ok and code.note == files.NEEDS_CODE
     chat = whisper.supports(*page(pipeline="image-text-to-text", tags=("mlx", "mlx-vlm")))
