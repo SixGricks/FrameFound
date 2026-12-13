@@ -121,7 +121,7 @@ async def _index_out(db: AsyncSession, deps: Deps, index: SearchIndex, *, admin:
     if job is not None and (job.state in jobs.ACTIVE or job.state == "failed"):
         emails = await _emails(db, {job.requested_by} if job.requested_by else set())
         shown = _job_out(job, admin=admin, now=deps.now(), emails=emails)
-    installed = index.model_id is not None and await db.get(LocalModel, index.model_id) is not None
+    installed = await search_index.model_of(db, index) is not None
     return IndexOut(
         id=index.id,
         name=search_index.name_of(index),
@@ -310,7 +310,7 @@ async def resume_search_index(
 ) -> SearchIndexState:
     """Go on filling an index, now or tonight, from where it was."""
     index = await _found(db, index_id)
-    if index.model_id is None or await db.get(LocalModel, index.model_id) is None:
+    if await search_index.model_of(db, index) is None:
         raise HTTPException(409, search_index.MODEL_REMOVED)
     was = index.state
     index.state = search_index.FILLING

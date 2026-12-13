@@ -148,7 +148,9 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
                     Stop filling
                   </button>
                 )}
-                {!busy && !index.complete && index.model_installed && (
+                {!busy &&
+                  index.model_installed &&
+                  (!index.complete || index.state === "stopped") && (
                   <>
                     <div className="models-sharing-fields">{whenChoice}</div>
                     <button
@@ -162,7 +164,7 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
                         )
                       }
                     >
-                      Go on filling
+                      {index.complete ? "Take new files again" : "Go on filling"}
                     </button>
                   </>
                 )}

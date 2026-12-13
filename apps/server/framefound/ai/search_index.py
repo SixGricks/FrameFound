@@ -169,6 +169,32 @@ async def begin(db: AsyncSession, model: LocalModel, *, user_id: uuid.UUID | Non
     return index
 
 
+async def model_of(db: AsyncSession, index: SearchIndex) -> LocalModel | None:
+    """The installed model that fills this index, or None when it has been
+    removed. A model removed and added again is a new row with a new id:
+    the index knows its build (maker's name and revision), so it is joined
+    to that row again here. The caller commits."""
+    from framefound.local_models import registry
+    from framefound.local_models.kinds import OnnxSearch
+
+    held = None if index.model_id is None else await db.get(LocalModel, index.model_id)
+    if held is not None:
+        return held
+    again = await db.scalar(
+        select(LocalModel)
+        .where(
+            LocalModel.repo_id == index.repo_id,
+            LocalModel.revision == index.revision,
+            LocalModel.runtime == OnnxSearch.name,
+            LocalModel.state == registry.INSTALLED,
+        )
+        .limit(1)
+    )
+    if again is not None:
+        index.model_id = again.id
+    return again
+
+
 async def filling(db: AsyncSession) -> Sequence[SearchIndex]:
     """The indexes that take new frames as they arrive."""
     return (
@@ -342,21 +368,38 @@ async def top_up(db: AsyncSession, settings: Settings) -> int:
 
     asked = 0
     for index in await filling(db):
-        if index.model_id is None:
+        model = await model_of(db, index)
+        if model is None:
             continue
-        try:
-            await jobs.create(
-                db,
-                KIND,
-                subject=subject(index.id),
-                model_id=index.model_id,
-                payload={"index_id": str(index.id)},
-                priority=PRIORITY,
-            )
-        except jobs.JobRefused:
-            continue  # one is waiting or running: it will find the new frames
+        ahead = set(
+            (
+                await db.scalars(
+                    select(LocalAiJob.state).where(
+                        LocalAiJob.kind == KIND,
+                        LocalAiJob.subject == subject(index.id),
+                        LocalAiJob.state.in_(jobs.ACTIVE),
+                    )
+                )
+            ).all()
+        )
+        if ahead - {"running"}:
+            continue  # one has not started yet: it will find the new frames
+        # None, or one that is running. A running fill may already have
+        # looked for frames for the last time, so it is not relied on: one
+        # more is queued behind it. At most one runs and one waits.
+        await jobs.create(
+            db,
+            KIND,
+            subject=subject(index.id),
+            model_id=model.id,
+            payload={"index_id": str(index.id)},
+            priority=PRIORITY,
+            unique=False,
+        )
         asked += 1
+    # Also when nothing was asked for: an index may have been joined to its
+    # model again above.
+    await db.commit()
     if asked:
-        await db.commit()
         await asyncio.to_thread(local_ai_tasks.wake, settings)
     return asked

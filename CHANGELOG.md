@@ -333,7 +333,12 @@ versioning: [Semantic Versioning](https://semver.org/).
   a file's frames are prepared for search, a top-up is queued. A stopped
   index takes none.
 - Removing the model keeps its vectors; the page says to add the same
-  build again to go on.
+  build again to go on. The index is joined to the re-added model by its
+  maker's name and revision, since a re-added model is a new row.
+- A complete index that was stopped can be told to **Take new files
+  again**.
+- A file that arrives while a fill is finishing is not missed: when the
+  only fill for an index is already running, one more is queued behind it.
 - API: `GET` and `POST /local-models/search/index`, `POST
   /local-models/search/index/{id}/stop` and `/resume`. Audit log:
   `local_models.search_index_started`, `_stopped`, `_resumed`. Migration
