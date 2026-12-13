@@ -307,6 +307,7 @@ class NowOut(_Out):
 class LookingSettings(_Out):
     new_tags: bool
     stills_per_shot: int
+    skip_same_picture: bool
 
 
 class Status(_Out):
@@ -345,6 +346,15 @@ class SettingsBody(BaseModel):
 
     new_tags: StrictBool | None = None
     stills_per_shot: StrictInt | None = None
+    skip_same_picture: StrictBool | None = None
+
+
+def _settings(config: LookingConfig) -> LookingSettings:
+    return LookingSettings(
+        new_tags=config.new_tags,
+        stills_per_shot=config.stills_per_shot,
+        skip_same_picture=config.skip_same_picture,
+    )
 
 
 def _review(found: dict[str, Any], user: User) -> Review:
@@ -423,9 +433,7 @@ async def look_status(user: CurrentUser, db: DbDep, deps: DepsDep) -> Status:
             night_end=schedule.clock_text(budgets.night_end),
             paused=config.paused,
         ),
-        settings=LookingSettings(
-            new_tags=looking.new_tags, stills_per_shot=looking.stills_per_shot
-        ),
+        settings=_settings(looking),
         pending_suggestions=await _pending_local(db),
     )
 
@@ -571,8 +579,10 @@ async def cancel_review(
 async def save_settings(
     body: SettingsBody, request: Request, user: CurrentUser, db: DbDep, _deps: Changing
 ) -> LookingSettings:
-    """Whether the Looker may propose tags not yet in the catalogue, and how
-    many pictures it is shown of each shot. Takes effect at the next item."""
+    """Whether the Looker may propose tags not yet in the catalogue, how many
+    pictures it is shown of each shot, and whether a shot that shows the same
+    picture as one already looked at is asked about. Takes effect at the
+    next item."""
     if body.stills_per_shot is not None and body.stills_per_shot not in STILLS_CHOICES:
         raise HTTPException(400, BAD_STILLS)
     config = await load_looking_config(db)
@@ -581,10 +591,13 @@ async def save_settings(
         stills_per_shot=(
             config.stills_per_shot if body.stills_per_shot is None else body.stills_per_shot
         ),
+        skip_same_picture=(
+            config.skip_same_picture if body.skip_same_picture is None else body.skip_same_picture
+        ),
     )
     changed = [
         name
-        for name in ("new_tags", "stills_per_shot")
+        for name in ("new_tags", "stills_per_shot", "skip_same_picture")
         if getattr(wanted, name) != getattr(config, name)
     ]
     if changed:
@@ -599,4 +612,4 @@ async def save_settings(
             await save_looking_config(db, wanted)  # commits, with the audit row
         except ValueError as err:  # checked above; the store's own guard
             raise HTTPException(400, str(err)) from None
-    return LookingSettings(new_tags=wanted.new_tags, stills_per_shot=wanted.stills_per_shot)
+    return _settings(wanted)

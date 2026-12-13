@@ -976,9 +976,18 @@ export function reviewsUnderWayText(reviews: ReadonlyArray<{ state: string }>): 
   return "no review running";
 }
 
-/** What saving one of the Looker's two settings says. They apply to what is
+/** What saving one of the Looker's settings says. They apply to what is
  *  looked at from now on: nothing already looked at is looked at again. */
-export function lookSettingSaved(changed: { new_tags?: boolean; stills_per_shot?: number }): string {
+export function lookSettingSaved(changed: {
+  new_tags?: boolean;
+  stills_per_shot?: number;
+  skip_same_picture?: boolean;
+}): string {
+  if (typeof changed.skip_same_picture === "boolean") {
+    return changed.skip_same_picture
+      ? "Saved. A shot that shows the same picture as one already looked at takes its answer from now on."
+      : "Saved. The Looker is asked about every shot from now on.";
+  }
   if (typeof changed.new_tags === "boolean") {
     return changed.new_tags
       ? "Saved. The Looker may propose new tags from now on."
@@ -1047,6 +1056,16 @@ interface SaidBy {
  * the question, and the day when the page gives one. Only what the server
  * recorded is said: a part that is empty is left out, never guessed.
  */
+/** What a look says when the model was not asked about its shot because
+ *  the shot showed the same picture as an earlier one; "" otherwise. */
+export function sameAsText(look: { same_as_ms?: number | null }): string {
+  const at = look.same_as_ms;
+  if (typeof at !== "number" || !Number.isFinite(at) || at < 0) return "";
+  const total = Math.floor(at / 1000);
+  const clock = `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+  return `Shows the same picture as the shot at ${clock}, so this is that shot's answer; the model was not asked again.`;
+}
+
 export function lookSaidBy(look: SaidBy, day = ""): string {
   const name = look.model.slice(look.model.lastIndexOf("/") + 1);
   const program = look.runtime ? (RUNTIME_NAMES[look.runtime] ?? look.runtime) : "";

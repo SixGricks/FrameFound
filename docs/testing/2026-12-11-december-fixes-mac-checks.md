@@ -1185,3 +1185,14 @@ watch for while doing the rest.
     word from the line beside it. Try one bite recorded in wind. If bites
     start late or end early, or run into the next line, say which and by
     roughly how many frames: the pre-roll and post-roll are two numbers.
+14. **Shots that show the same picture (added 2026-12-13, phase 2).**
+    Tested with a stand-in for the model and drawn pictures. On the mini:
+    AI models → Review a folder, on a folder holding one locked-off
+    interview and one clip of varied b-roll. The review should finish far
+    sooner on the interview than its shot count suggests, and its closing
+    sentence should say how many shots "showed the same picture as a shot
+    already looked at". Open the interview: its shots should share one
+    caption and score, and the b-roll's shots should each have their own.
+    If b-roll shots that plainly differ share a caption, or interview
+    shots are each asked about, say so. The switch is AI models → What the
+    Looker does → Skip shots that show the same picture.

@@ -286,7 +286,11 @@ async def test_a_folder_is_reviewed_through_the_routes_and_every_page_reads_the_
         "night_end": "05:30",
         "paused": False,
     }
-    assert status["settings"] == {"new_tags": True, "stills_per_shot": 3}
+    assert status["settings"] == {
+        "new_tags": True,
+        "stills_per_shot": 3,
+        "skip_same_picture": True,
+    }
     assert status["pending_suggestions"] == 0
 
     preview = await env.preview()
@@ -796,16 +800,21 @@ async def test_the_estimate_comes_from_what_was_measured_else_the_one_test_else_
 # --- the settings -----------------------------------------------------------------------
 
 
-async def test_the_two_settings_are_saved_and_refused_plainly(env: Api) -> None:
+async def test_the_settings_are_saved_and_refused_plainly(env: Api) -> None:
     saved = await env.http.put(f"{URL}/settings", json={"stills_per_shot": 1})
     assert saved.status_code == 200, saved.text
-    assert saved.json() == {"new_tags": True, "stills_per_shot": 1}
+    assert saved.json() == {"new_tags": True, "stills_per_shot": 1, "skip_same_picture": True}
     kept = await env.http.put(f"{URL}/settings", json={"new_tags": False})
-    assert kept.json() == {"new_tags": False, "stills_per_shot": 1}
+    assert kept.json() == {"new_tags": False, "stills_per_shot": 1, "skip_same_picture": True}
+    every = await env.http.put(f"{URL}/settings", json={"skip_same_picture": False})
+    assert every.json() == {"new_tags": False, "stills_per_shot": 1, "skip_same_picture": False}
     assert (await env.get(f"{URL}/status"))["settings"] == {
         "new_tags": False,
         "stills_per_shot": 1,
+        "skip_same_picture": False,
     }
+    word = await env.http.put(f"{URL}/settings", json={"skip_same_picture": "no"})
+    assert word.status_code == 422
     bad = await env.http.put(f"{URL}/settings", json={"stills_per_shot": 2})
     assert (bad.status_code, said(bad)) == (400, api.BAD_STILLS)
     # Nothing changed: nothing to audit.
@@ -813,6 +822,7 @@ async def test_the_two_settings_are_saved_and_refused_plainly(env: Api) -> None:
     assert await env.audits("looks.settings_updated") == [
         {"changed": ["stills_per_shot"]},
         {"changed": ["new_tags"]},
+        {"changed": ["skip_same_picture"]},
     ]
 
 

@@ -298,7 +298,8 @@ whoever is the Looker when it runs; no foreign key), state (active | done |
 failed | cancelled) and message, its closing sentence. The counters a page
 shows: done, total, failed (items: photographs and shots), tags_suggested,
 new_tags, held (suggestions held back), stills_only (clips judged from one
-still). Making clips ready: prep_state ("" | running | done), prep_total,
+still), same_picture (shots that took the answer of a shot showing the same
+picture; counted in done, never asked about; migration 0041). Making clips ready: prep_state ("" | running | done), prep_total,
 prep_ready, prep_gave_up, prep_queued_at, prep_progress_at. look_job_id and
 prepare_job_id name its `local_ai_jobs` rows without a foreign key, because
 those may be pruned and the review outlives them. requested_by (SET NULL),
@@ -323,7 +324,12 @@ seconds, demo (the demonstration's made-up model said it), request_id (the
 review that asked, SET NULL; NULL also means looking at what arrived), and
 the build and question as text: the five provenance columns plus variant,
 and `key` = `<repo>@<revision>[/<variant>]#<prompt version>`, which is what
-"already looked at by this build and question" compares. Nothing is pruned;
+"already looked at by this build and question" compares. still_hash (the
+dHash of a shot's middle picture as the model was shown it; NULL for a
+whole item, a picture with no detail, and looks from before migration
+0041) and same_as (the look, of another shot of the same clip, whose answer
+this one is because the two showed the same picture; no foreign key, both
+go with the asset; such a look has no seconds). Nothing is pruned;
 an asset's looks go with the asset. Indexed on (asset_id, start_ms,
 end_ms), (model, created_at) and request_id.
 

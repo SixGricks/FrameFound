@@ -2915,6 +2915,9 @@ export interface AssetLook {
   prompt_version: string;
   /** Made up by the demonstration; the page says so. */
   demo: boolean;
+  /** Set when the model was not asked about this shot: it showed the same
+   *  picture as the shot that starts here, and this is that shot's answer. */
+  same_as_ms?: number | null;
 }
 
 /** One shot of a clip (`GET /assets/{id}/shots`): what was measured, and the
@@ -2962,6 +2965,9 @@ export interface LookSettings {
   new_tags: boolean;
   /** Pictures shown for each shot: 3 (start, middle, end) or 1 (the middle). */
   stills_per_shot: number;
+  /** A shot that shows the same picture as one of its clip's shots already
+   *  looked at takes that answer; the model is not asked again. */
+  skip_same_picture?: boolean;
 }
 
 /** What a page needs to know before offering anything (`GET /looks/status`);

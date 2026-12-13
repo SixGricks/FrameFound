@@ -77,6 +77,25 @@ async def test_a_change_saved_on_the_page_reaches_a_review_that_kept_its_session
         await engine.dispose()
 
 
+async def test_skipping_the_same_picture_is_on_until_it_is_switched_off(
+    db: AsyncSession,
+) -> None:
+    assert (await load_config(db)).skip_same_picture is True
+    # A row saved before the setting existed reads as on.
+    assert (await stored_as(db, {"new_tags": False, "stills_per_shot": 1})).skip_same_picture
+    await save_config(db, LookingConfig(skip_same_picture=False))
+    db.expunge_all()
+    assert (await load_config(db)).skip_same_picture is False
+    with pytest.raises(ValueError, match="same picture"):
+        await save_config(db, LookingConfig(skip_same_picture="no"))  # type: ignore[arg-type]
+    # A value edited by hand into something unreadable falls back to on.
+    row = await db.get(AppSetting, settings_store.CONFIG_KEY)
+    assert row is not None
+    row.value = {"skip_same_picture": "off"}
+    await db.commit()
+    assert (await load_config(db)).skip_same_picture is True
+
+
 async def test_a_row_from_a_newer_version_still_loads(db: AsyncSession) -> None:
     config = await stored_as(db, {"new_tags": False, "stills_per_shot": 1, "later_field": 7})
     assert config == LookingConfig(new_tags=False, stills_per_shot=1)

@@ -27,6 +27,7 @@ database session.
 import asyncio
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy import select
@@ -141,20 +142,56 @@ async def _at(
     return None
 
 
-async def for_item(db: AsyncSession, item: Item, *, stills: int, data_dir: Path) -> list[bytes]:
-    """The pictures to show a model for `item`, in order; [] when this
-    machine has none (D22: no still, no look).
+# A picture with no detail (black, a blown-out sky, a lens cap) gives one of
+# these whatever its colour: nothing two shots can be told the same by.
+_NO_DETAIL = frozenset({"0" * 16, "f" * 16})
+
+
+def _fingerprint(found: str | None) -> str | None:
+    return None if found is None or found in _NO_DETAIL else found
+
+
+@dataclass(frozen=True)
+class Shown:
+    """What a model is shown of one item, and the fingerprint of a shot's
+    middle picture (`media.phash.dhash` of the file; None for a whole item,
+    or a shot whose middle has no picture here)."""
+
+    pictures: list[bytes]
+    middle_hash: str | None = None
+
+
+async def shown_for(db: AsyncSession, item: Item, *, stills: int, data_dir: Path) -> Shown:
+    """The pictures to show a model for `item`, in order (none when this
+    machine has none: D22, no still, no look), with the middle picture's
+    fingerprint for a shot.
 
     A shot gives up to `stills` pictures (3 or 1); two moments that come to
-    the same file are one picture. A whole item gives one."""
+    the same file are one picture. A whole item gives one. The fingerprint
+    is of the middle whichever `stills` is, so "the same picture as a shot
+    already looked at" does not change with the setting."""
     if item.start_ms is None or item.end_ms is None:
-        return await _whole(db, item, data_dir)
+        return Shown(await _whole(db, item, data_dir))
+    from framefound.media.phash import dhash
+    from framefound.processing.shots import window_moments
+
+    middle = window_moments(item.start_ms, item.end_ms)[1]
     pictures: list[bytes] = []
     shown: set[Path] = set()
+    middle_hash: str | None = None
     for moment in moments_for(item.start_ms, item.end_ms, stills):
         found = await _at(db, item.asset_id, moment, data_dir)
-        if found is None or found[0] in shown:
+        if found is None:
+            continue
+        if moment == middle:
+            middle_hash = _fingerprint(await asyncio.to_thread(dhash, found[0]))
+        if found[0] in shown:
             continue
         shown.add(found[0])
         pictures.append(found[1])
-    return pictures
+    return Shown(pictures, middle_hash)
+
+
+async def for_item(db: AsyncSession, item: Item, *, stills: int, data_dir: Path) -> list[bytes]:
+    """The pictures alone (`shown_for`)."""
+    return (await shown_for(db, item, stills=stills, data_dir=data_dir)).pictures

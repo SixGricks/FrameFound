@@ -34,6 +34,7 @@ from framefound.db.models import Asset, AssetTag, LocalModel, Look, ShotWindow, 
 from framefound.looking import MAX_LOCAL_PENDING_PER_TAG, ORIGIN_LOCAL, prompt
 from framefound.looking.prompt import PROMPT_VERSION, Cleaned
 from framefound.looking.scope import Item
+from framefound.media.phash import hamming_distance
 
 if TYPE_CHECKING:
     from framefound.local_models.ask import Answer
@@ -49,6 +50,10 @@ NOTE_CHARS = 200
 OUTCOME_HELD_FULL = (
     f"held back — {MAX_LOCAL_PENDING_PER_TAG} suggestions of this tag are already waiting"
 )
+OUTCOME_SAME_PICTURE = "suggested from the shot that shows the same picture"
+# Bits (of 64) two middle pictures may differ by and still be one picture:
+# `media.phash` calls fewer than six "visually near-identical".
+SAME_PICTURE = 6
 OUTCOME_HELD_NEW = "held back — this review has proposed as many new tags as it may"
 # The outcomes that put a suggestion in front of the operator.
 WRITTEN = frozenset(
@@ -97,8 +102,13 @@ async def record(
     request_id: uuid.UUID | None,
     model: LocalModel | None = None,
     now: datetime | None = None,
+    still_hash: str | None = None,
 ) -> Look:
     """The model's answer about `item`, as the span's one current look.
+
+    `still_hash` is the fingerprint of the shot's middle picture as the
+    model was shown it; a later shot of the clip that shows the same picture
+    takes this answer (`same_picture`, `record_same`).
 
     The span's earlier current look (if any) stops being current; this one
     is `ok` and current. Which build answered is copied as text from the
@@ -164,10 +174,139 @@ async def record(
         seconds=answer.seconds,
         demo=answer.demo,
         request_id=request_id,
+        still_hash=still_hash,
         # Set here rather than by the database so the roll-up, in the same
         # transaction, can read when a photograph was looked at.
         created_at=_now(now),
         **provenance,
+    )
+    db.add(look)
+    await db.flush()
+    return look
+
+
+async def same_picture(db: AsyncSession, item: Item, still_hash: str, *, key: str) -> Look | None:
+    """The look of another shot of this clip whose middle picture is all but
+    the same as `still_hash`: the closest, when one is within `SAME_PICTURE`
+    bits.
+
+    Only a look the model itself gave counts (never a copy of one, so a
+    slow pan cannot walk away from its first shot a few bits at a time),
+    only one that is the shot's current look, and only under `key`: the
+    build and question this run asks with."""
+    found: Sequence[Look] = (
+        await db.scalars(
+            select(Look)
+            .where(
+                Look.asset_id == item.asset_id,
+                Look.ok.is_(True),
+                Look.current.is_(True),
+                Look.key == key,
+                Look.start_ms.is_not(None),
+                Look.still_hash.is_not(None),
+                Look.same_as.is_(None),
+            )
+            .order_by(Look.start_ms, Look.id)
+        )
+    ).all()
+    best: Look | None = None
+    best_distance = SAME_PICTURE
+    for look in found:
+        if (look.start_ms, look.end_ms) == item.span or not look.still_hash:
+            continue
+        try:
+            distance = hamming_distance(look.still_hash, still_hash)
+        except ValueError:
+            continue
+        if distance < best_distance:
+            best, best_distance = look, distance
+    return best
+
+
+def same_note(source: Look) -> str:
+    """What a copied look says of itself."""
+    return (
+        f"Shows the same picture as the shot at {_clock(source.start_ms or 0)}; its answer is used."
+    )
+
+
+def same_as_ms(look: Look) -> int | None:
+    """Where the shot whose answer `look` took starts; None for a look the
+    model gave."""
+    if look.same_as is None or not isinstance(look.answer, dict):
+        return None
+    source = look.answer.get("same_as")
+    start = source.get("start_ms") if isinstance(source, dict) else None
+    return start if isinstance(start, int) and not isinstance(start, bool) else None
+
+
+def _clock(ms: int) -> str:
+    seconds = ms // 1000
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+async def record_same(
+    db: AsyncSession,
+    item: Item,
+    source: Look,
+    *,
+    still_hash: str,
+    request_id: uuid.UUID | None,
+    now: datetime | None = None,
+) -> Look:
+    """`item` shows the same picture as the shot `source` is the look of:
+    that answer, as this span's one current look, without asking the model.
+
+    The caption, score and reason are the source's, and so is the build
+    that gave them; `same_as` and `note` say whose answer it is. Its tags
+    are listed but suggest nothing more: a tag is suggested for the clip,
+    and the source's look has done that. No seconds are kept, so the
+    estimate of the model's speed is made from answers it gave.
+
+    As in `record`, a span that is no longer one of the clip's items is
+    kept but not current."""
+    still_an_item = await _is_item(db, item)
+    await db.execute(
+        update(Look)
+        .where(*_on_span(item.asset_id, item.span), Look.current.is_(True))
+        .values(current=False)
+    )
+    said = source.answer if isinstance(source.answer, dict) else {}
+    look = Look(
+        asset_id=item.asset_id,
+        start_ms=item.start_ms,
+        end_ms=item.end_ms,
+        ok=True,
+        current=still_an_item,
+        score=source.score,
+        caption=source.caption,
+        reason=source.reason,
+        answer={
+            "caption": source.caption,
+            "score": source.score,
+            "reason": source.reason,
+            "tags": [
+                {**told, "outcome": OUTCOME_SAME_PICTURE}
+                for told in said.get("tags", [])
+                if isinstance(told, dict)
+            ],
+            "dropped": [],
+            "same_as": {"start_ms": source.start_ms, "end_ms": source.end_ms},
+        },
+        note=same_note(source),
+        key=source.key,
+        model=source.model,
+        model_revision=source.model_revision,
+        variant=source.variant,
+        runtime=source.runtime,
+        runtime_version=source.runtime_version,
+        prompt_version=source.prompt_version,
+        seconds=None,
+        demo=source.demo,
+        request_id=request_id,
+        still_hash=still_hash,
+        same_as=source.id,
+        created_at=_now(now),
     )
     db.add(look)
     await db.flush()

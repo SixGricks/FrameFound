@@ -24,6 +24,19 @@ versioning: [Semantic Versioning](https://semver.org/).
   before a worker is free. Each queue is now several Redis lists, one per
   priority step; the System page, the scanner's "is this queue busy" guard
   and the Looker's wait for copies count all of them.
+- **Fewer questions for the Looker.** A shot whose middle picture is all
+  but the same as a shot of the same clip the Looker has already looked at
+  takes that shot's caption, score and tags, and the model is not asked
+  again: a locked-off interview is one question, not one for every shot.
+  The copied look says whose answer it is ("Shows the same picture as the
+  shot at 0:00"), a finished review says how many shots were spared, and
+  the first shot's own look is always one the model gave. Only within one
+  clip, only under the same model and question, and never for a picture
+  with no detail (black, a blown-out sky). On by default; AI models →
+  **What the Looker does** → **Skip shots that show the same picture**
+  turns it off. Looks from before have no fingerprint, so nothing changes
+  for them until they are looked at again. Migration 0041 adds
+  `looks.still_hash`, `looks.same_as` and `look_requests.same_picture`.
 - **Cut points in the gaps between words.** Each transcript segment now
   keeps an in and an out point: a few frames before its first sound and a
   little after its last, never into the line beside it. They come from the
