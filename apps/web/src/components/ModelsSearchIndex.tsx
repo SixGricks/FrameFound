@@ -28,6 +28,7 @@ import {
   tryable,
   unreadableText,
   usingText,
+  wayBack,
   whenLabel,
 } from "@/lib/searchIndex";
 
@@ -109,6 +110,7 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
   }
 
   const using = state ? usingText(state) : null;
+  const back = state ? wayBack(state) : null;
 
   const whenChoice = (
     <label>
@@ -139,7 +141,7 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
           <strong>{using.text}</strong>
         </p>
       )}
-      {manage && state && !state.using_built_in && (
+      {manage && back && (
         <div className="models-save">
           <button
             type="button"
@@ -149,11 +151,9 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
               void doing(() => api.useBuiltInSearch(), "Search could not be switched back.")
             }
           >
-            Go back to the built-in model
+            {back.label}
           </button>
-          <span className="models-save-note faint">
-            At once. The index is kept and goes on taking new files.
-          </span>
+          <span className="models-save-note faint">{back.note}</span>
         </div>
       )}
       {state?.problem && (

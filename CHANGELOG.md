@@ -369,6 +369,10 @@ versioning: [Semantic Versioning](https://semver.org/).
   `using_built_in`, `using_problem`, and each index `in_use` and
   `not_ready`. Audit log: `local_models.search_switched`. No migration:
   the choice is one stored setting.
+- When the index search was switched to cannot be read (its model was
+  removed, say) and search has fallen back by itself, the page still
+  offers **Stay with the built-in model**, which forgets the switch.
+  Before, the choice could not be cleared and came back with the model.
 
 ### Added (2026-12-13) — December fixes, phase 2: a second search index, filled in the background
 - **AI models → Search → A second search index** (ADR-0028, the second of
