@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_scan import db  # noqa: F401 - fixture
 
@@ -544,3 +545,31 @@ def test_a_long_search_still_makes_a_reel() -> None:
     assert query.startswith(request.title.removesuffix("…")), "cut at a word, not mid-word"
     assert short_title("  Ledge   Rock  ") == "Ledge Rock"
     assert short_title("x" * 300) == "x" * (TITLE_MAX - 1) + "…"
+
+
+async def test_a_spoken_select_is_levelled_to_the_librarys_dialogue_loudness(
+    db: AsyncSession,  # noqa: F811
+) -> None:
+    """The sentence was recorded at -17 and the library mixes to -22: the
+    select's two sound tracks carry -5 dB, the drone shot beside it carries
+    nothing, and the answer says what was done (media/loudness.py)."""
+    shoot = await _shoot(db)
+    for segment in await db.scalars(select(TranscriptSegment)):
+        segment.loudness_lufs = -17.0
+    await db.commit()
+    result = await assemble(
+        db,
+        _request(
+            MAC,
+            MomentIn(id=str(shoot.interview), at_s=13.4, kind="speech"),
+            MomentIn(id=str(shoot.drone), at_s=30.0, kind="visual", reason="visual: mainline"),
+        ),
+    )
+    root = ET.fromstring(result.xml.split("\n", 2)[2])  # noqa: S314 - our own output
+    levelled = {
+        item.get("id"): item.findtext("./filter/effect/parameter/value")
+        for item in root.iter("clipitem")
+        if item.find("./filter") is not None
+    }
+    assert levelled == {"clipitem-a1-1": "0.56234", "clipitem-a2-1": "0.56234"}
+    assert "Dialogue levelled to -22 LUFS on 1 of 2 pieces (-5 dB)." in result.note

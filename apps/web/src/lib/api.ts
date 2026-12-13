@@ -111,6 +111,10 @@ export interface Library {
    *  them as hints, and known mis-hearings are put right in what it wrote.
    *  Absent from a server older than the glossary. */
   glossary?: GlossaryEntry[];
+  /** The loudness (LUFS) dialogue is brought to in built timelines, by a
+   *  level on each clip. null: clips play as recorded. Absent from a
+   *  server older than the setting. */
+  dialogue_lufs?: number | null;
 }
 
 /** One name in a library's glossary. */
@@ -152,6 +156,8 @@ export interface LibraryPatch {
   hot_folders?: string[];
   output_folder?: string;
   glossary?: GlossaryEntry[];
+  /** null turns the levelling off. */
+  dialogue_lufs?: number | null;
 }
 
 export interface AssetSummary {

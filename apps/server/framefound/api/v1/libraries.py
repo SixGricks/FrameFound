@@ -19,7 +19,7 @@ from framefound.auth import service as auth_service
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep, client_ip, require_admin
 from framefound.db.models import Asset, Library, PathMapping, Scan
 from framefound.local_models import availability
-from framefound.media import capture_time, glossary
+from framefound.media import capture_time, glossary, loudness
 from framefound.scanner import scan as scan_engine
 from framefound.scanner.paths import PathValidationError, relative_folder, validate_library_root
 from framefound.scanner.proxies import DEFAULT_PATTERN, ProxyPattern
@@ -151,6 +151,9 @@ class LibraryUpdate(BaseModel):
     # Used the next time a file is transcribed; existing transcripts change
     # only through `framefound ops glossary --apply`.
     glossary: list[dict[str, Any]] | None = None
+    # The loudness (LUFS) dialogue is brought to in built timelines, from
+    # -40 to -8. null turns the levelling off: clips play as recorded.
+    dialogue_lufs: float | None = None
 
     @model_validator(mode="after")
     def _no_null_where_there_is_no_none(self) -> "LibraryUpdate":
@@ -185,6 +188,8 @@ class LibraryUpdate(BaseModel):
         if self.glossary is not None:
             # BadGlossary is a ValueError: the reason becomes the 422.
             self.glossary = [entry.stored() for entry in glossary.checked(self.glossary)]
+        if self.dialogue_lufs is not None:
+            self.dialogue_lufs = loudness.check_target(self.dialogue_lufs)
         return self
 
 
@@ -212,6 +217,7 @@ class LibraryOut(BaseModel):
     hot_folders: list[str] = []
     output_folder: str | None = None
     glossary: list[dict[str, Any]] = []
+    dialogue_lufs: float | None = None
 
     model_config = {"from_attributes": True}
 

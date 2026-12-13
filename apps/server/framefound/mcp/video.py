@@ -928,6 +928,11 @@ def register(server: MCPServer) -> None:
         `client` defaults to the library most pieces come from; pass
         `record: false` for a throwaway draft.
 
+        A piece that is mostly speech gets a clip level that brings it to
+        its library's dialogue loudness (-22 LUFS unless the library says
+        otherwise); the answer says how many pieces and by how much. It is
+        an ordinary clip volume the editor can change.
+
         `parent` is the id of a cut this one revises: the new cut is kept
         beside it as the next version and neither is replaced. A local
         draft's id is in the review request about it (recent_cuts does not
@@ -1017,6 +1022,8 @@ def register(server: MCPServer) -> None:
         marker each. Pass the `profile` of the computer that will open it
         (path_profiles): without it every clip imports offline.
         order="captured" runs it by shooting date (year-end videos).
+        Spoken selects get a clip level that brings them to the library's
+        dialogue loudness, as build_rough_cut's pieces do.
 
         The XML is written to a file and the answer is short text: the path
         (and the path on the profile's computer), the counts and length,

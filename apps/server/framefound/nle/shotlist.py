@@ -798,6 +798,7 @@ async def record_cut(
     notes: Sequence[str] | None = None,
     parent: Cut | None = None,
     provenance: Mapping[str, str] | None = None,
+    gains: Sequence[float | None] | None = None,
 ) -> Cut:
     """Write a cut and its pieces, each with a snapshot of its window, and
     commit.
@@ -810,6 +811,8 @@ async def record_cut(
     (`Answer.provenance()`, plus `variant` when there is one); a name that
     is not a provenance column is refused rather than dropped.
     """
+    if gains is not None and len(gains) != len(pieces):
+        raise ValueError(f"{len(gains)} gains for {len(pieces)} pieces")
     if notes is not None and len(notes) != len(pieces):
         raise ValueError(f"{len(notes)} notes for {len(pieces)} pieces")
     unknown = sorted(set(provenance or {}) - set(PROVENANCE))
@@ -861,6 +864,7 @@ async def record_cut(
                 speed=speed,
                 shot=shot_snapshot(window, speed),
                 note=(notes[position] if notes is not None else "")[:NOTE_CHARS],
+                gain_db=gains[position] if gains is not None else None,
             )
         )
     await db.commit()

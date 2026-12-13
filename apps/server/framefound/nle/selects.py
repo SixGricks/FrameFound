@@ -22,7 +22,7 @@ does the fetching for the web UI, the panel and the MCP connector alike.
 """
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import pairwise
@@ -562,14 +562,17 @@ def build_selects_xml(
     sources: dict[str, Source],
     *,
     handles_s: float = DEFAULT_HANDLES_S,
+    gains: Sequence[float | None] | None = None,
 ) -> str:
     """The bin (each source once, a marker per moment) and the Selects
     sequence (each moment with its handles), in one FCP7 document. A
     merged moment is one piece of the sequence with a marker for each of
-    the moments in it, the same markers its clip has in the bin."""
+    the moments in it, the same markers its clip has in the bin. `gains`
+    is a level in decibels for each moment's piece, or None for no level."""
     clips: dict[str, Clip] = {}
     cuts: list[Cut] = []
-    for moment in moments:
+    for number, moment in enumerate(moments):
+        gain = gains[number] if gains is not None else None
         source = sources[moment.asset_id]
         markers = [
             Marker(
@@ -593,6 +596,6 @@ def build_selects_xml(
         out_s = moment.out_s + handles_s
         if end_of_clip:
             out_s = min(out_s, end_of_clip)
-        cuts.append(Cut(source.clip, in_s, out_s, markers=markers))
+        cuts.append(Cut(source.clip, in_s, out_s, markers=markers, gain_db=gain))
     label = f"{title.strip() or 'FrameFound'} selects"
     return build_project(label, label, list(clips.values()), label, cuts)

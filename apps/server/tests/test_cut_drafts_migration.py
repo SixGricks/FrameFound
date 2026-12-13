@@ -225,6 +225,13 @@ def modelled(table: str) -> dict[str, Any]:
     }
 
 
+def later_migrations(connection: sa.Connection) -> None:
+    """What migrations after 0036 add to the tables 0028 made, so a database
+    built from 0028's own code can be held against today's models: 0039's
+    level on each piece of a cut."""
+    connection.execute(sa.text("ALTER TABLE cut_pieces ADD COLUMN gain_db FLOAT"))
+
+
 def agrees_with_the_models(connection: sa.Connection) -> None:
     for table in TOUCHED:
         made, wanted = shape(connection, table), modelled(table)
@@ -282,6 +289,7 @@ def test_cuts_made_by_0028_are_kept_as_first_versions_that_count_as_before(
 ) -> None:
     with recorded.begin() as connection:
         run(connection, "upgrade")
+        later_migrations(connection)
         agrees_with_the_models(connection)
         cuts = {
             row["title"]: row
