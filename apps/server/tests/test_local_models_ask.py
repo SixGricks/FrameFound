@@ -1127,6 +1127,7 @@ def test_the_outside_world_is_handed_in_one_place(tmp_path: Path) -> None:
         "mlx-whisper",
         "faster-whisper",
         "onnx-search",
+        "kokoro-onnx",
     ]
     assert isinstance(deps.server, HttpModelServer)
     assert isinstance(deps.hub_for("not-a-real-token"), HttpHub)

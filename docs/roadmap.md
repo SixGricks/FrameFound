@@ -547,8 +547,50 @@ and the re-embed; then the switch and the setting).
   it, as for the processor's speech model.
 
 **Still to build in Phase 2:** the second index and the switch (ADR-0028
-steps 2 and 3), text to speech (DJ, 13 December: both belong to Phase 2),
-then the phase report, which needs the measurements from the Mac.
+steps 2 and 3), the rest of text to speech (below), then the phase
+report, which needs the measurements from the Mac.
+
+### 2026-12-13 — Built: the Speaker and one local voice (phase 2, part 14)
+
+The first of the four parts of ADR-0029.
+
+- A sixth kind, **Kokoro (ONNX Runtime)** (`local_models/kinds.py`,
+  `KokoroOnnx`), and a third role chosen on AI models → Speaker (model,
+  voice, speed), each with "Try it on a sample".
+- `ai/speaker.py` reads a script; the model runs in its own program
+  (`ai/kokoro_child.py`, started with the kind's Python), so its
+  libraries are not loaded into FrameFound. `ai/synthetic_wav.py` writes
+  and reads the mark in the WAV. A reading is a job in the local AI lane
+  (`speak`), gated by the memory budget.
+- The WAV goes to `<output folder>/Narration/` through the same writer as
+  timelines (`nle/output.py`), which never replaces a file and falls back
+  to the server's own folder when the share is away.
+- The `spoken_audio` table is the record of every generated file.
+
+- Kokoro was run here from the files on the kokoro-onnx project's GitHub
+  release: a 6.7 second sentence in 1.7 seconds, about 0.4 GB at its
+  peak, on a Linux build machine. **Not run on a Mac, and never through
+  the AI models page with a real download:** Hugging Face cannot be
+  reached from here, so the file layout of the ONNX build
+  (`onnx/model*.onnx`, `voices/*.bin`), its pipeline tag and its licence
+  field are from memory. Mac check 19 is where that is found out.
+- **For the operator to decide before it installs:** the maker `hexgrad`
+  (one person, not an organisation) and the converter `onnx-community`
+  have to be on the lists. Kokoro's program turns words into sounds with
+  eSpeak NG (through `phonemizer`), which is GPL-3.0: it is installed
+  beside FrameFound in the program's own environment and run as a
+  separate program, not built into FrameFound, and its licence does not
+  reach the audio it helps make. Only the American and British voices are
+  offered.
+- A reading in a library's output folder may be catalogued by a scan as a
+  sound file like any other; the catalogue does not yet show it as
+  synthetic. That, and the mark on timelines and exports, is the next
+  part.
+
+**Still to build for text to speech:** timeline placement and the mark on
+timelines, exports and the clip's page; the pronunciation list shared
+with the glossary; cloud voices under a budget; the listening test.
+Cloning only if a candidate passes the publisher rule.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

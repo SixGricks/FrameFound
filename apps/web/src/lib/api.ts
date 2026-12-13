@@ -1556,7 +1556,10 @@ export interface LocalModelTest {
   not_before: string | null;
   asked_at: string | null;
   finished_at: string | null;
-  kind: "picture" | "text" | "speech" | "search" | null;
+  kind: "picture" | "text" | "speech" | "search" | "speak" | null;
+  /** A Speaker model's Test only: the reading to listen to, and its voice. */
+  spoken_id?: string | null;
+  voice?: string | null;
   /** A try of speech to text only. */
   engine?: string | null;
   engine_reason?: string | null;
@@ -1693,6 +1696,8 @@ export interface LocalModelRuntime {
   speech?: boolean;
   /** It prepares pictures and words for search: compared under Search. */
   search?: boolean;
+  /** It reads text aloud: its models are chosen under Speaker. */
+  speaks?: boolean;
   supported: boolean;
   unsupported_reason: string | null;
   installed: string | null;
@@ -1807,6 +1812,55 @@ export interface SearchCompareResult {
 }
 
 /** What a comparison of search models would use, and the newest one. */
+/** One file the Speaker made. `synthetic` is always true. */
+export interface SpokenAudio {
+  id: string;
+  /** "narration" (in a library's output folder) or "sample" (a Test). */
+  purpose: string;
+  title: string;
+  library: string | null;
+  /** The file on the server. Admins only. */
+  path: string | null;
+  /** True when the library's folder could not be written. */
+  fallback: boolean;
+  voice: string;
+  voice_label: string;
+  voice_licence: string;
+  model: string;
+  engine: string;
+  /** The beginning of the script it was given. */
+  script: string;
+  speed: number;
+  audio_seconds: number;
+  seconds: number | null;
+  created_at: string;
+  synthetic: boolean;
+}
+
+/** The Speaker: what can read aloud, what is chosen, and what it has made. */
+export interface SpeakerState {
+  models: { id: string; name: string; licence: string }[];
+  model_id: string;
+  voice: string;
+  speed: number;
+  voices: { id: string; label: string }[];
+  /** Why nothing can be read now; null when a script can be. */
+  problem: string | null;
+  sample_script: string;
+  max_script: number;
+  spoken: SpokenAudio[];
+  /** Scripts waiting or being read, and the newest that failed. */
+  jobs: LocalModelJob[];
+}
+
+export interface SpeakAsk {
+  script: string;
+  library_id: string;
+  title?: string;
+  voice?: string;
+  speed?: number;
+}
+
 export interface SearchCompare {
   pictures: number;
   typed_tags: number;
@@ -4076,6 +4130,17 @@ export const api = {
         include_corrected: Boolean(ask.include_corrected),
         written_by: ask.written_by ?? null,
       }),
+    }),
+  speaker: () => request<SpeakerState>("/local-models/speaker"),
+  setSpeaker: (patch: { model_id?: string; voice?: string; speed?: number }) =>
+    request<SpeakerState>("/local-models/speaker/settings", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  speak: (ask: SpeakAsk) =>
+    request<LocalModelJob>("/local-models/speaker/speak", {
+      method: "POST",
+      body: JSON.stringify(ask),
     }),
   searchCompare: () => request<SearchCompare>("/local-models/search/compare"),
   compareSearch: () =>

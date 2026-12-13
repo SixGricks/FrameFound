@@ -50,6 +50,8 @@ from framefound.local_models.files import (
     ONNX_WEIGHTS,
     TEXT_NAMES,
     FilePlan,
+    is_speaker_weights,
+    is_voice,
     read_manifest,
 )
 from framefound.local_models.hub import FetchJson, HubError, RepoFile, RepoInfo
@@ -151,6 +153,11 @@ class RuntimeKind(Protocol):
     # and never started by the model server: FrameFound runs them itself
     # (ai/embeddings.py).
     search: bool
+    # True for a program that reads text aloud (the Speaker, ADR-0029). Its
+    # models are never given a Looker or Editor role and never started by
+    # the model server: FrameFound runs the program once for each script
+    # (ai/speaker.py).
+    speaks: bool
     # The weights formats it runs.
     weights: tuple[str, ...]
     # Installed with uv? The install only asks for uv when this says so.
@@ -293,6 +300,7 @@ class MlxVlm:
     demo = False
     speech = False
     search = False
+    speaks = False
     weights: tuple[str, ...] = (".safetensors",)
     needs_uv = True
     needs_compare = False
@@ -587,6 +595,7 @@ class LlamaCpp:
     demo = False
     speech = False
     search = False
+    speaks = False
     weights: tuple[str, ...] = (".gguf",)
     # It is a download FrameFound's own Python makes; uv plays no part.
     needs_uv = False
@@ -1151,6 +1160,163 @@ class OnnxSearch(FasterWhisper):
         raise RuntimeError(SEARCH_NOT_SERVED)
 
 
+SPEAKER_NOT_SERVED = (
+    "A model that reads text aloud is not started by the model server: FrameFound runs "
+    "it once for each script."
+)
+SPEAKER_PIPELINE = "text-to-speech"
+# The languages a voice's name begins with that are offered: American and
+# British English. The install is English only (the operator's answer,
+# December 2026), so the other voices are not downloaded.
+VOICE_LANGUAGES = {"a": "American", "b": "British"}
+_VOICE_KINDS = {"f": "female", "m": "male"}
+# The builds of one model, as their file names end, in the words of the page.
+_SPEAKER_BUILDS = {
+    "model": "Full precision",
+    "model_fp16": "Half precision",
+    "model_quantized": "8-bit",
+    "model_uint8": "8-bit (unsigned)",
+    "model_q8f16": "8-bit and half precision",
+    "model_uint8f16": "8-bit (unsigned) and half precision",
+    "model_q4": "4-bit",
+    "model_q4f16": "4-bit and half precision",
+}
+_SPEAKER_OPTIONAL = ("config.json", "tokenizer.json", "tokenizer_config.json")
+
+
+def is_speaker(info: RepoInfo) -> bool:
+    """Is this repository a model that reads text aloud?"""
+    return info.pipeline == SPEAKER_PIPELINE
+
+
+def voice_label(name: str) -> str | None:
+    """`af_heart` as the page shows it ("Heart, American, female"); None for
+    a voice in a language that is not offered."""
+    if len(name) < 4 or name[2] != "_" or name[0] not in VOICE_LANGUAGES:
+        return None
+    said = name[3:].replace("_", " ").title()
+    kind = _VOICE_KINDS.get(name[1])
+    return ", ".join(part for part in (said, VOICE_LANGUAGES[name[0]], kind) if part)
+
+
+class KokoroOnnx(MlxVlm):
+    """Kokoro, by ONNX Runtime: the Speaker's first local voice (ADR-0029).
+
+    Installed like MLX-VLM, in an environment of its own, from the package
+    index; it runs on the processor of a Mac or of the Docker install alike,
+    so there is one path to keep working. Like the speech-to-text programs
+    it has no server: `ai/speaker.py` runs its Python once for each script.
+
+    A model is one ONNX file and a folder of voices. The program is given
+    both as paths and can fetch nothing. Its text is turned into sounds by
+    eSpeak NG, which the package brings with it (GPL-3.0: it stays in this
+    program's own environment and is never part of FrameFound's).
+    """
+
+    name = "kokoro-onnx"
+    label = "Kokoro (ONNX Runtime)"
+    summary = (
+        "Reads a script aloud in a built-in voice, on the processor. Chosen under "
+        "Speaker. Everything it makes is marked as a synthetic voice."
+    )
+    speaks = True
+    weights: tuple[str, ...] = (ONNX_SUFFIX,)
+    version_hint = "0.6.1"
+    index = "https://pypi.org/pypi/kokoro-onnx/json"
+    package = "kokoro-onnx"
+    imports = "kokoro_onnx"
+
+    def supported_here(self, system: str, machine: str) -> str | None:
+        return None
+
+    def supports(self, info: RepoInfo, plan: FilePlan) -> Support:
+        takes = ("speak",)
+        variants = self._variants(plan)
+        if info.custom_code:
+            return Support(False, NEEDS_CODE, takes, variants)
+        if not is_speaker(info):
+            return Support(
+                False,
+                f"{self.label} is given models that read text aloud, and this page does "
+                "not say it is one.",
+                takes,
+                (),
+            )
+        if "kokoro" not in info.repo_id.casefold() and "kokoro" not in {
+            tag.casefold() for tag in info.tags
+        }:
+            return Support(
+                False,
+                "It reads text aloud, but it is not a Kokoro model, which is the only "
+                f"kind {self.label} runs.",
+                takes,
+                (),
+            )
+        if not any(is_speaker_weights(file.path) for file in plan.weights):
+            return Support(
+                False,
+                "It has no ONNX build (onnx/model.onnx). Look for an ONNX build of the "
+                "same model from an approved converter.",
+                takes,
+                (),
+            )
+        if not variants:
+            return Support(
+                False,
+                "It has no English voice beside the model (voices/af_heart.bin and the "
+                "like), so there is nothing to read in.",
+                takes,
+                (),
+            )
+        return Support(
+            True,
+            f"It reads text aloud and has an ONNX build; {self.label} runs those.",
+            takes,
+            variants,
+        )
+
+    def prefer(self, sized: Sequence[tuple[Variant, Fit]]) -> str:
+        # The full-precision build when it is there: the whole model is a
+        # few hundred megabytes, so nothing is gained by a smaller one.
+        ids = [variant.id for variant, _ in sized]
+        return "model" if "model" in ids else ids[0]
+
+    def _variants(self, plan: FilePlan) -> tuple[Variant, ...]:
+        """One build for each ONNX file, each with the English voices."""
+        voices = tuple(
+            file
+            for file in plan.keep
+            if is_voice(file) and voice_label(Path(file.path).stem) is not None
+        )
+        if not voices:
+            return ()
+        beside = {*_SPEAKER_OPTIONAL, *TEXT_NAMES}
+        shared = tuple(file for file in plan.keep if file.path in beside)
+        found = []
+        for file in plan.weights:
+            if not is_speaker_weights(file.path):
+                continue
+            stem = Path(file.path).stem
+            found.append(
+                Variant(
+                    id=stem,
+                    label=_SPEAKER_BUILDS.get(stem, stem),
+                    files=(*shared, *voices, file),
+                    weights_bytes=file.size,
+                )
+            )
+        found.sort(key=lambda variant: (variant.id != "model", -variant.weights_bytes, variant.id))
+        return tuple(found)
+
+    def serve(
+        self, folder: Path, model_dir: Path, variant: str, port: int, key: str, scratch: Path
+    ) -> Serve:
+        raise RuntimeError(SPEAKER_NOT_SERVED)
+
+    def owns(self, command_line: str, folder: Path) -> bool:
+        return "kokoro_child" in command_line and str(folder) in command_line
+
+
 # The names of the demo's stand-ins (`fake.DemoKind`, `fake.DemoGgufKind`),
 # which only `kinds()` in demo mode builds. A model row on one of them was
 # made by the demo: its files are a few kilobytes against the gigabytes
@@ -1180,6 +1346,7 @@ def kinds(settings: Settings | None = None) -> dict[str, RuntimeKind]:
             MlxWhisper.name: MlxWhisper(),
             FasterWhisper.name: FasterWhisper(),
             OnnxSearch.name: OnnxSearch(),
+            KokoroOnnx.name: KokoroOnnx(),
         }
     if mode == "demo":
         # Imported here, and built nowhere else: the stand-ins must not be

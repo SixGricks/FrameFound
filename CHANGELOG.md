@@ -269,6 +269,44 @@ versioning: [Semantic Versioning](https://semver.org/).
 - Not in this part: filling a second index and switching search to
   another model. `FRAMEFOUND_VISION_MODEL` is still read by nothing.
 
+### Added (2026-12-13) — December fixes, phase 2: the Speaker, and one local voice
+- **A third role, the Speaker** (ADR-0029, first of its four parts). A
+  script goes in and a WAV in a generated voice comes out, made on this
+  machine. Nothing is sent anywhere and no paid service is called.
+- **A sixth kind on the AI models page, Kokoro (ONNX Runtime)**
+  (`kokoro-onnx`). It takes ONNX builds of Kokoro-82M (Apache-2.0)
+  through the same makers, converters and blocked check and the same
+  licence check as every other model. Its program installs under Software
+  into its own environment. One `onnx/model*.onnx` file and the English
+  voice files (`voices/*.bin`, American and British) are downloaded; each
+  voice file is checked for its size and shape before it is kept.
+- **AI models → Speaker.** Choose the model, the voice and the speed.
+  **Try it on a sample** reads a short script and reports the time it
+  took and the memory it used, with the sound to listen to. **Read it
+  aloud** takes a script (up to 20,000 characters), a name and a library,
+  and writes `<output folder>/Narration/<name>.wav`. No file is replaced:
+  a second file of the same name becomes `<name> (2).wav`. If the
+  library's folder cannot be written, the file is kept on the FrameFound
+  server and the page says where.
+- **Every file is marked as a synthetic voice, and the mark cannot be
+  turned off.** In the WAV itself (its comment, software, artist and date
+  fields name the model, its build and the voice) and in FrameFound (a new
+  table, `spoken_audio`: engine, model and build, voice and its licence,
+  script, speed, date, who asked). The page lists what has been read with
+  a "Synthetic voice" badge beside each, and plays a file only while it
+  still carries its mark.
+- A reading waits for the memory budget in force like any other model.
+- API: `GET /local-models/speaker`, `PUT /local-models/speaker/settings`,
+  `POST /local-models/speaker/speak`, `GET
+  /local-models/speaker/spoken/{id}/audio`. Audit log:
+  `local_models.speaker_changed`, `local_models.spoke`, `speech.written`.
+  Migration `0043`.
+- Not in this part: placing a reading on a timeline and marking the
+  timeline and its exports; the pronunciation list; cloud voices under a
+  budget; the listening test; voice cloning. A reading written into a
+  library's output folder is not yet shown as synthetic on a clip's own
+  page if a scan catalogues it; that mark comes with the timeline part.
+
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.

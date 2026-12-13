@@ -63,6 +63,11 @@ class LocalModelsConfig:
     # The processor's model: the id of an installed faster-whisper
     # (CTranslate2) model, "" for the size named in framefound.env.
     speech_processor_model_id: str = ""
+    # The Speaker (ADR-0029): the id of an installed model that reads text
+    # aloud ("" for none), the voice inside it by name, and how fast it reads.
+    speaker_model_id: str = ""
+    speaker_voice: str = ""
+    speaker_speed: float = 1.0
 
     def lists(self) -> policy.PublisherLists:
         return policy.lists_of(self.makers, self.converters, self.blocked_added)

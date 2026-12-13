@@ -607,7 +607,7 @@ async def test_a_search_models_test_prepares_one_picture_and_one_sentence(
     await site.drain()
     async with site.factory() as db:
         job = (await db.execute(select(LocalAiJob).where(LocalAiJob.kind == "test"))).scalar_one()
-    assert job.state == "done", job.error
+    assert job.state == "done", job.message
     assert job.result["kind"] == "search" and "3 numbers each" in job.result["raw"]
     assert job.result["sample"]["filename"].endswith(".jpg")
     assert job.result["model"]["repo_id"] == SIGLIP

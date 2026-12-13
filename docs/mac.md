@@ -1122,6 +1122,31 @@ pictures, on **Manage → AI models**:
 
 Search itself still uses the 2021 model. Switching it is a later release.
 
+**The Speaker (text to speech).** A script goes in and a sound file in a
+generated voice comes out, made on this Mac. On **Manage → AI models**:
+
+1. **Approved publishers:** add the maker `hexgrad` (Kokoro's author, one
+   person) and the converter `onnx-community`, if you accept both.
+2. **Software that runs models:** press Install beside **Kokoro (ONNX
+   Runtime)**. It installs into its own environment, as MLX-VLM does.
+3. **Add a model:** `onnx-community/Kokoro-82M-v1.0-ONNX`. Check says
+   whether it has the files FrameFound reads (one `onnx/model*.onnx` and
+   the voices in `voices/`).
+4. **Speaker:** choose the model, a voice and a speed, and press **Try it
+   on a sample** to hear it and see the time and memory it took.
+5. Type or paste a script, name the file, choose the library and press
+   **Read it aloud**. The file is `Narration/<name>.wav` in that library's
+   output folder (`_framefound` at the top of the library unless you
+   changed it). Nothing is replaced: the same name again gives
+   `<name> (2).wav`.
+
+Every file made this way says "Synthetic voice" in its own metadata and
+in FrameFound, and that cannot be turned off. When a published video uses
+one, set YouTube's altered or synthetic content disclosure yourself:
+FrameFound does not publish and does not set it for you. Placing a
+reading on a timeline is a later release; for now, import the WAV into
+Premiere.
+
 ## Known limits
 
 - **Run on one Mac so far, and only in part** (the status note at the top

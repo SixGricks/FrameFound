@@ -32,6 +32,7 @@ from framefound.api.v1.search import router as search_router
 from framefound.api.v1.selects import router as selects_router
 from framefound.api.v1.showcase import router as showcase_router
 from framefound.api.v1.slideshows import router as slideshows_router
+from framefound.api.v1.speaker import router as speaker_router
 from framefound.api.v1.storage import router as storage_router
 from framefound.api.v1.system import router as system_router
 from framefound.api.v1.tags import router as tags_router
@@ -61,6 +62,7 @@ api_v1.include_router(showcase_router)
 api_v1.include_router(chat_router)
 api_v1.include_router(local_models_router)
 api_v1.include_router(local_models_compare_router)
+api_v1.include_router(speaker_router)
 api_v1.include_router(clip_looks_router)
 api_v1.include_router(listing_suggestions_router)
 api_v1.include_router(cuts_router)

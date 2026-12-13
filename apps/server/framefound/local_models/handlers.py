@@ -272,6 +272,8 @@ async def _tested(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
             return await _speech_tested(ctx, db, job, model)
         if kind is not None and kind.search:
             return await _search_tested(ctx, db, model)
+        if kind is not None and kind.speaks:
+            return await _speaker_tested(ctx, db, job, model)
         sample = await pick_sample(db, settings, model, _asset_id(job.payload))
         picture = sample.jpeg is not None
         schema: type[BaseModel] = TestLook if picture else TestText
@@ -333,6 +335,202 @@ async def _search_tested(ctx: JobContext, db: AsyncSession, model: LocalModel) -
     result["prompt_version"] = SEARCH_PROMPT_VERSION
     result["demo"] = False
     return result
+
+
+SPEAKER_PROMPT_VERSION = "speaker-1"
+
+
+async def _speaker_ready(ctx: JobContext, db: AsyncSession, model_id: str | None) -> Any:
+    """The Speaker's model, ready and inside the memory budget in force; else
+    the job waits for the overnight window or fails with the reason."""
+    from framefound.ai import speaker
+
+    config = await load_config(db)
+    found, problem = await speaker.ready(
+        db,
+        config,
+        ctx.deps.settings,
+        model_id=model_id,
+        known=ctx.deps.kinds,
+        system=ctx.deps.system or None,
+        machine=ctx.deps.machine or None,
+    )
+    if found is None:
+        raise Failed(problem or speaker.MODEL_GONE)
+    # It shares the Mac's memory with the Looker and the Editor.
+    decision = schedule.decide(
+        found.memory_gb, ctx.deps.now(), config.budgets(), paused=config.paused
+    )
+    if not decision.run:
+        if decision.why == "window":
+            raise NotNow("window", decision.message, decision.not_before)
+        raise Failed(decision.message)
+    return found, config
+
+
+async def _speaker_tested(
+    ctx: JobContext, db: AsyncSession, job: LocalAiJob, model: LocalModel
+) -> dict[str, Any]:
+    """A Speaker model's Test: it reads the sample script in the chosen voice
+    (or its first), and the time and memory are reported. The reading is
+    kept under FrameFound's data folder, marked and recorded as a synthetic
+    voice like any other, so it can be listened to on the page."""
+    from framefound.ai import speaker
+
+    settings = ctx.deps.settings
+    found, config = await _speaker_ready(ctx, db, str(model.id))
+    voice = found.voice(config.speaker_voice) or found.voice(speaker.DEFAULT_VOICE)
+    voice = voice or found.voices[0]
+    try:
+        spoken = await asyncio.to_thread(
+            speaker.speak,
+            found,
+            voice,
+            speaker.SAMPLE_SCRIPT,
+            scratch=settings.data_dir / "speaker" / "work",
+        )
+    except speaker.SpeakerFailed as err:
+        raise Failed(str(err)) from None
+
+    def keep() -> Path:
+        folder = speaker.samples_dir(settings)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{ctx.job_id}.wav"
+        path.write_bytes(spoken.wav)
+        return path
+
+    path = await asyncio.to_thread(keep)
+    row = speaker.record(
+        db,
+        found,
+        voice,
+        spoken,
+        script=speaker.SAMPLE_SCRIPT,
+        speed=1.0,
+        path=str(path),
+        purpose="sample",
+        title="Try it on a sample",
+        requested_by=job.requested_by,
+    )
+    await db.flush()
+    if spoken.peak_memory_gb:
+        await registry.note_memory(db, model.id, spoken.peak_memory_gb)
+    await db.commit()
+    measured = speaker.result(found, voice, spoken, row)
+    return {
+        "kind": "speak",
+        "sample": {
+            "asset_id": None,
+            "media_type": "audio",
+            "filename": path.name,
+            "label": f"The sample script, read by {voice.label}",
+        },
+        "answer": None,
+        "raw": speaker.SAMPLE_SCRIPT,
+        "structured_ok": True,
+        "seconds": spoken.seconds,
+        "load_seconds": spoken.load_seconds,
+        "memory_gb": spoken.peak_memory_gb,
+        "memory_source": "process" if spoken.peak_memory_gb is not None else None,
+        "audio_seconds": spoken.audio_seconds,
+        "spoken_id": measured["spoken_id"],
+        "voice": voice.id,
+        "attempts": 1,
+        "finish_reason": "stop",
+        "model": {"repo_id": model.repo_id, "revision_short": model.revision[:7]},
+        "runtime": model.runtime,
+        "runtime_version": found.engine.partition("/")[2] or None,
+        "prompt_version": SPEAKER_PROMPT_VERSION,
+        "demo": False,
+    }
+
+
+async def _spoke(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
+    """Read a script aloud and write the WAV into a library's output folder
+    (ai/speaker.py). The file is marked as a synthetic voice and recorded in
+    the catalogue in the same step; there is no way to make one without."""
+    from framefound.ai import speaker
+    from framefound.nle import output
+
+    settings = ctx.deps.settings
+    payload = job.payload if isinstance(job.payload, dict) else {}
+    try:
+        script = speaker.clean_script(str(payload.get("script") or ""))
+        library_id = uuid.UUID(str(payload.get("library_id")))
+    except speaker.SpeakerFailed as err:
+        raise Failed(str(err)) from None
+    except ValueError:
+        raise Failed("The library to write the file into was not given.") from None
+    title = str(payload.get("title") or "").strip() or "Narration"
+    async with ctx.factory() as db:
+        found, config = await _speaker_ready(ctx, db, None)
+        voice = found.voice(str(payload.get("voice") or config.speaker_voice))
+        if voice is None:
+            voice = found.voice(speaker.DEFAULT_VOICE) or found.voices[0]
+        try:
+            speed = speaker.clean_speed(payload.get("speed") or config.speaker_speed)
+        except speaker.SpeakerFailed as err:
+            raise Failed(str(err)) from None
+        await ctx.progress(phase="speaking", message=f"Reading the script in {voice.label}")
+        try:
+            spoken = await asyncio.to_thread(
+                speaker.speak,
+                found,
+                voice,
+                script,
+                speed,
+                scratch=settings.data_dir / "speaker" / "work",
+            )
+        except speaker.SpeakerFailed as err:
+            raise Failed(str(err)) from None
+        try:
+            written = await output.write_audio(
+                db,
+                library_id,
+                spoken.wav,
+                title=title,
+                actor=job.requested_by,
+                detail={"voice": voice.id, "model": found.name, "engine": found.engine},
+            )
+        except output.OutputError as err:
+            raise Failed(str(err)) from None
+        if written.path is None:
+            raise Failed(written.note)
+        row = speaker.record(
+            db,
+            found,
+            voice,
+            spoken,
+            script=script,
+            speed=speed,
+            path=written.path,
+            purpose="narration",
+            title=title,
+            library_id=library_id,
+            fallback=written.fallback,
+            requested_by=job.requested_by,
+        )
+        await db.flush()
+        if spoken.peak_memory_gb:
+            await registry.note_memory(db, found.id, spoken.peak_memory_gb)
+        await db.commit()
+        return {
+            "kind": "speak",
+            **speaker.result(found, voice, spoken, row),
+            "title": title,
+            "library": written.library,
+            "fallback": written.fallback,
+            "note": written.note,
+        }
+
+
+# Not `needs_model`: it runs the Speaker's own program, not the model server.
+register(
+    "speak",
+    _spoke,
+    needs_model=False,
+    title=lambda job: "Reading a script aloud",
+)
 
 
 SPEECH_PROMPT_VERSION = "speech-1"

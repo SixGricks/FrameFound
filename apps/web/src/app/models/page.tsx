@@ -34,6 +34,7 @@ import ModelsSpeechCompare from "@/components/ModelsSpeechCompare";
 import ModelsRoles from "@/components/ModelsRoles";
 import ModelsRuntimes from "@/components/ModelsRuntimes";
 import ModelsSharing from "@/components/ModelsSharing";
+import ModelsSpeaker from "@/components/ModelsSpeaker";
 import ModelsSpeech from "@/components/ModelsSpeech";
 import ModelsStart from "@/components/ModelsStart";
 import { ApiError, api, type LocalModelsOverview } from "@/lib/api";
@@ -319,6 +320,14 @@ export default function ModelsPage() {
         </div>
         {saidIn("search")}
         <ModelsSearchCompare overview={overview} />
+      </section>
+
+      <section id="speaker" className="secsection">
+        <div className="sectionhead">
+          <h2>Speaker</h2>
+        </div>
+        {saidIn("speaker")}
+        <ModelsSpeaker overview={overview} act={act} busy={busy} />
       </section>
 
       <section id="publishers" className="secsection">

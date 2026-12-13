@@ -1984,3 +1984,54 @@ class CutDraft(Base):
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class SpokenAudio(Base):
+    """One file the Speaker made: a script read aloud in a generated voice.
+
+    The row is the catalogue's half of the synthetic mark (ADR-0029): every
+    generated voice file has one, written with the file, saying which
+    program, model and voice made it and the script it was given. The file
+    carries the same mark in its own metadata (ai/synthetic_wav.py). There
+    is no column for "synthetic": being in this table is what it means, and
+    nothing here can turn it off.
+
+    Rows are history and are never deleted with a library or a user; a file
+    moved or removed by hand leaves its row.
+    """
+
+    __tablename__ = "spoken_audio"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # "narration": written to a library's output folder. "sample": a short
+    # reading from "Try it on a sample", kept under FrameFound's data folder.
+    purpose: Mapped[str] = mapped_column(String(12), default="narration")
+    title: Mapped[str] = mapped_column(String(200), default="")
+    library_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("libraries.id", ondelete="SET NULL"), default=None, index=True
+    )
+    # Where the file is, as the server spells it.
+    path: Mapped[str] = mapped_column(String(2048))
+    # True when a library's folder could not be written and the file is
+    # under FrameFound's own data folder instead.
+    fallback: Mapped[bool] = mapped_column(Boolean, default=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    # What made it: "kokoro-onnx/0.6.1", the model as `publisher/name`, its
+    # commit and build, and the voice by its name in the model.
+    engine: Mapped[str] = mapped_column(String(60))
+    model: Mapped[str] = mapped_column(String(200))
+    model_revision: Mapped[str] = mapped_column(String(64), default="")
+    variant: Mapped[str] = mapped_column(String(100), default="")
+    voice: Mapped[str] = mapped_column(String(100))
+    # The licence the voice is used under: a built-in voice's is its model's.
+    voice_licence: Mapped[str] = mapped_column(String(200), default="")
+    script: Mapped[str] = mapped_column(Text)
+    speed: Mapped[float] = mapped_column(Float, default=1.0)
+    audio_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    seconds: Mapped[float | None] = mapped_column(Float, default=None)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )

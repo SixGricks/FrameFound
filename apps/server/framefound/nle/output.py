@@ -520,7 +520,7 @@ def _take_back(part: Path | None, reserved: Path) -> tuple[str, ...]:
     return tuple(left)
 
 
-def _fill(reserved: Path, text: str) -> None:
+def _fill(reserved: Path, text: str | bytes) -> None:
     """Put `text` under the reserved name, whole or not at all.
 
     The text is written to a temporary name beside it and moved onto the
@@ -532,7 +532,13 @@ def _fill(reserved: Path, text: str) -> None:
     part = reserved.with_name(f".{reserved.stem}.{secrets.token_hex(4)}.part")
     mine = False  # whether the temporary file is this call's to take away
     try:
-        with open(part, "x", encoding="utf-8", newline="") as handle:
+        # A timeline is text; a sound file is bytes.
+        mode: dict[str, Any] = (
+            {"mode": "xb"}
+            if isinstance(text, bytes)
+            else {"mode": "x", "encoding": "utf-8", "newline": ""}
+        )
+        with open(part, **mode) as handle:
             mine = True
             handle.write(text)
             handle.flush()
@@ -551,14 +557,14 @@ def _fill(reserved: Path, text: str) -> None:
         raise short from exc
 
 
-def _create(folder: Path, name: str, text: str) -> Path:
+def _create(folder: Path, name: str, text: str | bytes) -> Path:
     """Write `text` to a new file called `name` in `folder`, or to the first
     free ` (2)`, ` (3)` of it. Two builds of one title at the same moment
     cannot both get the name, and nothing already there is ever written
     over."""
-    stem = name[:-4]
+    stem, suffix = name[:-4], name[-4:]
     for copy in range(1, MAX_COPIES + 1):
-        candidate = folder / (name if copy == 1 else f"{stem} ({copy}).xml")
+        candidate = folder / (name if copy == 1 else f"{stem} ({copy}){suffix}")
         if not _reserve(candidate):
             continue
         _fill(candidate, text)
@@ -566,7 +572,9 @@ def _create(folder: Path, name: str, text: str) -> Path:
     raise _TooManyCopies(errno.EEXIST, f"there are already {MAX_COPIES} files named like {name}")
 
 
-def _into_library(root: Path, relative: str, name: str, text: str, known_assets: int) -> Path:
+def _into_library(
+    root: Path, relative: str, name: str, text: str | bytes, known_assets: int
+) -> Path:
     """Write the file into a folder of a library, making the folders that
     are missing below the root, and never the root."""
     reason = unreachable_reason(root, known_assets)
@@ -598,7 +606,7 @@ def _into_library(root: Path, relative: str, name: str, text: str, known_assets:
     return _create(folder, name, text)
 
 
-def _into_data_dir(folder: Path, name: str, text: str) -> Path:
+def _into_data_dir(folder: Path, name: str, text: str | bytes) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     return _create(folder, name, text)
 
@@ -862,3 +870,92 @@ async def write(
     return Written(
         path=path, local_path=local_path, fallback=fallback, note=note, library=where.library
     )
+
+
+# --- sound the Speaker made ------------------------------------------------------
+
+# Below a library's output folder, so narration is not mixed in with timelines.
+NARRATION_FOLDER = "Narration"
+
+
+def audio_name(title: str) -> str:
+    """`title` as a file a share can hold, ending `.wav`."""
+    stem = title.strip()
+    if stem.lower().endswith(".wav"):
+        stem = stem[:-4]
+    stem = _plain_name(stem)
+    if not stem or _DEVICE_NAME.fullmatch(stem):
+        stem = "Narration"
+    return f"{stem}.wav"
+
+
+async def write_audio(
+    db: AsyncSession,
+    library_id: uuid.UUID,
+    data: bytes,
+    *,
+    title: str,
+    actor: uuid.UUID | None = None,
+    by: str = "",
+    detail: Mapping[str, Any] | None = None,
+) -> Written:
+    """Write a WAV the Speaker made into `Narration` under a library's output
+    folder, as a new file, by the same rules as a timeline: nothing is
+    written over, no half file takes the name, and a folder that cannot be
+    written sends the file to FrameFound's own data folder with a note.
+
+    Raises `OutputError` when the library does not exist. Never raises over
+    the disk: `path` is None when no file could be written anywhere.
+    """
+    where = await destination(db, None, library_id=library_id)
+    relative = _joined(where.relative, NARRATION_FOLDER) if where.relative else NARRATION_FOLDER
+    name = audio_name(title)
+    known = (
+        await db.execute(
+            select(func.count()).select_from(Asset).where(Asset.library_id == where.library_id)
+        )
+    ).scalar_one()
+    meant = _joined(where.root, relative)
+    fallback = False
+    try:
+        made = await asyncio.to_thread(
+            _into_library, Path(where.root), relative, name, data, int(known)
+        )
+        path = _joined(where.root, relative, made.name)
+        note = _taken(name, made.name)
+    except (OSError, PathValidationError) as exc:
+        why = _reason(exc)
+        kept = _data_folder(where.library)
+        try:
+            made = await asyncio.to_thread(_into_data_dir, kept, name, data)
+        except OSError as second:
+            log.warning("speech.not_written", meant=meant, why=why, by=by)
+            return Written(
+                path=None,
+                library=where.library,
+                note=f"Could not write to {meant} ({why}) or to FrameFound's own folder "
+                f"{kept} ({_reason(second)}), so no file was written.",
+            )
+        path, fallback = str(made), True
+        note = (
+            f"Could not write to {meant}: {why}. The file is kept on the FrameFound server "
+            f"instead, at {path}. Next: check that {meant} is there and that FrameFound "
+            "may write to it, then read the script again."
+        )
+    log.info("speech.written", path=path, bytes=len(data), fallback=fallback, by=by)
+    db.add(
+        AuditLog(
+            event="speech.written",
+            actor_user_id=actor,
+            detail={
+                "title": title,
+                "library": where.library,
+                "path": path,
+                "bytes": len(data),
+                "fallback": fallback,
+                "synthetic": True,
+                **(detail or {}),
+            },
+        )
+    )
+    return Written(path=path, fallback=fallback, note=note, library=where.library)
