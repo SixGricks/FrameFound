@@ -120,16 +120,16 @@ async def of_index(
     complete is not asked here."""
     if not index.dimensions:
         return NOT_FINISHED
-    if index.model_id is None:
-        return MODEL_GONE
-    model = await db.get(LocalModel, index.model_id)
+    from framefound.ai import search_index
+
+    # Read-only here: a model added again is joined to its index for good
+    # by the fill and the page (search_index.model_of); this only looks.
+    model = await search_index.model_of(db, index)
     if model is None:
         return MODEL_GONE
     where = await _folder(db, model, settings, known)
     if isinstance(where, str):
         return where
-    from framefound.ai import search_index
-
     return Space(index.id, search_index.name_of(index), index.dimensions, where)
 
 
@@ -144,6 +144,7 @@ async def current(db: AsyncSession, settings: Settings, known: Any = None) -> Sp
     """What search reads now."""
     raw = (await load_config(db)).search_index_id
     if not raw:
+        _keep_only(None)
         return built_in()
     index_id = chosen(raw)
     index = None if index_id is None else await db.get(SearchIndex, index_id)
@@ -153,7 +154,9 @@ async def current(db: AsyncSession, settings: Settings, known: Any = None) -> Sp
         return built_in(NOT_FINISHED)
     found = await of_index(db, index, settings, known)
     if isinstance(found, str):
+        _keep_only(None)
         return built_in(found)
+    _keep_only(found.index_id)
     return found
 
 
@@ -163,6 +166,20 @@ _lock = Lock()
 _providers: dict[uuid.UUID, embeddings.OnnxSearchProvider] = {}
 TEXT_VECTORS_KEPT = 256
 _text_vectors: OrderedDict[tuple[uuid.UUID, str, str], tuple[float, ...]] = OrderedDict()
+
+
+# A try holds its index's model for the length of one request.
+_trying: set[uuid.UUID] = set()
+
+
+def _keep_only(index_id: uuid.UUID | None) -> None:
+    """Search reads this index now (None: the built-in vectors): let go of
+    any other index's model this process still holds. The switch is made in
+    one process; the others find out here, at their next search."""
+    if not _providers:
+        return
+    for held in [one for one in _providers if one != index_id and one not in _trying]:
+        release(held)
 
 
 def release(index_id: uuid.UUID) -> None:

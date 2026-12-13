@@ -242,7 +242,11 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
                         )
                       }
                     >
-                      {index.complete ? "Go on" : "Go on filling"}
+                      {!index.complete
+                        ? "Go on filling"
+                        : index.state === "stopped"
+                          ? "Take new files again"
+                          : "Go on"}
                     </button>
                   </>
                 )}

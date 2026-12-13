@@ -27,7 +27,7 @@ from test_search_benchmark import ByColour, a_catalogue, with_siglip
 
 from framefound.ai import embeddings, search_benchmark, search_index
 from framefound.config import get_settings
-from framefound.db.models import Asset, Frame, FrameVector, LocalAiJob, SearchIndex
+from framefound.db.models import Asset, Frame, FrameVector, LocalAiJob, LocalModel, SearchIndex
 from framefound.local_models import jobs
 from framefound.processing import local_ai_tasks
 
@@ -325,6 +325,14 @@ async def test_removing_the_model_keeps_the_vectors_and_says_how_to_go_on(
     index = await started(site, model_id)
     await site.drain()
     async with site.factory() as db:
+        model = await db.get(LocalModel, uuid.UUID(model_id))
+        assert model is not None
+        kept = {
+            column.name: getattr(model, column.name)
+            for column in LocalModel.__table__.columns
+            if column.name != "id"
+        }
+        await db.delete(model)
         row = await db.get(SearchIndex, uuid.UUID(index["id"]))
         assert row is not None
         row.model_id = None  # as the foreign key leaves it when the model is removed
@@ -335,6 +343,55 @@ async def test_removing_the_model_keeps_the_vectors_and_says_how_to_go_on(
     assert answer.status_code == 409 and "has been removed" in answer.text
     async with site.factory() as db:
         assert await db.scalar(select(func.count()).select_from(FrameVector)) == 12
+        # The same build added again is a new row with a new id. The index
+        # is joined to it, or "add the same build again" could never work:
+        # a second index for that build is refused as already there.
+        again = LocalModel(**kept)
+        db.add(again)
+        await db.commit()
+        again_id = again.id
+    assert again_id != uuid.UUID(model_id)
+    assert (await shown(site))["model_installed"]
+    answer = await site.client.post(f"{INDEX}/{index['id']}/resume", json={"when": "now"})
+    assert answer.status_code == 202, answer.text
+    async with site.factory() as db:
+        row = await db.get(SearchIndex, uuid.UUID(index["id"]))
+        assert row is not None and row.model_id == again_id
+
+
+async def test_a_file_that_arrives_while_a_fill_is_finishing_is_not_lost(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A running fill may have looked for frames for the last time. A
+    top-up that trusted it to find the new ones left them out until the
+    next file arrived."""
+    await a_catalogue(site)
+    model_id = await with_siglip(site)
+    stand_in(monkeypatch)
+    monkeypatch.setattr(local_ai_tasks, "wake", lambda _settings=None: True)
+    index = await started(site, model_id)
+    subject = search_index.subject(uuid.UUID(index["id"]))
+
+    async def states() -> list[str]:
+        async with site.factory() as db:
+            found = await db.scalars(
+                select(LocalAiJob.state)
+                .where(LocalAiJob.kind == search_index.KIND, LocalAiJob.subject == subject)
+                .order_by(LocalAiJob.created_at)
+            )
+            return list(found.all())
+
+    async with site.factory() as db:
+        # Queued, not started: it will look when it runs. Nothing is added.
+        assert await search_index.top_up(db, get_settings()) == 0
+        job = await db.scalar(select(LocalAiJob).where(LocalAiJob.subject == subject))
+        assert job is not None
+        job.state = "running"
+        await db.commit()
+        # Running: one more is queued behind it, and only one.
+        assert await search_index.top_up(db, get_settings()) == 1
+        assert await search_index.top_up(db, get_settings()) == 0
+    assert await states() == ["running", "queued"]
 
 
 async def test_only_an_administrator_starts_or_stops_and_only_with_a_search_model(

@@ -1236,11 +1236,10 @@ async def _search_filled(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
             index = await db.get(SearchIndex, index_id)
             if index is None:
                 raise Failed(search_index.NO_SUCH_INDEX)
-            if index.model_id is None:
-                raise Failed(search_index.MODEL_REMOVED)
-            model = await db.get(LocalModel, index.model_id)
+            model = await search_index.model_of(db, index)
             if model is None:
                 raise Failed(search_index.MODEL_REMOVED)
+            await db.commit()
             who = await search_benchmark.entrants(
                 db, settings, now=ctx.deps.now(), known=ctx.deps.kinds
             )

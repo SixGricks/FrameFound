@@ -192,7 +192,7 @@ async def _index_out(
     if job is not None and (job.state in jobs.ACTIVE or job.state == "failed"):
         emails = await _emails(db, {job.requested_by} if job.requested_by else set())
         shown = _job_out(job, admin=admin, now=deps.now(), emails=emails)
-    installed = index.model_id is not None and await db.get(LocalModel, index.model_id) is not None
+    installed = await search_index.model_of(db, index) is not None
     return IndexOut(
         id=index.id,
         name=search_index.name_of(index),
@@ -390,7 +390,7 @@ async def resume_search_index(
 ) -> SearchIndexState:
     """Go on filling an index, now or tonight, from where it was."""
     index = await _found(db, index_id)
-    if index.model_id is None or await db.get(LocalModel, index.model_id) is None:
+    if await search_index.model_of(db, index) is None:
         raise HTTPException(409, search_index.MODEL_REMOVED)
     was = index.state
     index.state = search_index.FILLING
@@ -494,7 +494,7 @@ async def try_search_index(db: DbDep, deps: DepsDep, body: TryIn) -> TryOut:
         if space.index_id != using.index_id:
             # Its model is loaded into the server for this: held to the
             # memory budget in force like any other.
-            model = None if index.model_id is None else await db.get(LocalModel, index.model_id)
+            model = await search_index.model_of(db, index)
             config = await load_config(db)
             if model is not None:
                 fits = schedule.decide(
@@ -506,6 +506,9 @@ async def try_search_index(db: DbDep, deps: DepsDep, body: TryIn) -> TryOut:
         made, frames = counted.tried - counted.unreadable, counted.total
     before = _peak_rss_gb()
     started = time.perf_counter()
+    loaned = space.index_id is not None and space.index_id != using.index_id
+    if loaned and space.index_id is not None:
+        search_space._trying.add(space.index_id)
     try:
         try:
             await search_api._embed_query(words, space)
@@ -515,7 +518,8 @@ async def try_search_index(db: DbDep, deps: DepsDep, body: TryIn) -> TryOut:
         hits, status = await search_api._visual_search(db, words, None, TRY_HITS, None, space)
         done = time.perf_counter()
     finally:
-        if space.index_id is not None and space.index_id != using.index_id:
+        if loaned and space.index_id is not None:
+            search_space._trying.discard(space.index_id)
             search_space.release(space.index_id)
     if status == "indexing":
         raise HTTPException(409, NOTHING_YET)
