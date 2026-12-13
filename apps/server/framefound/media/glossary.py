@@ -247,6 +247,18 @@ def as_lines(glossary: list[Entry]) -> str:
     )
 
 
+_NEXT_SENTENCE = re.compile(r"""\s*(?:$|["'“‘(\[]?[A-Z0-9])""")
+
+
+def _ends_sentence(text: str, at: int) -> bool:
+    """Whether what follows `at` is the end of the text or the start of a
+    new sentence: a capital or a figure, after a space. A title before a
+    name ("St. Mary's") reads the same way and keeps its stop; an entry for
+    the whole name, which is taken first, is the way round that."""
+    rest = text[at:]
+    return not rest.strip() or (rest[:1].isspace() and bool(_NEXT_SENTENCE.match(rest)))
+
+
 def spoken(text: str, glossary: list[Entry]) -> tuple[str, list[Change]]:
     """`text` as the Speaker is to read it: every term that has a way of
     saying it replaced by that respelling. Whole words only, whatever their
@@ -272,6 +284,11 @@ def spoken(text: str, glossary: list[Entry]) -> tuple[str, list[Change]]:
     for start, end, said in taken:
         out.append(text[at:start])
         out.append(said)
+        # A name that ends in an abbreviation's full stop ("Co.") takes the
+        # stop with it. Where that stop also ended the sentence, it stays:
+        # how a name is said must not run two sentences together.
+        if text[start:end].endswith(".") and not said.endswith(".") and _ends_sentence(text, end):
+            out.append(".")
         changes.append(Change(heard=text[start:end], term=said))
         at = end
     out.append(text[at:])

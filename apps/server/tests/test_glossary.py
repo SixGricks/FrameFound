@@ -182,3 +182,26 @@ def test_spoken_replaces_whole_names_longest_first_and_leaves_the_rest() -> None
     assert [(c.heard, c.term) for c in changes] == [("Brian  Ley", "Bryan Lay"), ("LEY", "Lay")]
     assert glossary.spoken("Nothing here.", names) == ("Nothing here.", [])
     assert glossary.spoken("Ley", []) == ("Ley", [])
+
+
+def test_a_name_ending_in_a_full_stop_does_not_take_the_end_of_the_sentence_with_it() -> None:
+    names = glossary.from_lines("George E. Ley Co. | say: George E Lay Company\nSt. | say: Saint")
+    said = glossary.spoken(
+        "He works at George E. Ley Co. They built it. George E. Ley Co. built this too, "
+        "said George E. Ley Co.",
+        names,
+    )[0]
+    assert said == (
+        "He works at George E Lay Company. They built it. George E Lay Company built this "
+        "too, said George E Lay Company."
+    )
+    # Before a small letter the stop was the abbreviation's own and goes.
+    assert glossary.spoken("On St. mary's road.", names)[0] == "On Saint mary's road."
+    # Before a capital it cannot be told from the end of a sentence, and is
+    # kept. A title is given its way out by a longer entry, taken first.
+    assert glossary.spoken("On St. Mary's Road.", names)[0] == "On Saint. Mary's Road."
+    longer = glossary.from_lines("St. | say: Saint\nSt. Mary's | say: Saint Mary's")
+    assert glossary.spoken("On St. Mary's Road.", longer)[0] == "On Saint Mary's Road."
+    # A respelling that ends in its own stop is left alone.
+    stopped = glossary.from_lines("Co. | say: Company.")
+    assert glossary.spoken("The Co. They left.", stopped)[0] == "The Company. They left."

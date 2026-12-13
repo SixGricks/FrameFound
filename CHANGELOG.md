@@ -328,6 +328,9 @@ versioning: [Semantic Versioning](https://semver.org/).
 - The glossary API's entries gain an optional `say_as`; entries without
   one are stored and returned as they were, so existing callers and the
   MCP tools are unchanged. No migration.
+- A name that ends in an abbreviation's full stop ("George E. Ley Co.")
+  no longer takes the end of the sentence with it when it is respelled:
+  the stop is kept where a new sentence follows.
 - Not built yet: phoneme spellings (a respelling in letters is all a
   line holds), and a per-voice list. Whether "Lay" makes Kokoro say Ley
   right is for the ear on the Mac (Mac check 22).
