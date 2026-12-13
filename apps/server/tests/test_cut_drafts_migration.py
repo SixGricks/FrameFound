@@ -228,8 +228,9 @@ def modelled(table: str) -> dict[str, Any]:
 def later_migrations(connection: sa.Connection) -> None:
     """What migrations after 0036 add to the tables 0028 made, so a database
     built from 0028's own code can be held against today's models: 0039's
-    level on each piece of a cut."""
+    level on each piece of a cut, and 0045's reading under a cut."""
     connection.execute(sa.text("ALTER TABLE cut_pieces ADD COLUMN gain_db FLOAT"))
+    connection.execute(sa.text("ALTER TABLE cuts ADD COLUMN narration_id CHAR(32)"))
 
 
 def agrees_with_the_models(connection: sa.Connection) -> None:
