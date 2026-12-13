@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Mapping
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.config import get_settings
@@ -52,9 +52,10 @@ async def heard(
 
     `spans` gives, per asset, the stretch (seconds) that is about to be
     used; segments in it that have no loudness are measured and kept, in
-    one pass over the proxy's sound per asset. A failure to measure or to
-    keep is logged and the segments come back unmeasured: a timeline is
-    still built, at the levels the clips were recorded at.
+    one pass over the proxy's sound per asset. A failure to measure is
+    logged and the segments come back unmeasured: a timeline is still
+    built, at the levels the clips were recorded at. A failure to keep a
+    measurement loses only the keeping.
     """
     if not spans:
         return {}
@@ -70,7 +71,7 @@ async def heard(
     for asset_id, seg in rows:
         by_asset.setdefault(asset_id, []).append(seg)
 
-    changed = False
+    measured: dict[uuid.UUID, float] = {}  # segment id -> its loudness
     for asset_id, segments in by_asset.items():
         if not measure:
             break
@@ -94,22 +95,39 @@ async def heard(
         for seg in missing:
             level = loudness.of_span(meter, seg.start_ms / 1000, seg.end_ms / 1000)
             if level is not None:
-                seg.loudness_lufs = level
-                changed = True
+                measured[seg.id] = level
         log.info("loudness.measured", asset_id=str(asset_id), segments=len(missing))
-    if changed:
-        try:
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            log.warning("loudness.not_kept", exc_info=True)
-    return {
+    found = {
         asset_id: [
-            loudness.Heard(seg.start_ms / 1000, seg.end_ms / 1000, seg.loudness_lufs)
+            loudness.Heard(
+                seg.start_ms / 1000, seg.end_ms / 1000, measured.get(seg.id, seg.loudness_lufs)
+            )
             for seg in segments
         ]
         for asset_id, segments in by_asset.items()
     }
+    if measured:
+        await _keep(db, measured)
+    return found
+
+
+async def _keep(db: AsyncSession, measured: Mapping[uuid.UUID, float]) -> None:
+    """Write the measurements in a session of their own, on the caller's
+    database. The caller's session is left exactly as it was: nothing of
+    its own is committed early, and a write that fails (a lock, a full
+    disk) rolls back only this one, where a rollback of the caller's would
+    expire every row it holds and stop the timeline being built."""
+    try:
+        async with AsyncSession(db.bind, expire_on_commit=False) as own:
+            for segment_id, level in measured.items():
+                await own.execute(
+                    update(TranscriptSegment)
+                    .where(TranscriptSegment.id == segment_id)
+                    .values(loudness_lufs=level)
+                )
+            await own.commit()
+    except Exception:
+        log.warning("loudness.not_kept", segments=len(measured), exc_info=True)
 
 
 async def measure_transcript(db: AsyncSession, asset_id: uuid.UUID) -> int:

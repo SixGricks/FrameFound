@@ -1072,6 +1072,11 @@ class CutPiece(Base):
     # downloaded again with its markers and shown with a reason per shot.
     # Model text when a local model drafted it: shown only as text.
     note: Mapped[str] = mapped_column(String(500), default="")
+    # The level its sound was given when the cut was built, in decibels
+    # (media/loudness.py). None: no level, which is every piece of a cut
+    # older than the measure. Kept so a cut downloaded again has the mix it
+    # was built with, whatever its library's dialogue level is by then.
+    gain_db: Mapped[float | None] = mapped_column(Float, default=None)
 
     cut: Mapped[Cut] = relationship(back_populates="pieces")
 

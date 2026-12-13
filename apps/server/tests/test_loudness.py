@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from framefound.config import get_settings
 from framefound.db.base import Base
-from framefound.db.models import Asset, Library, Transcript, TranscriptSegment
+from framefound.db.models import Asset, CutPiece, Library, Transcript, TranscriptSegment
 from framefound.media import loudness
 from framefound.nle import fcp7, levels, roughcut
 from framefound.nle import selects as nle
@@ -373,6 +373,58 @@ async def test_a_whole_transcript_is_measured_after_it_is_written(env: dict[str,
     async with env["factory"]() as db:
         assert await levels.measure_transcript(db, ids["MVI_5249.MP4"]) == 2
     assert (await _stored(env))[1] == pytest.approx(-35.0, abs=0.5)
+
+
+async def test_a_cut_from_history_keeps_the_levels_it_was_built_with(env: dict[str, Any]) -> None:
+    """Downloaded again after the library's dialogue level changed (or was
+    switched off), a recorded cut has the mix it was built with; and a cut
+    recorded before levels existed is not levelled by being downloaded."""
+    ids = env["ids"]
+    bite = [CutIn(id=str(ids["MVI_5249.MP4"]), in_s=0.5, out_s=5.5)]
+    async with env["factory"]() as db:
+        built = await roughcut.build_rough_cut(db, "Ley", bite)
+        assert built.recorded and built.cut_id
+        library = await db.get(Library, env["library_id"])
+        assert library is not None
+        library.dialogue_lufs = -16.0
+        await db.commit()
+        again = await roughcut.rebuild(db, await roughcut.find_cut(db, built.cut_id), profile=None)
+        assert _levels_written(again.cut.xml) == _levels_written(built.xml) != {}
+        assert "as they were when the cut was built" in again.cut.note
+
+        # A cut from before the measure: its pieces carry no level.
+        for piece in await db.scalars(select(CutPiece)):
+            piece.gain_db = None
+        await db.commit()
+        old = await roughcut.rebuild(db, await roughcut.find_cut(db, built.cut_id), profile=None)
+    assert not _levels_written(old.cut.xml)
+    assert "levels" not in old.cut.note
+
+
+async def test_a_measurement_that_cannot_be_kept_still_levels_the_cut(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catalogue refuses the write (a lock, a full disk). The builder's
+    own session is untouched, where rolling it back would expire every row
+    it holds, and the timeline is built with the level just measured."""
+    ids = env["ids"]
+
+    def measured(*_: object) -> list[loudness.Reading]:
+        return [loudness.Reading(round(6.5 + n / 10, 1), -30.0) for n in range(4, 51)]
+
+    monkeypatch.setattr(levels, "_meter", measured)
+
+    async def refused(*_: object, **__: object) -> None:
+        raise RuntimeError("database is locked")
+
+    with monkeypatch.context() as during:
+        during.setattr(levels.AsyncSession, "commit", refused)
+        async with env["factory"]() as db:
+            cut = await roughcut.build_rough_cut(
+                db, "Ley", [CutIn(id=str(ids["MVI_5249.MP4"]), in_s=6.5, out_s=11.5)], record=False
+            )
+    assert _levels_written(cut.xml) == {"clipitem-a1-1": "2.51189", "clipitem-a2-1": "2.51189"}
+    assert await _stored(env) == [-18.0, None]
 
 
 def test_the_answer_says_how_many_pieces_were_levelled_and_by_how_much() -> None:

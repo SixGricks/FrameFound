@@ -18,6 +18,7 @@ NAME = "0039_loudness.py"
 NEW_COLUMNS = {
     "libraries": {"dialogue_lufs"},
     "transcript_segments": {"loudness_lufs"},
+    "cut_pieces": {"gain_db"},
 }
 
 

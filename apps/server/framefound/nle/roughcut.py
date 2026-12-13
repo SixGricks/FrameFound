@@ -217,6 +217,7 @@ async def build_rough_cut(
     provenance: Mapping[str, str] | None = None,
     sequence_fps: float | None = None,
     must_record: bool = False,
+    levels_given: Sequence[float | None] | None = None,
 ) -> RoughCut:
     """Lay `cuts` end to end into an FCP7 XML sequence and, with `record`,
     write it into cut history in the session given (which this commits).
@@ -263,8 +264,7 @@ async def build_rough_cut(
             assets[cut.id] = await find_asset(db, cut.id)
 
     # How loud the speech in each video piece is, measured now where it
-    # never was: before anything else is pending in this session, because
-    # keeping a measurement commits it.
+    # never was (nle/levels.py keeps a measurement in a session of its own).
     spans: dict[uuid.UUID, tuple[float, float]] = {}
     for cut in cuts:
         asset = assets[cut.id]
@@ -274,13 +274,17 @@ async def build_rough_cut(
         last = cut.out_s if cut.out_s is not None else float("inf")
         first, end = spans.get(asset.id, (cut.in_s, last))
         spans[asset.id] = (min(first, cut.in_s), max(end, last))
-    heard = await levels.heard(db, spans)
+    if levels_given is not None and len(levels_given) != len(cuts):
+        raise ValueError(f"{len(levels_given)} levels for {len(cuts)} cuts")
+    # A cut out of history comes with the levels it was built with: nothing
+    # is measured, and the library's level today does not change its mix.
+    heard = await levels.heard(db, spans) if levels_given is None else {}
     gains: list[float | None] = []
     targets: set[float] = set()
 
     built: list[fcp7.Cut] = []
     unmapped: list[str] = []
-    for cut, note in zip(cuts, notes, strict=True):
+    for number, (cut, note) in enumerate(zip(cuts, notes, strict=True)):
         asset = assets[cut.id]
         if asset.media_type == "audio":
             raise CutError(f"{asset.filename} is audio; a rough cut takes video and photos")
@@ -319,7 +323,12 @@ async def build_rough_cut(
                 + (f"; the clip is {end_s:g}s long" if end_s else "")
             )
         target = getattr(libraries.get(asset.library_id), "dialogue_lufs", None)
-        gain = loudness.gain_db(loudness.of_piece(heard.get(asset.id, []), cut.in_s, out_s), target)
+        if levels_given is not None:
+            gain = levels_given[number] if has_audio(asset) else None
+        else:
+            gain = loudness.gain_db(
+                loudness.of_piece(heard.get(asset.id, []), cut.in_s, out_s), target
+            )
         if gain is not None and target is not None:
             targets.add(target)
         gains.append(gain)
@@ -347,6 +356,7 @@ async def build_rough_cut(
                 source=source,
                 # Kept so the cut can be downloaded again with its markers.
                 notes=notes,
+                gains=gains,
                 parent=revises,
                 provenance=provenance,
             )
@@ -369,7 +379,10 @@ async def build_rough_cut(
             log.warning("mcp.cut_not_recorded", exc_info=True)
     safe = "".join(ch if ch.isalnum() or ch in " -_" else "-" for ch in title).strip()
     note = f"{len(built)} cuts, {total:.1f}s."
-    note += levels.summary(gains, targets)
+    if levels_given is None:
+        note += levels.summary(gains, targets)
+    elif any(gain is not None for gain in gains):
+        note += " Dialogue levels are as they were when the cut was built."
     if unmapped:
         note += (
             f" {len(unmapped)} file(s) have no path for "
@@ -446,6 +459,7 @@ async def rebuild(db: AsyncSession, cut: Cut, *, profile: str | None) -> Rebuilt
         assets = {asset.id: asset for asset in found}
 
     cuts: list[CutIn] = []
+    kept: list[float | None] = []
     spans: list[tuple[float | None, float]] = []
     missing: list[str] = []
     offline: list[str] = []
@@ -463,6 +477,7 @@ async def rebuild(db: AsyncSession, cut: Cut, *, profile: str | None) -> Rebuilt
         # A photograph was recorded as held from 0 for its length, which
         # is how build_rough_cut reads a hold back.
         cuts.append(CutIn(id=str(asset.id), in_s=in_s, out_s=out_s, note=piece.note))
+        kept.append(piece.gain_db)
         spans.append((asset.fps if asset.media_type == "video" else None, out_s - in_s))
     if not cuts:
         raise NothingToSend(NOTHING_TO_SEND)
@@ -473,5 +488,6 @@ async def rebuild(db: AsyncSession, cut: Cut, *, profile: str | None) -> Rebuilt
         profile=profile,
         record=False,
         sequence_fps=majority_rate(spans),
+        levels_given=kept,
     )
     return Rebuilt(cut=built, missing=missing, offline=offline)

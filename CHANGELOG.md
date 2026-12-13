@@ -33,8 +33,11 @@ versioning: [Semantic Versioning](https://semver.org/).
   **Dialogue level**, where an empty box turns it off). The level is an
   ordinary clip volume in Premiere, at most +12 dB, and the tool's answer
   says how many pieces were levelled and by how much. B-roll and photos get
-  no level. Migration 0039 adds `transcript_segments.loudness_lufs` and
-  `libraries.dialogue_lufs`; nothing existing is rewritten.
+  no level. A recorded cut keeps each piece's level, so downloading it
+  again from cut history gives the mix it was built with, and a cut
+  recorded before this stays unlevelled. Migration 0039 adds
+  `transcript_segments.loudness_lufs`, `libraries.dialogue_lufs` and
+  `cut_pieces.gain_db`; nothing existing is rewritten.
 - **Redo transcripts with the model now chosen (ADR-0027).** Manage → AI
   models → Speech to text has "Redo transcripts with this model". **See
   what would be redone** counts the clips whose transcript was written by
