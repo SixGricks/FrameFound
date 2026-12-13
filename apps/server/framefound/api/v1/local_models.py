@@ -42,7 +42,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framefound.ai import speech_engine, speech_redo
+from framefound.ai import speech_benchmark, speech_engine, speech_redo
 from framefound.auth import service as auth_service
 from framefound.auth.crypto import SecretUnavailable
 from framefound.auth.deps import CurrentUser, DbDep, client_ip, require_admin
@@ -137,6 +137,7 @@ NO_SUCH_SPEECH_MODEL = "That model is not in the list any more."
 SPEECH_TRY_WAITING = "A try of speech to text is already waiting."
 SPEECH_SUBJECT = "speech to text"
 REDO_RUNNING = "Transcripts are already being redone. Cancel that run first."
+COMPARE_WAITING = "A comparison of speech to text is already waiting or running."
 NOTHING_TO_REDO = "No transcript would be redone: none was written by another model."
 NO_SUCH_LIBRARY = "That library is no longer there."
 REDO_CHANGED = (
@@ -464,6 +465,34 @@ class SpeechOut(_Out):
     redo: JobOut | None = None
     # What that run ended with: how many were redone, how many could not be.
     redo_result: dict[str, Any] | None = None
+    # The newest comparison on the hand-corrected clips, and its table.
+    compare: JobOut | None = None
+    compare_result: dict[str, Any] | None = None
+
+
+class CompareClip(_Out):
+    asset_id: uuid.UUID
+    filename: str
+    words: int
+    audio_seconds: float
+    # The engine whose words the corrected transcript began as.
+    written_by: str
+
+
+class CompareEngine(_Out):
+    name: str
+    # Why it cannot be compared now; None when it can.
+    left_out: str | None
+
+
+class ComparePreview(_Out):
+    """What "Compare on your corrected clips" would listen to, and with what."""
+
+    clips: list[CompareClip]
+    engines: list[CompareEngine]
+    listen_seconds: int
+    # Why nothing can be compared; None when something can.
+    problem: str | None
 
 
 class RedoLibrary(_Out):
@@ -1603,13 +1632,27 @@ async def _speech_out(db: AsyncSession, deps: Deps, *, admin: bool, now: datetim
         .limit(1)
         .execution_options(populate_existing=True)
     )
-    emails = await _emails(db, {redo.requested_by} if redo and redo.requested_by else set())
+    compare = await db.scalar(
+        select(LocalAiJob)
+        .where(LocalAiJob.kind == speech_benchmark.KIND)
+        .order_by(LocalAiJob.created_at.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    asked = {job.requested_by for job in (redo, compare) if job and job.requested_by}
+    emails = await _emails(db, asked)
     return SpeechOut(
         engine=choice.engine,
         reason=choice.reason,
         test=None if newest is None else shown_test(newest, admin=admin, now=now),
         redo=None if redo is None else _job_out(redo, admin=admin, now=now, emails=emails),
         redo_result=redo.result if redo is not None and isinstance(redo.result, dict) else None,
+        compare=(
+            None if compare is None else _job_out(compare, admin=admin, now=now, emails=emails)
+        ),
+        compare_result=(
+            compare.result if compare is not None and isinstance(compare.result, dict) else None
+        ),
     )
 
 
@@ -2674,6 +2717,79 @@ async def try_speech(request: Request, user: CurrentUser, db: DbDep, deps: Chang
     if shown is None:
         raise HTTPException(404, NO_SUCH_JOB)
     return shown_test(shown, admin=True, now=deps.now())
+
+
+async def _compare_preview(db: AsyncSession, deps: Deps) -> ComparePreview:
+    found = await speech_benchmark.clips(db, deps.settings)
+    who = await speech_benchmark.entrants(
+        db,
+        deps.settings,
+        now=deps.now(),
+        known=deps.kinds,
+        system=deps.system or None,
+        machine=deps.machine or None,
+    )
+    return ComparePreview(
+        clips=[
+            CompareClip(
+                asset_id=clip.asset_id,
+                filename=clip.filename,
+                words=len(speech_benchmark.words(clip.reference)),
+                audio_seconds=clip.seconds,
+                written_by=clip.written_by,
+            )
+            for clip in found
+        ],
+        engines=[CompareEngine(name=one.name, left_out=one.left_out) for one in who],
+        listen_seconds=speech_benchmark.LISTEN_S,
+        problem=None if found else speech_benchmark.NO_CLIPS,
+    )
+
+
+@router.get("/speech/compare", response_model=ComparePreview)
+async def compare_preview(_user: CurrentUser, db: DbDep, deps: DepsDep) -> ComparePreview:
+    """What a comparison would use: the newest clips with a hand-corrected
+    transcript whose proxy is on this machine, and every engine this install
+    can run now (one that cannot is listed with the reason). Changes nothing."""
+    return await _compare_preview(db, deps)
+
+
+@router.post(
+    "/speech/compare", response_model=JobOut, status_code=202, dependencies=[require_admin]
+)
+async def compare_speech(request: Request, user: CurrentUser, db: DbDep, deps: Changing) -> JobOut:
+    """Compare speech-to-text engines on the hand-corrected clips: each one
+    listens to the first ten minutes of each clip and is scored against the
+    corrected words, with its speed and the most memory it held. Nothing is
+    written to the catalogue; the table is the job's result."""
+    preview = await _compare_preview(db, deps)
+    if preview.problem is not None:
+        raise HTTPException(409, preview.problem)
+    try:
+        job = await jobs.create(
+            db, speech_benchmark.KIND, subject=speech_benchmark.SUBJECT, priority=5, user_id=user.id
+        )
+    except jobs.JobRefused:
+        raise HTTPException(409, COMPARE_WAITING) from None
+    job_id = job.id
+    await db.commit()
+    if not await _wake(deps.settings):
+        await db.execute(delete(LocalAiJob).where(LocalAiJob.id == job_id))
+        await db.commit()
+        raise HTTPException(503, QUEUE_DOWN)
+    await auth_service.audit(
+        db,
+        "local_models.speech_compared",
+        actor_user_id=user.id,
+        ip=client_ip(request),
+        detail={"clips": len(preview.clips), "engines": len(preview.engines)},
+    )
+    await db.commit()
+    shown = await db.get(LocalAiJob, job_id, populate_existing=True)
+    if shown is None:
+        raise HTTPException(404, NO_SUCH_JOB)
+    emails = await _emails(db, {user.id})
+    return _job_out(shown, admin=True, now=deps.now(), emails=emails)
 
 
 @router.get("/speech/redo", response_model=RedoReport)

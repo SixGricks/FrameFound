@@ -1,0 +1,423 @@
+"""Speech-to-text engines compared on the operator's own clips.
+
+The reference is a transcript somebody corrected by hand
+(`transcripts.corrected_at`): up to three of the newest such clips whose
+proxy is on this machine. Each engine this install can run listens to the
+first ten minutes of each clip, exactly as ingest would give it the file
+(the library's glossary as hints, then the glossary's corrections), and is
+scored against the hand-corrected words for those ten minutes:
+
+    word error rate = (substituted + left out + added) / words in the reference
+
+beside how fast it was (seconds of sound per second of work) and the most
+memory it held. Nothing is written to the catalogue.
+
+Two things the figures cannot say for themselves, and the page says them:
+
+- A transcript counts as corrected once any word of it was. The words nobody
+  touched are still the words of the engine that first wrote it, so that
+  engine starts ahead. The fair reference is one read through against the
+  sound.
+- Words are compared without case or punctuation, and nothing else is
+  evened out: "10" and "ten" are different words.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import tempfile
+import unicodedata
+import uuid
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framefound.ai import speech_engine, speech_sample
+from framefound.config import Settings
+from framefound.db.models import Asset, Library, LocalModel, Transcript, TranscriptSegment
+from framefound.local_models import availability, registry, schedule
+from framefound.local_models.kinds import MlxWhisper, RuntimeKind
+from framefound.local_models.settings_store import load_config
+from framefound.media import glossary
+from framefound.processing import ffmpeg, shots
+
+KIND = "speech_compare"
+SUBJECT = "speech to text on your corrected clips"
+MOST_CLIPS = 3
+# How much of each clip is listened to: long enough to mean something,
+# short enough that the processor finishes three clips in an evening.
+LISTEN_S = 600
+# Fewer reference words than this is not a measurement.
+FEWEST_WORDS = 30
+# How many of an engine's commonest mistakes the result keeps.
+MISSES_KEPT = 12
+# Newest corrected clips looked through for ones whose proxy is here.
+_CANDIDATES = 30
+
+NO_CLIPS = (
+    "No clip with a hand-corrected transcript has a proxy on this machine. Correct a "
+    "transcript (ask Claude to, or use the transcript's own page), then compare."
+)
+PROCESSOR = "The processor (faster-whisper)"
+
+_WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*", re.UNICODE)
+
+
+# --- scoring --------------------------------------------------------------------------
+
+
+def words(text: str) -> list[str]:
+    """`text` as the words that are compared: lower case, no punctuation,
+    an apostrophe kept inside a word ("don't"), accents as written."""
+    plain = unicodedata.normalize("NFKC", text).lower().replace("’", "'")
+    return _WORD.findall(plain)
+
+
+@dataclass(frozen=True)
+class Score:
+    """One engine against one reference."""
+
+    words: int  # in the reference
+    substituted: int
+    left_out: int
+    added: int
+    # (reference word, what was written or "" when it was left out), commonest first.
+    misses: tuple[tuple[str, str, int], ...] = ()
+
+    @property
+    def errors(self) -> int:
+        return self.substituted + self.left_out + self.added
+
+    @property
+    def rate(self) -> float | None:
+        """The word error rate, 0 to 1 and beyond (an engine that adds a
+        great deal can exceed 1); None with no reference words."""
+        return self.errors / self.words if self.words else None
+
+
+def score(reference: str, heard: str) -> Score:
+    """`heard` against `reference`, word by word (the least edits that turn
+    one into the other)."""
+    ref, hyp = words(reference), words(heard)
+    rows, cols = len(ref) + 1, len(hyp) + 1
+    # One byte a cell says which way the cheapest path came: 0 a match or a
+    # substitution (diagonal), 1 a word left out (up), 2 a word added (left).
+    came = [bytearray(cols) for _ in range(rows)]
+    before = list(range(cols))
+    for col in range(1, cols):
+        came[0][col] = 2
+    for row in range(1, rows):
+        here = [row] + [0] * (cols - 1)
+        came[row][0] = 1
+        word = ref[row - 1]
+        for col in range(1, cols):
+            swap = before[col - 1] + (word != hyp[col - 1])
+            drop = before[col] + 1
+            add = here[col - 1] + 1
+            best = min(swap, drop, add)
+            here[col] = best
+            came[row][col] = 0 if best == swap else 1 if best == drop else 2
+        before = here
+    substituted = left_out = added = 0
+    missed: Counter[tuple[str, str]] = Counter()
+    row, col = len(ref), len(hyp)
+    while row or col:
+        way = came[row][col]
+        if way == 0:
+            if ref[row - 1] != hyp[col - 1]:
+                substituted += 1
+                missed[(ref[row - 1], hyp[col - 1])] += 1
+            row, col = row - 1, col - 1
+        elif way == 1:
+            left_out += 1
+            missed[(ref[row - 1], "")] += 1
+            row -= 1
+        else:
+            added += 1
+            col -= 1
+    commonest = sorted(missed.items(), key=lambda item: (-item[1], item[0]))[:MISSES_KEPT]
+    return Score(
+        words=len(ref),
+        substituted=substituted,
+        left_out=left_out,
+        added=added,
+        misses=tuple((wanted, written, count) for (wanted, written), count in commonest),
+    )
+
+
+def together(scores: Sequence[Score]) -> Score:
+    """Several clips as one figure: every word counts once, so a long clip
+    weighs more than a short one."""
+    missed: Counter[tuple[str, str]] = Counter()
+    for one in scores:
+        for wanted, written, count in one.misses:
+            missed[(wanted, written)] += count
+    commonest = sorted(missed.items(), key=lambda item: (-item[1], item[0]))[:MISSES_KEPT]
+    return Score(
+        words=sum(one.words for one in scores),
+        substituted=sum(one.substituted for one in scores),
+        left_out=sum(one.left_out for one in scores),
+        added=sum(one.added for one in scores),
+        misses=tuple((wanted, written, count) for (wanted, written), count in commonest),
+    )
+
+
+# --- what is compared -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Clip:
+    asset_id: uuid.UUID
+    filename: str
+    proxy: Path
+    reference: str
+    seconds: float  # of sound listened to
+    written_by: str  # the engine whose words the reference began as
+    glossary: list[glossary.Entry] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Entrant:
+    """An engine in the comparison, or one left out and why."""
+
+    name: str
+    choice: speech_engine.Choice | None
+    left_out: str | None = None
+    model_id: uuid.UUID | None = None
+
+
+async def clips(db: AsyncSession, settings: Settings) -> list[Clip]:
+    """The newest clips with a hand-corrected transcript and a proxy here,
+    each with the corrected words of its first `LISTEN_S` seconds."""
+    rows = (
+        await db.execute(
+            select(Transcript, Asset, Library)
+            .join(Asset, Asset.id == Transcript.asset_id)
+            .join(Library, Library.id == Asset.library_id)
+            .where(Transcript.corrected_at.is_not(None))
+            .order_by(Transcript.corrected_at.desc(), Transcript.id)
+            .limit(_CANDIDATES)
+        )
+    ).all()
+    found: list[Clip] = []
+    for transcript, asset, library in rows:
+        if len(found) == MOST_CLIPS:
+            break
+        proxy = shots.proxy_path(settings.data_dir, asset.id)
+        if not await asyncio.to_thread(proxy.is_file):
+            continue
+        segments = (
+            await db.scalars(
+                select(TranscriptSegment)
+                .where(
+                    TranscriptSegment.transcript_id == transcript.id,
+                    TranscriptSegment.end_ms <= LISTEN_S * 1000,
+                )
+                .order_by(TranscriptSegment.start_ms, TranscriptSegment.id)
+            )
+        ).all()
+        reference = " ".join(seg.text.strip() for seg in segments if seg.text.strip())
+        if len(words(reference)) < FEWEST_WORDS:
+            continue
+        length = float(asset.duration_s) if asset.duration_s else float(LISTEN_S)
+        found.append(
+            Clip(
+                asset_id=asset.id,
+                filename=asset.filename,
+                proxy=proxy,
+                reference=reference,
+                seconds=min(length, float(LISTEN_S)),
+                written_by=transcript.model_name,
+                glossary=glossary.entries(library.glossary),
+            )
+        )
+    return found
+
+
+async def entrants(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    now: datetime,
+    known: Mapping[str, RuntimeKind] | None = None,
+    system: str | None = None,
+    machine: str | None = None,
+) -> list[Entrant]:
+    """Every engine this install can run now: the processor (or, in a
+    container, whatever the install runs), then each installed speech model.
+    One that cannot run now is listed with the reason, not dropped."""
+    if availability(settings).mode != "ready":
+        choice = await speech_engine.decide(db, settings, now=now)
+        return [Entrant(speech_engine.written_by(choice, settings), choice)]
+    processor = speech_engine.Choice("processor", speech_engine.ASKED_PROCESSOR)
+    found = [Entrant(speech_engine.written_by(processor, settings), processor)]
+    config = await load_config(db)
+    models: Sequence[LocalModel] = (
+        await db.scalars(
+            select(LocalModel)
+            .where(LocalModel.runtime == MlxWhisper.name, LocalModel.state == registry.INSTALLED)
+            .order_by(LocalModel.repo_id, LocalModel.revision)
+        )
+    ).all()
+    for model in models:
+        ready, problem = await speech_engine.chosen_model(
+            db,
+            replace(config, speech_model_id=str(model.id)),
+            settings,
+            known=known,
+            system=system,
+            machine=machine,
+        )
+        if ready is None:
+            found.append(
+                Entrant(model.repo_id, None, problem or speech_engine.MODEL_GONE, model.id)
+            )
+            continue
+        fits = schedule.decide(ready.memory_gb, now, config.budgets(), paused=config.paused)
+        if not fits.run:
+            found.append(Entrant(ready.name, None, fits.message, model.id))
+            continue
+        found.append(
+            Entrant(
+                ready.name,
+                speech_engine.Choice("mlx", f"{ready.name} on the Apple graphics chip.", ready),
+                model_id=model.id,
+            )
+        )
+    return found
+
+
+# --- the run --------------------------------------------------------------------------
+
+
+def _hear(
+    entrant: Entrant, clip: Clip, wav: Path, settings: Settings, scratch: Path
+) -> dict[str, Any]:
+    """One engine on one clip, as ingest would give it the file. Blocking."""
+    assert entrant.choice is not None
+    measured = speech_sample.listen_to(
+        entrant.choice, settings, wav, scratch, glossary.hints(clip.glossary)
+    )
+    text, _changes = glossary.fix(str(measured["text"]), clip.glossary)
+    found = score(clip.reference, text)
+    seconds = float(measured["seconds"] or 0.0)
+    return {
+        "asset_id": str(clip.asset_id),
+        "filename": clip.filename,
+        "words": found.words,
+        "substituted": found.substituted,
+        "left_out": found.left_out,
+        "added": found.added,
+        "rate": found.rate,
+        "seconds": seconds,
+        "audio_seconds": clip.seconds,
+        "memory_gb": measured["memory_gb"],
+        "memory_source": measured["memory_source"],
+        "_score": found,
+    }
+
+
+def _cut(clip: Clip, wav: Path) -> None:
+    try:
+        ffmpeg.speech_sample(clip.proxy, wav, LISTEN_S)
+    except ffmpeg.FfmpegError as err:
+        raise speech_sample.SampleFailed(
+            f"The sound of {clip.filename} could not be read: {err}"
+        ) from None
+
+
+def summary(name: str, heard: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """An engine's row: its clips, and all of them as one figure."""
+    scores = [one.pop("_score") for one in heard]
+    total = together(scores)
+    seconds = sum(float(one["seconds"]) for one in heard)
+    audio = sum(float(one["audio_seconds"]) for one in heard)
+    memories = [float(one["memory_gb"]) for one in heard if one["memory_gb"] is not None]
+    sources = {str(one["memory_source"]) for one in heard if one["memory_source"]}
+    return {
+        "name": name,
+        "left_out": None,
+        "words": total.words,
+        "errors": total.errors,
+        "rate": total.rate,
+        "seconds": seconds,
+        "audio_seconds": audio,
+        # Seconds of sound for each second of work: 12 is twelve times real time.
+        "speed": audio / seconds if seconds > 0 else None,
+        "memory_gb": max(memories) if memories else None,
+        "memory_source": sources.pop() if len(sources) == 1 else None,
+        "misses": [
+            {"wanted": wanted, "written": written, "count": count}
+            for wanted, written, count in total.misses
+        ],
+        "clips": list(heard),
+    }
+
+
+async def run(
+    found: Sequence[Clip],
+    who: Sequence[Entrant],
+    settings: Settings,
+    *,
+    said: Any = None,
+) -> dict[str, Any]:
+    """Every engine on every clip, one at a time; the job's result.
+
+    `said(done, total, message)` is told before each listen. An engine that
+    fails on a clip is recorded as left out with what it said, and the
+    others go on: one model that will not load is a finding, not the end."""
+    if not found:
+        raise speech_sample.SampleFailed(NO_CLIPS)
+    scratch = settings.data_dir / "tmp"
+    await asyncio.to_thread(scratch.mkdir, parents=True, exist_ok=True)
+    running = [one for one in who if one.choice is not None]
+    total = len(running) * len(found)
+    rows: dict[str, list[dict[str, Any]]] = {one.name: [] for one in running}
+    failed: dict[str, str] = {}
+    done = 0
+    with tempfile.TemporaryDirectory(dir=scratch) as work:
+        for index, clip in enumerate(found):
+            wav = Path(work) / f"clip-{index}.wav"
+            await asyncio.to_thread(_cut, clip, wav)
+            for entrant in running:
+                if said is not None:
+                    await said(done, total, f"{entrant.name} on {clip.filename}")
+                done += 1
+                if entrant.name in failed:
+                    continue
+                try:
+                    rows[entrant.name].append(
+                        await asyncio.to_thread(_hear, entrant, clip, wav, settings, scratch)
+                    )
+                except speech_sample.SampleFailed as err:
+                    failed[entrant.name] = str(err)
+            await asyncio.to_thread(wav.unlink, missing_ok=True)
+    engines: list[dict[str, Any]] = []
+    for one in who:
+        why = one.left_out or failed.get(one.name)
+        if why is not None:
+            engines.append({"name": one.name, "left_out": why, "clips": []})
+        else:
+            engines.append(summary(one.name, rows[one.name]))
+    return {
+        "kind": "speech_compare",
+        "listen_seconds": LISTEN_S,
+        "clips": [
+            {
+                "asset_id": str(clip.asset_id),
+                "filename": clip.filename,
+                "words": len(words(clip.reference)),
+                "audio_seconds": clip.seconds,
+                "written_by": clip.written_by,
+            }
+            for clip in found
+        ],
+        "engines": engines,
+    }

@@ -398,9 +398,46 @@ separate frames where the model allows it."
   If shots that differ are being skipped, or shots that match are not,
   that is the number (`looking/store.py`, `SAME_PICTURE`).
 
-**Still to build in Phase 2:** the benchmark on the operator's own clips
-(word error rate against three hand-corrected transcripts, in
-`docs/benchmarks.md`) and the processor's model as a setting on the page.
+### 2026-12-13 — Built: compare speech to text on corrected clips (phase 2, part 10)
+
+The brief asks for minutes per clip and accuracy on the 10 December
+interviews against the old provider. The measurement can only be made on
+the mini, so what is built is the button that makes it: AI models → Speech
+to text → **Compare on your corrected clips**.
+
+- The reference is the operator's own correcting: the three newest clips
+  whose transcript has `corrected_at` set and whose proxy is on this
+  machine, the first ten minutes of each, at least 30 words.
+- Each engine hears the same sound with the library's glossary as hints,
+  and the glossary's replacements are applied to what it wrote, both as
+  at ingest: the score is of the transcript the operator would get.
+- Word error rate is substitutions, omissions and additions over the
+  reference's words, compared without case or punctuation. The commonest
+  twelve mistakes are kept for each engine, which is where "Ley" and
+  "Mallick" show.
+- Engines: the processor's model, then each installed MLX Whisper model.
+  One that cannot run now (MLX Whisper not installed, over the budget for
+  this hour) is listed with the reason and not run. One that fails on a
+  clip is listed with what it said and skipped for the rest.
+- Nothing is written to the catalogue. The result stays on the page until
+  the next comparison.
+
+Two things to read the table with:
+
+- A transcript counts as corrected when any word of it was. The words
+  nobody checked are still the first engine's, so that engine starts
+  ahead. For a fair figure, read the first ten minutes of each of the
+  three clips against the sound before comparing.
+- Parakeet is not in the table: MLX Whisper runs Whisper builds only, and
+  nothing else that could run it is installed through the page.
+
+- Tested with stand-ins for both engines. Not run on the Mac, on a real
+  model or on the 10 December interviews: Mac check 15 is to correct
+  MVI_5249, MVI_5248 and MVI_5219, press the button, and copy the table
+  into `docs/benchmarks.md`.
+
+**Still to build in Phase 2:** the processor's model as a setting on the
+page, then the phase report.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

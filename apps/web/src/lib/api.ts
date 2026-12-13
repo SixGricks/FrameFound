@@ -1737,6 +1737,50 @@ export interface LocalSpeechStatus {
   /** The newest "Redo transcripts" run, and what it ended with. */
   redo?: LocalModelJob | null;
   redo_result?: { redone?: number; not_redone?: number; written_by?: string } | null;
+  /** The newest comparison on the hand-corrected clips, and its table. */
+  compare?: LocalModelJob | null;
+  compare_result?: SpeechCompareResult | null;
+}
+
+/** One clip a comparison listens to: its corrected words are the reference. */
+export interface SpeechCompareClip {
+  asset_id: string;
+  filename: string;
+  words: number;
+  audio_seconds: number;
+  /** The engine whose words the corrected transcript began as. */
+  written_by: string;
+}
+
+/** What "Compare on your corrected clips" would use. Asking changes nothing. */
+export interface SpeechComparePreview {
+  clips: SpeechCompareClip[];
+  engines: { name: string; left_out: string | null }[];
+  listen_seconds: number;
+  problem: string | null;
+}
+
+/** One engine's row: every clip as one figure. `left_out` says why it has none. */
+export interface SpeechCompareEngine {
+  name: string;
+  left_out: string | null;
+  words?: number;
+  errors?: number;
+  /** Word error rate, 0 to 1 (and beyond, for an engine that adds a lot). */
+  rate?: number | null;
+  seconds?: number;
+  audio_seconds?: number;
+  /** Seconds of sound for each second of work. */
+  speed?: number | null;
+  memory_gb?: number | null;
+  memory_source?: "runtime" | "process" | null;
+  misses?: { wanted: string; written: string; count: number }[];
+}
+
+export interface SpeechCompareResult {
+  listen_seconds?: number;
+  clips?: SpeechCompareClip[];
+  engines?: SpeechCompareEngine[];
 }
 
 /** What "Redo transcripts" would do tonight. Asking changes nothing. */
@@ -3943,6 +3987,9 @@ export const api = {
         written_by: ask.written_by ?? null,
       }),
     }),
+  speechComparePreview: () => request<SpeechComparePreview>("/local-models/speech/compare"),
+  compareSpeech: () =>
+    request<LocalModelJob>("/local-models/speech/compare", { method: "POST" }),
   setModelPublishers: (patch: LocalModelsPublishersPatch) =>
     request<LocalModelsPublishersSaved>("/local-models/publishers", {
       method: "PUT",

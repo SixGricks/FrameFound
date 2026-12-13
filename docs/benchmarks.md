@@ -137,6 +137,40 @@ framefound ops ingest_times --library GELCO --captured-on 2026-12-10
 
 It changes nothing. [mac.md](mac.md) has the options.
 
+## Speech to text on corrected clips
+
+Which speech-to-text model is most accurate on this footage, and what it
+costs in time and memory, is measured from the web app: **AI models →
+Speech to text → Compare on your corrected clips**. There is no Terminal
+command.
+
+What it does:
+
+1. Takes the three newest clips whose transcripts were corrected by hand
+   and whose proxies are on this machine, and the first ten minutes of
+   each.
+2. Has each engine that can run now transcribe that sound, one clip at a
+   time, with the library's glossary as hints and its replacements applied
+   afterwards, as at ingest.
+3. Counts the words each engine got wrong against the corrected words
+   (substituted, left out, added; case and punctuation ignored), and
+   records seconds of sound per second of work and the most memory held.
+
+It changes no transcript. An engine that cannot run now is listed with the
+reason.
+
+Before comparing, read the first ten minutes of each of the three clips
+against the sound and correct what is wrong. A transcript counts as
+corrected once any word of it was, and the unchecked words are still the
+first engine's, which flatters that engine.
+
+"Copy the table" on the page gives the table below. None has been recorded
+yet: this has not been run on the Mac mini.
+
+| Engine | Word error rate | Words | Speed | Peak memory |
+| --- | --- | --- | --- | --- |
+| _not yet measured_ | | | | |
+
 ## Re-running after a large import
 
 Statistics are refreshed automatically, but if a scan has just added many

@@ -24,6 +24,18 @@ versioning: [Semantic Versioning](https://semver.org/).
   before a worker is free. Each queue is now several Redis lists, one per
   priority step; the System page, the scanner's "is this queue busy" guard
   and the Looker's wait for copies count all of them.
+- **Compare speech to text on your own clips.** AI models → Speech to
+  text → **Compare on your corrected clips**. Each engine this machine can
+  run (the processor's model, and every installed MLX Whisper model that
+  fits the memory budget now) listens to the first ten minutes of the
+  three newest clips whose transcripts were corrected by hand, and is
+  scored against the corrected words: word error rate, the mistakes it
+  made most, seconds of sound per second of work, and the most memory it
+  held. "See what would be compared" changes nothing; the run is a job in
+  the local AI lane, one clip at a time, and writes nothing to the
+  catalogue. The library's glossary is used for every engine as it is at
+  ingest. "Copy the table" gives Markdown for `docs/benchmarks.md`.
+  `GET` and `POST /local-models/speech/compare`.
 - **Fewer questions for the Looker.** A shot whose middle picture is all
   but the same as a shot of the same clip the Looker has already looked at
   takes that shot's caption, score and tags, and the model is not asked
