@@ -35,7 +35,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.auth.crypto import SecretUnavailable
 from framefound.config import Settings
-from framefound.db.models import Asset, Derivative, LocalAiJob, LocalModel, catalogued
+from framefound.db.models import (
+    Asset,
+    Derivative,
+    LocalAiJob,
+    LocalModel,
+    SearchIndex,
+    catalogued,
+)
 from framefound.local_models import ROLE_TITLES, ROLES, library, registry, runtimes, schedule
 from framefound.local_models.ask import (
     NO_SUCH_MODEL,
@@ -1194,6 +1201,89 @@ register(
     _search_compared,
     needs_model=False,
     title=lambda job: "Comparing search models on your catalogue",
+)
+
+
+async def _search_filled(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
+    """Fill a second search index (ai/search_index.py): a vector from an
+    installed search model for every frame search covers, beside the ones
+    search reads. Search is not changed. It stops between batches when the
+    memory budget no longer fits or something more urgent is waiting, and
+    goes on from where it was."""
+    from framefound.ai import search_benchmark, search_index
+
+    settings = ctx.deps.settings
+    try:
+        index_id = uuid.UUID(str((job.payload or {}).get("index_id")))
+    except ValueError:
+        raise Failed(search_index.NO_SUCH_INDEX) from None
+
+    async def entrant() -> search_benchmark.Entrant:
+        async with ctx.factory() as db:
+            index = await db.get(SearchIndex, index_id)
+            if index is None:
+                raise Failed(search_index.NO_SUCH_INDEX)
+            if index.model_id is None:
+                raise Failed(search_index.MODEL_REMOVED)
+            model = await db.get(LocalModel, index.model_id)
+            if model is None:
+                raise Failed(search_index.MODEL_REMOVED)
+            who = await search_benchmark.entrants(
+                db, settings, now=ctx.deps.now(), known=ctx.deps.kinds
+            )
+            found = next((one for one in who if one.model_id == model.id), None)
+            if found is None:
+                raise Failed(search_index.MODEL_REMOVED)
+            if found.left_out is not None:
+                config = await load_config(db)
+                decision = schedule.decide(
+                    registry.memory_gb(model),
+                    ctx.deps.now(),
+                    config.budgets(),
+                    paused=config.paused,
+                )
+                if decision.why == "window":
+                    raise NotNow("window", decision.message, decision.not_before)
+                if decision.why == "paused":
+                    raise NotNow("paused", decision.message)
+                raise Failed(found.left_out)
+            return found
+
+    first = await entrant()
+    batches = 0
+
+    async def between() -> None:
+        nonlocal batches
+        batches += 1
+        if batches == 1:
+            return
+        await entrant()
+        if await ctx.should_yield():
+            raise Later("Waiting for more urgent work to finish.")
+
+    async def said(done: int, total: int, message: str) -> None:
+        await ctx.progress(phase="filling", done=done, total=total, message=message)
+
+    try:
+        return await search_index.fill(
+            ctx.factory,
+            index_id,
+            first.provider(settings),
+            settings,
+            now=ctx.deps.now,
+            said=said,
+            between=between,
+        )
+    except search_index.FillFailed as err:
+        raise Failed(str(err)) from None
+
+
+# Not `needs_model`: FrameFound runs a search model itself, not the model server.
+register(
+    "search_fill",
+    _search_filled,
+    needs_model=False,
+    title=lambda job: "Filling a second search index",
 )
 
 # Later phases' kinds that live in this package are imported here (13.2).

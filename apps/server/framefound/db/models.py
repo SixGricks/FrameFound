@@ -2035,3 +2035,56 @@ class SpokenAudio(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
+
+
+class SearchIndex(Base):
+    """A second set of search vectors, made by an installed search model
+    beside the ones search reads now (ADR-0028). It is filled in the
+    background; search does not read it until it is switched to, and that
+    is a later step. Nothing here replaces `frames.embedding`."""
+
+    __tablename__ = "search_indexes"
+    __table_args__ = (UniqueConstraint("repo_id", "revision"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # The installed model that fills it. Removing the model keeps the
+    # vectors: they are still that model's, named below.
+    model_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("local_models.id", ondelete="SET NULL"), default=None
+    )
+    repo_id: Mapped[str] = mapped_column(String(200))
+    revision: Mapped[str] = mapped_column(String(64))
+    # The length of its vectors, known from the first one made.
+    dimensions: Mapped[int | None] = mapped_column(default=None)
+    # "filling" (new frames are added as they arrive) or "stopped" (kept as
+    # it is). Whether it is complete is counted, never stored.
+    state: Mapped[str] = mapped_column(String(12), default="filling")
+    # What the page said before it started: from the comparison, when one
+    # had measured this model.
+    estimate_seconds: Mapped[float | None] = mapped_column(Float, default=None)
+    estimate_bytes: Mapped[int | None] = mapped_column(BigInteger, default=None)
+    # Time spent preparing pictures so far, and how many that was.
+    seconds_spent: Mapped[float] = mapped_column(Float, default=0.0)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # When it last had a vector for every frame search covers.
+    complete_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class FrameVector(Base):
+    """One frame's vector in a second search index. A row with no vector is
+    a frame whose picture could not be read: it was tried, and is not asked
+    again, so an index can be complete without it."""
+
+    __tablename__ = "frame_vectors"
+
+    search_index_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("search_indexes.id", ondelete="CASCADE"), primary_key=True
+    )
+    frame_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("frames.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    # L2-normalised, like `frames.embedding`.
+    vector: Mapped[list[float] | None] = mapped_column(Embedding(None), default=None)

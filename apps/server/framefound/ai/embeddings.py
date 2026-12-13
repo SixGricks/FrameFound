@@ -35,6 +35,10 @@ class EmbeddingUnavailable(RuntimeError):
     """The embedding runtime or model cannot be loaded on this host."""
 
 
+class PictureUnreadable(EmbeddingUnavailable):
+    """This one picture could not be read; the model is not at fault."""
+
+
 @dataclass(frozen=True)
 class EmbeddingResult:
     vector: list[float]
@@ -373,7 +377,7 @@ class OnnxSearchProvider:
         try:
             pixels = self._preprocess(path)
         except Exception as err:
-            raise EmbeddingUnavailable("The image could not be read") from err
+            raise PictureUnreadable("The image could not be read") from err
         if self._vision is None:
             self._vision = self._session(SEARCH_VISION)
         name = self._vision.get_inputs()[0].name
