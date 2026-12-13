@@ -18,6 +18,13 @@ The rules:
   the budget together. With no speech model chosen it is the processor, so
   an install that sets nothing behaves as it always has.
 
+The processor's own model is a third setting: a CTranslate2 build of
+Whisper downloaded through the page, which the processor (and an NVIDIA
+card) is then given in place of the size named in `framefound.env`. When
+that model cannot be used the size from `framefound.env` is, with the
+reason on the page. It is not held to the memory budgets, which are for
+the graphics chip: the processor is what is left when those say no.
+
 Whenever the graphics chip may not be used the answer is the processor,
 never "wait": a clip without its words is worse than a slower transcript.
 The processor is also behind the graphics chip for every file
@@ -28,7 +35,7 @@ import asyncio
 import platform
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -40,7 +47,7 @@ from framefound.ai import transcription
 from framefound.config import Settings, get_settings
 from framefound.db.models import LocalModel
 from framefound.local_models import availability, library, registry, runtimes, schedule
-from framefound.local_models.kinds import MlxWhisper, RuntimeKind, kinds
+from framefound.local_models.kinds import FasterWhisper, MlxWhisper, RuntimeKind, kinds
 from framefound.local_models.settings_store import LocalModelsConfig, load_config
 
 log = structlog.get_logger()
@@ -60,11 +67,19 @@ NO_MODEL = "No speech-to-text model is chosen, so the processor is used."
 NO_GRAPHICS = "This install has no graphics chip FrameFound can use, so the processor is used."
 NOT_A_SPEECH_MODEL = "The model chosen for speech to text is not a speech-to-text model."
 MODEL_GONE = "The model chosen for speech to text is no longer installed."
+ON_THE_PROCESSOR = (
+    "That model runs on the processor. Choose it as the processor's model, not the graphics chip's."
+)
+ON_THE_CHIP = (
+    "That model runs on the Apple graphics chip. Choose it as the graphics chip's model, "
+    "not the processor's."
+)
 
 
 @dataclass(frozen=True)
 class SpeechModel:
-    """The MLX Whisper model the graphics chip would be given, ready to run."""
+    """A speech model ready to run: the MLX Whisper model the graphics chip
+    would be given, or the CTranslate2 one the processor would."""
 
     id: uuid.UUID
     name: str  # what a transcript's `model_name` records
@@ -80,6 +95,13 @@ class Choice:
     # One sentence: why this engine, for the page and the log.
     reason: str
     model: SpeechModel | None = None
+    # The model the processor (or an NVIDIA card) is given: behind the
+    # graphics chip, and whenever the engine is not the graphics chip. None
+    # is the size named in framefound.env.
+    processor: SpeechModel | None = None
+    # Why the model chosen for the processor is not being used; None when it
+    # is, or when none is chosen.
+    processor_problem: str | None = None
 
 
 def choose(
@@ -130,9 +152,10 @@ def choose(
     )
 
 
-def model_name(model: LocalModel, runtime_version: str) -> str:
-    """What a transcript records of an MLX run: engine, version, model, build."""
-    return f"mlx-whisper/{runtime_version}/{model.repo_id}@{model.revision[:7]}"
+def model_name(model: LocalModel, runtime_version: str, kind: str = MlxWhisper.name) -> str:
+    """What a transcript records of a run on a model from the page: engine,
+    version, model, build."""
+    return f"{kind}/{runtime_version}/{model.repo_id}@{model.revision[:7]}"
 
 
 async def chosen_model(
@@ -144,13 +167,71 @@ async def chosen_model(
     system: str | None = None,
     machine: str | None = None,
 ) -> tuple[SpeechModel | None, str | None]:
-    """The model under Speech to text, ready to run; else None and why not."""
+    """The graphics chip's model under Speech to text, ready to run; else
+    None and why not."""
     if not config.speech_model_id:
         return None, NO_MODEL
+    return await _ready(
+        db,
+        config,
+        settings,
+        config.speech_model_id,
+        MlxWhisper.name,
+        known=known,
+        system=system,
+        machine=machine,
+    )
+
+
+async def processor_model(
+    db: AsyncSession,
+    config: LocalModelsConfig,
+    settings: Settings,
+    *,
+    known: Mapping[str, RuntimeKind] | None = None,
+    system: str | None = None,
+    machine: str | None = None,
+) -> tuple[SpeechModel | None, str | None]:
+    """The processor's model under Speech to text, ready to run. `(None,
+    None)` when none is chosen: the size in framefound.env is then used and
+    there is nothing to explain."""
+    if not config.speech_processor_model_id or availability(settings).mode != "ready":
+        return None, None
+    found, problem = await _ready(
+        db,
+        config,
+        settings,
+        config.speech_processor_model_id,
+        FasterWhisper.name,
+        known=known,
+        system=system,
+        machine=machine,
+    )
+    if found is None:
+        if problem == NO_GRAPHICS:
+            problem = "faster-whisper is not among the programs this install can run."
+        fallback = f"faster-whisper/{settings.whisper_model}"
+        return None, f"{problem} Until then the processor uses {fallback}."
+    return found, None
+
+
+async def _ready(
+    db: AsyncSession,
+    config: LocalModelsConfig,
+    settings: Settings,
+    chosen: str,
+    kind_name: str,
+    *,
+    known: Mapping[str, RuntimeKind] | None,
+    system: str | None,
+    machine: str | None,
+) -> tuple[SpeechModel | None, str | None]:
+    """The installed model `chosen`, which the program `kind_name` runs,
+    with that program and the model's folder; else None and why not."""
     if availability(settings).mode != "ready":
         return None, NO_GRAPHICS
     known = kinds(settings) if known is None else known
-    kind = known.get(MlxWhisper.name)
+    kind = known.get(kind_name)
     if kind is None:
         return None, NO_GRAPHICS
     unsupported = kind.supported_here(
@@ -160,7 +241,7 @@ async def chosen_model(
     if unsupported is not None:
         return None, unsupported
     try:
-        model_id = uuid.UUID(config.speech_model_id)
+        model_id = uuid.UUID(chosen)
     except ValueError:
         return None, MODEL_GONE
     model = await registry.get_model(db, model_id)
@@ -183,6 +264,14 @@ async def chosen_model(
         python = kind.program(folder)
         if python is None:
             return f"{kind.label} {version} is recorded as installed but its files are gone."
+        if isinstance(kind, FasterWhisper):
+            # It runs inside FrameFound, so what writes a transcript is the
+            # package in FrameFound's own environment: after an update that is
+            # not the version recorded when Install was pressed.
+            running = kind.own_version()
+            if running is None:
+                return f"{kind.label} is not part of this install."
+            version = running
         try:
             where = library.serving_dir(
                 registry.snapshot(model), need_local=False, settings=settings
@@ -198,7 +287,7 @@ async def chosen_model(
     return (
         SpeechModel(
             id=model.id,
-            name=model_name(model, version),
+            name=model_name(model, version, kind.name),
             memory_gb=registry.memory_gb(model),
             python=python,
             folder=folder,
@@ -244,7 +333,7 @@ async def decide(
     status = server_status
     if status is None and ask_server and model is not None and on == "automatic":
         status = await _status(settings)
-    return choose(
+    picked = choose(
         on=on,
         compute=settings.compute,
         model=model,
@@ -254,6 +343,10 @@ async def decide(
         paused=config.paused,
         loaded_gb=_loaded_gb(status),
     )
+    own, own_problem = await processor_model(
+        db, config, settings, known=known, system=system, machine=machine
+    )
+    return replace(picked, processor=own, processor_problem=own_problem)
 
 
 async def _status(settings: Settings) -> Mapping[str, Any] | None:
@@ -271,6 +364,8 @@ def written_by(choice: Choice, settings: Settings | None = None) -> str:
     """The `model_name` a transcript made by this choice carries."""
     if choice.engine == "mlx" and choice.model is not None:
         return choice.model.name
+    if choice.processor is not None:
+        return choice.processor.name
     return f"faster-whisper/{(settings or get_settings()).whisper_model}"
 
 
@@ -289,7 +384,17 @@ def provider_for(
         )
         if not fallback:
             return first
-        return transcription.WithFallback(first, transcription.processor_provider())
+        return transcription.WithFallback(first, _on_processor(choice, "cpu"))
     if choice.engine == "cuda":
+        return _on_processor(choice, "cuda")
+    return _on_processor(choice, "cpu")
+
+
+def _on_processor(choice: Choice, device: str) -> transcription.TranscriptionProvider:
+    """faster-whisper on `device`: with the model chosen on the page when
+    there is one, else the size framefound.env names, as it always was."""
+    if choice.processor is not None:
+        return transcription.chosen_provider(choice.processor.folder, choice.processor.name, device)
+    if device == "cuda":
         return transcription.get_transcription_provider()
     return transcription.processor_provider()

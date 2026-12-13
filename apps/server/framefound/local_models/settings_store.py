@@ -60,6 +60,9 @@ class LocalModelsConfig:
     # neither transcribes exactly as it did before these existed.
     speech_on: str = "automatic"
     speech_model_id: str = ""
+    # The processor's model: the id of an installed faster-whisper
+    # (CTranslate2) model, "" for the size named in framefound.env.
+    speech_processor_model_id: str = ""
 
     def lists(self) -> policy.PublisherLists:
         return policy.lists_of(self.makers, self.converters, self.blocked_added)

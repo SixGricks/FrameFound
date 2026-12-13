@@ -83,7 +83,7 @@ from framefound.local_models.ask import (
 from framefound.local_models.demo import DEMO_NOTE
 from framefound.local_models.deps import Deps, deps_for
 from framefound.local_models.hub import HubError
-from framefound.local_models.kinds import RuntimeKind
+from framefound.local_models.kinds import FasterWhisper, RuntimeKind
 from framefound.local_models.settings_store import (
     LocalModelsConfig,
     load_config,
@@ -242,6 +242,9 @@ class SettingsOut(_Out):
     # Whisper model the graphics chip is given (null for none).
     speech_on: str = "automatic"
     speech_model_id: uuid.UUID | None = None
+    # The faster-whisper model the processor is given (null: the size named
+    # in framefound.env).
+    speech_processor_model_id: uuid.UUID | None = None
 
 
 class BlockedName(_Out):
@@ -458,6 +461,11 @@ class SpeechOut(_Out):
     engine: Literal["processor", "cuda", "mlx"]
     # One sentence: why that engine.
     reason: str
+    # What the processor would write with (a transcript's `model_name`):
+    # the model chosen for it, or the size named in framefound.env.
+    processor: str = ""
+    # Why the model chosen for the processor is not the one in use.
+    processor_problem: str | None = None
     # The newest "Try it on a sample", if there has been one.
     test: TestOut | None = None
     # The newest "Redo transcripts" run, if there has been one.
@@ -654,6 +662,7 @@ class SettingsBody(BaseModel):
     speech_on: Any = None
     # A model's id; "" for none.
     speech_model_id: Any = None
+    speech_processor_model_id: Any = None
 
 
 class PublishersBody(BaseModel):
@@ -1430,6 +1439,7 @@ def _settings_out(config: LocalModelsConfig) -> SettingsOut:
         paused_by=config.paused_by or None,
         speech_on=config.speech_on if config.speech_on in speech_engine.ON else "automatic",
         speech_model_id=_uuid_or_none(config.speech_model_id),
+        speech_processor_model_id=_uuid_or_none(config.speech_processor_model_id),
         hf_token_configured=bool(config.hf_token_sealed),
         hf_token_problem=problem,
     )
@@ -1643,6 +1653,10 @@ async def _speech_out(db: AsyncSession, deps: Deps, *, admin: bool, now: datetim
     return SpeechOut(
         engine=choice.engine,
         reason=choice.reason,
+        processor=speech_engine.written_by(
+            replace(choice, engine="processor", model=None), deps.settings
+        ),
+        processor_problem=choice.processor_problem,
         test=None if newest is None else shown_test(newest, admin=admin, now=now),
         redo=None if redo is None else _job_out(redo, admin=admin, now=now, emails=emails),
         redo_result=redo.result if redo is not None and isinstance(redo.result, dict) else None,
@@ -1718,9 +1732,10 @@ def _minutes(value: object) -> int:
     return int(number)
 
 
-async def _speech_model(db: AsyncSession, deps: Deps, value: object) -> str:
-    """The id to store for Speech to text's model: "" for none, else an
-    installed model that a speech program runs."""
+async def _speech_model(db: AsyncSession, deps: Deps, value: object, *, processor: bool) -> str:
+    """The id to store for one of Speech to text's two models: "" for none,
+    else an installed model that the right speech program runs (the
+    processor's is faster-whisper's, the graphics chip's any other)."""
     if value == "":
         return ""
     model_id = _uuid_or_none(value)
@@ -1730,6 +1745,11 @@ async def _speech_model(db: AsyncSession, deps: Deps, value: object) -> str:
     kind = deps.kinds.get(model.runtime)
     if kind is None or not kind.speech:
         raise HTTPException(400, speech_engine.NOT_A_SPEECH_MODEL)
+    on_processor = model.runtime == FasterWhisper.name
+    if on_processor and not processor:
+        raise HTTPException(400, speech_engine.ON_THE_PROCESSOR)
+    if processor and not on_processor:
+        raise HTTPException(400, speech_engine.ON_THE_CHIP)
     if model.state != registry.INSTALLED:
         raise HTTPException(400, registry.NOT_COMPLETE)
     return str(model.id)
@@ -1760,7 +1780,13 @@ async def save_settings(
             raise HTTPException(400, BAD_SPEECH_ON)
         config.speech_on = body.speech_on
     if body.speech_model_id is not None:
-        config.speech_model_id = await _speech_model(db, deps, body.speech_model_id)
+        config.speech_model_id = await _speech_model(
+            db, deps, body.speech_model_id, processor=False
+        )
+    if body.speech_processor_model_id is not None:
+        config.speech_processor_model_id = await _speech_model(
+            db, deps, body.speech_processor_model_id, processor=True
+        )
     old, new = before.budgets(), config.budgets()
     if new.night_start == new.night_end:
         raise HTTPException(400, WINDOW_NEVER_OPENS)
@@ -1777,6 +1803,7 @@ async def save_settings(
             "idle_unload_minutes",
             "speech_on",
             "speech_model_id",
+            "speech_processor_model_id",
         )
         if getattr(before, name) != getattr(config, name)
     ]

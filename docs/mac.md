@@ -1068,8 +1068,16 @@ it, so memory is held only while a file is listened to. MLX Whisper has no
 voice detector; on a clip that is mostly music, read the transcript once
 before trusting it. The glossary's names are given to it only for the
 first thirty seconds of a file, though the glossary's fixes are applied to
-the whole transcript afterwards. The processor's own model is still
-`FRAMEFOUND_WHISPER_MODEL` in `framefound.env`.
+the whole transcript afterwards. The processor's own model is chosen
+in the same section, under **Model for the processor**. "Built in" is the
+size `FRAMEFOUND_WHISPER_MODEL` names in `framefound.env`. To give the
+processor another: allow its converter under Approved publishers (for
+`Systran/faster-whisper-large-v3`, add `Systran` as a converter), add the
+model under Add a model, press Install beside faster-whisper under
+Software (it downloads nothing: faster-whisper is part of FrameFound), then
+choose the model and Save. The processor's model is not held to the memory
+budgets, so pick one the Mac has room for beside Premiere: "Try it on a
+sample" reports what the worker held.
 
 **Redoing old transcripts.** Under the same section, "Redo transcripts
 with this model" makes transcripts again that an older model wrote. Press

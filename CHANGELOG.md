@@ -24,6 +24,28 @@ versioning: [Semantic Versioning](https://semver.org/).
   before a worker is free. Each queue is now several Redis lists, one per
   priority step; the System page, the scanner's "is this queue busy" guard
   and the Looker's wait for copies count all of them.
+- **The processor's speech model is chosen on the page.** AI models →
+  Speech to text → **Model for the processor**. A CTranslate2 build of
+  Whisper (for example `Systran/faster-whisper-large-v3`) is added under
+  Add a model, where it passes the same makers, converters and blocked
+  check as every other model, and the processor (or an NVIDIA card) is
+  then given it. It is also what stands behind the graphics chip. "Built
+  in" is the size named by `FRAMEFOUND_WHISPER_MODEL`, as before, and an
+  install that chooses nothing transcribes exactly as it did. **Software**
+  lists faster-whisper: it is part of FrameFound, so installing it
+  downloads nothing and records which version would run. Transcripts by a
+  chosen model are recorded as
+  `faster-whisper/<version>/<publisher>/<model>@<build>`, so Redo
+  transcripts and the comparison tell them apart. A chosen model that
+  cannot be used (not installed, no longer approved) is said on the page,
+  and the built-in size is used until it can.
+- **One `.bin` is now downloaded.** Models were limited to safetensors
+  and GGUF because other formats can carry program code. CTranslate2's
+  `model.bin` is added: only that file name, only at a repository's top,
+  only when the page says the build is CTranslate2's, and only if the
+  file that arrives begins as CTranslate2 writes a Whisper model. A
+  pickle or an archive under that name is thrown away. Every other
+  `.bin`, `.pt` and the rest stay refused.
 - **Compare speech to text on your own clips.** AI models → Speech to
   text → **Compare on your corrected clips**. Each engine this machine can
   run (the processor's model, and every installed MLX Whisper model that

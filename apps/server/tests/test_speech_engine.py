@@ -601,6 +601,8 @@ async def test_the_sentence_says_why_the_graphics_chip_is_not_used(site: Site) -
     assert (await site.overview())["speech"] == {
         "engine": "processor",
         "reason": "MLX Whisper is not installed yet. Install it under Software.",
+        "processor": "faster-whisper/small",
+        "processor_problem": None,
         "test": None,
         "redo": None,
         "redo_result": None,
