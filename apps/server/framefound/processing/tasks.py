@@ -440,7 +440,17 @@ async def _proxy(
             log.warning("proxy.motion_enqueue_failed", asset_id=str(asset.id), exc_info=True)
 
 
-async def _speech_provider(db: AsyncSession | None, asset: Asset) -> "TranscriptionProvider":
+# The history row of a redo delivery that left its clip for another turn.
+REDO_LEFT = "transcribe_asset.redo_left"
+
+
+class _AnotherEngine(Exception):
+    """A redo asked for one model and this moment would give another."""
+
+
+async def _speech_provider(
+    db: AsyncSession | None, asset: Asset, only: str | None = None
+) -> "TranscriptionProvider":
     """The engine this file's speech goes to (ai/speech_engine.py): the
     processor, or a graphics chip when the AI models page says so and the
     memory budgets allow it now. Anything that stops the question being
@@ -448,6 +458,15 @@ async def _speech_provider(db: AsyncSession | None, asset: Asset) -> "Transcript
     from framefound.ai.transcription import get_transcription_provider
     from framefound.local_models import availability
 
+    if only is not None and db is not None:
+        # A redo: that model or nothing, and no other engine behind it. A
+        # transcript written by a worse model would replace a better one.
+        from framefound.ai import speech_engine
+
+        choice = await speech_engine.decide(db)
+        if speech_engine.written_by(choice) != only:
+            raise _AnotherEngine(choice.reason)
+        return speech_engine.provider_for(choice, fallback=False)
     if db is None or availability().mode != "ready":
         # Containers and the demo: `compute` decides, as it always has.
         return get_transcription_provider()
@@ -464,7 +483,11 @@ async def _speech_provider(db: AsyncSession | None, asset: Asset) -> "Transcript
 
 
 async def _transcribe_audio(
-    asset: Asset, path: Path, hints: str | None = None, db: AsyncSession | None = None
+    asset: Asset,
+    path: Path,
+    hints: str | None = None,
+    db: AsyncSession | None = None,
+    only: str | None = None,
 ) -> "TranscriptionResult":
     """Run speech recognition, mixing every audio stream first when there
     are several (Whisper alone hears stream 0 — see speech_mix_args).
@@ -473,7 +496,7 @@ async def _transcribe_audio(
 
     from framefound.processing import ffmpeg
 
-    provider = await _speech_provider(db, asset)
+    provider = await _speech_provider(db, asset, only)
     # The proxy pass left this file's speech track on local disk: every
     # audio stream already mixed, and nothing to fetch from the share.
     ready = deriv.speech_path(get_settings().data_dir, asset.id)
@@ -501,7 +524,16 @@ async def _transcribe_audio(
         return await asyncio.to_thread(provider.transcribe, mixed, hints)
 
 
-async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Path) -> None:
+async def _transcribe(
+    db: AsyncSession,
+    asset: Asset,
+    library: Library,
+    path: Path,
+    redo: dict[str, Any] | None = None,
+) -> None:
+    """`redo` (ai/speech_redo.py): make an existing transcript again, by the
+    model named in `written_by` or not at all; `include_corrected` lets it
+    replace words somebody corrected by hand."""
     from dataclasses import replace
 
     from sqlalchemy import delete, select
@@ -519,7 +551,9 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
     existing = (
         await db.execute(select(Transcript).where(Transcript.asset_id == asset.id))
     ).scalar_one_or_none()
-    if existing is not None and existing.corrected_at is not None:
+    only = str(redo.get("written_by") or "") or None if redo else None
+    keep_corrected = not (redo and redo.get("include_corrected"))
+    if existing is not None and existing.corrected_at is not None and keep_corrected:
         # Somebody put these words right by hand. Listening again would
         # throw that away, so the transcript stays as they left it.
         log.info("transcript.kept_corrected", asset_id=str(asset.id))
@@ -537,7 +571,24 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
             log.info("transcript.sidecar_imported", asset_id=str(asset.id), file=sidecar.name)
             deriv.speech_path(get_settings().data_dir, asset.id).unlink(missing_ok=True)
     if result is None:
-        result = await _transcribe_audio(asset, path, glossary.hints(names), db)
+        try:
+            result = await _transcribe_audio(asset, path, glossary.hints(names), db, only)
+        except _AnotherEngine as other:
+            # The old transcript stays; the redo comes back to this clip.
+            log.info("transcript.redo_left", asset_id=str(asset.id), reason=str(other))
+            # Said in the history, so the redo does not count this delivery
+            # as one of the clip's turns (ai/speech_redo.py).
+            db.add(
+                Job(
+                    task_name=REDO_LEFT,
+                    asset_id=asset.id,
+                    status="skipped",
+                    error=f"Left for later: {other}"[:500],
+                    finished_at=datetime.now(UTC),
+                )
+            )
+            await db.commit()
+            return
         # Known mis-hearings put right. A subtitle file somebody wrote is
         # left exactly as they wrote it.
         fixed = []
@@ -1258,12 +1309,16 @@ async def _transcribe_preflight(asset_id: uuid.UUID) -> bool:
     retry_backoff=True,
     retry_kwargs={"max_retries": TRANSCRIBE_RETRIES},
 )
-def transcribe_asset(asset_id: str) -> None:
-    """Speech-to-text with timestamped segments + VTT sidecar (idempotent)."""
+def transcribe_asset(asset_id: str, redo: dict[str, Any] | None = None) -> None:
+    """Speech-to-text with timestamped segments + VTT sidecar (idempotent).
+    `redo`: see `_transcribe`."""
+    from functools import partial
+
     try:
         if not asyncio.run(_transcribe_preflight(uuid.UUID(asset_id))):
             return
-        asyncio.run(_with_asset("transcribe_asset", uuid.UUID(asset_id), _transcribe))
+        handler = _transcribe if redo is None else partial(_transcribe, redo=redo)
+        asyncio.run(_with_asset("transcribe_asset", uuid.UUID(asset_id), handler))
     except Reject:
         raise  # handed back to the queue by a remote worker; not a failure
     except Exception:

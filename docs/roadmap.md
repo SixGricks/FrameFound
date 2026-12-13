@@ -286,8 +286,31 @@ clip's length, memory). ADR-0027 has the rules as built.
 - Still the env file's: the processor's own model
   (`FRAMEFOUND_WHISPER_MODEL`). It moves to the page with the benchmark.
 
+### 2026-12-12 — Built: redo transcripts overnight (phase 2, part 6)
+
+Under Speech to text on the AI models page: **See what would be redone**
+(a report that changes nothing) and **Redo them overnight**. The run waits
+for the overnight window, hands the transcription worker ten clips at a
+time while its queue is empty, and carries on the next night if the window
+ends first. A transcript is replaced only when its new one is saved; one
+corrected by hand is left unless the owner ticks the box to include them;
+one from a subtitle file is never redone. A redo is written by the model
+asked for or not at all, so a busy graphics chip never means a transcript
+quietly made again by the processor's smaller model.
+
+This is the way to hear MVI_5249, MVI_5248 and MVI_5219 again without the
+terminal: choose the model, Try it on a sample, then redo the library (or
+use Reprocess on one clip).
+
+- Not run on a Mac, on PostgreSQL or against the real queue.
+- The estimate needs one "Try it on a sample" by the same model; without
+  one the report says so instead of guessing.
+- A redo reads each original's sound from the share again (the local
+  speech track is only kept until a clip's first transcript).
+
 **Still to build in Phase 2:** the benchmark on the operator's own clips
-with "Redo transcripts with the new model",
+(word error rate against three hand-corrected transcripts, in
+`docs/benchmarks.md`), the processor's model as a setting on the page,
 loudness for each segment with selects trimmed to word gaps, and fewer
 Looker calls for near-identical frames.
 

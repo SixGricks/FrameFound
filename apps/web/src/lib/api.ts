@@ -1728,6 +1728,35 @@ export interface LocalSpeechStatus {
   reason: string;
   /** The newest "Try it on a sample". */
   test: LocalModelTest | null;
+  /** The newest "Redo transcripts" run, and what it ended with. */
+  redo?: LocalModelJob | null;
+  redo_result?: { redone?: number; not_redone?: number; written_by?: string } | null;
+}
+
+/** What "Redo transcripts" would do tonight. Asking changes nothing. */
+export interface SpeechRedoReport {
+  /** What a redone transcript would be written by. */
+  written_by: string;
+  engine: "processor" | "cuda" | "mlx";
+  reason: string;
+  clips: number;
+  audio_seconds: number;
+  /** From the newest try of that model; null when none has been run. */
+  estimated_seconds: number | null;
+  already: number;
+  corrected: number;
+  sidecar: number;
+  offline: number;
+  libraries: { name: string; clips: number }[];
+  /** When it would start; null when the overnight window is open (or there is none). */
+  starts_at: string | null;
+}
+
+export interface SpeechRedoAsk {
+  library_id?: string | null;
+  include_corrected?: boolean;
+  /** The model the report on screen named; a run is refused if it changed. */
+  written_by?: string;
 }
 
 export interface LocalModelsPublishers {
@@ -3885,6 +3914,23 @@ export const api = {
   /** Try speech to text on a sample; 409 while one is already waiting. */
   tryLocalSpeech: () =>
     request<LocalModelTest>("/local-models/speech/test", { method: "POST" }),
+  speechRedoReport: (ask: SpeechRedoAsk = {}) => {
+    const query = new URLSearchParams();
+    if (ask.library_id) query.set("library_id", ask.library_id);
+    if (ask.include_corrected) query.set("include_corrected", "true");
+    const tail = query.toString();
+    return request<SpeechRedoReport>(`/local-models/speech/redo${tail ? `?${tail}` : ""}`);
+  },
+  redoTranscripts: (ask: SpeechRedoAsk = {}) =>
+    request<SpeechRedoReport>("/local-models/speech/redo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        library_id: ask.library_id || null,
+        include_corrected: Boolean(ask.include_corrected),
+        written_by: ask.written_by ?? null,
+      }),
+    }),
   setModelPublishers: (patch: LocalModelsPublishersPatch) =>
     request<LocalModelsPublishersSaved>("/local-models/publishers", {
       method: "PUT",

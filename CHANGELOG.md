@@ -24,6 +24,20 @@ versioning: [Semantic Versioning](https://semver.org/).
   before a worker is free. Each queue is now several Redis lists, one per
   priority step; the System page, the scanner's "is this queue busy" guard
   and the Looker's wait for copies count all of them.
+- **Redo transcripts with the model now chosen (ADR-0027).** Manage → AI
+  models → Speech to text has "Redo transcripts with this model". **See
+  what would be redone** counts the clips whose transcript was written by
+  another model, their hours of sound and (once "Try it on a sample" has
+  measured the speed) how long it should take, and changes nothing. **Redo
+  them overnight** starts the run: it waits for the overnight window, gives
+  the transcription worker ten clips at a time while its queue is empty, and
+  stops when the window ends until the next night. Each old transcript is
+  kept until its new one is saved, with the version raised; a clip that
+  fails keeps the old one. Left alone: transcripts from a subtitle file,
+  clips whose file is offline, and transcripts corrected by hand unless the
+  box to include them is ticked. A redo is written by the model that was
+  asked for or not at all: when the graphics chip is busy or local AI is
+  paused, the run waits. No migration.
 - **Speech to text on the graphics chip (ADR-0027).** The AI models page
   has a new section, **Speech to text**, with two settings: *Run speech to
   text on* (Automatic, Processor, Graphics chip) and *Model for the

@@ -24,6 +24,7 @@ import shutil
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,15 @@ from framefound.local_models.ask import (
     ask,
 )
 from framefound.local_models.hub import UNREACHABLE, HubError, Stopped
-from framefound.local_models.jobs import Cancelled, Failed, JobContext, Why, in_use, register
+from framefound.local_models.jobs import (
+    Cancelled,
+    Failed,
+    JobContext,
+    Later,
+    Why,
+    in_use,
+    register,
+)
 from framefound.local_models.kinds import is_demo_runtime
 from framefound.local_models.settings_store import load_config
 from framefound.storage import stores
@@ -371,6 +380,72 @@ async def _speech_tried(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
             raise Failed(str(err)) from None
     result["prompt_version"] = SPEECH_PROMPT_VERSION
     return result
+
+
+REDO_WAITS_FOR_TONIGHT = "Waiting for the overnight window."
+REDO_QUEUE_BUSY = "the transcription queue is busy with other clips"
+
+
+def _uuid_or_none(raw: object) -> uuid.UUID | None:
+    try:
+        return None if raw in (None, "") else uuid.UUID(str(raw))
+    except ValueError:
+        return None
+
+
+async def _speech_redone(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
+    """Redo transcripts (ai/speech_redo.py): inside the overnight window,
+    hand the transcription worker a few clips at a time until none is left.
+    It listens to nothing itself, and comes back every few minutes."""
+    from framefound.ai import speech_engine, speech_redo
+
+    settings = ctx.deps.settings
+    payload = job.payload if isinstance(job.payload, dict) else {}
+    wanted = str(payload.get("written_by") or "")
+    include = bool(payload.get("include_corrected"))
+    library_id = _uuid_or_none(payload.get("library_id"))
+    now = ctx.deps.now()
+    since = job.created_at if job.created_at.tzinfo else job.created_at.replace(tzinfo=UTC)
+    async with ctx.factory() as db:
+        budgets = (await load_config(db)).budgets()
+        if schedule.has_window(budgets) and not schedule.is_overnight(now, budgets):
+            raise Later(REDO_WAITS_FOR_TONIGHT, not_before=schedule.next_change(now, budgets))
+        choice = await speech_engine.decide(
+            db,
+            settings,
+            now=now,
+            known=ctx.deps.kinds,
+            system=ctx.deps.system or None,
+            machine=ctx.deps.machine or None,
+        )
+        left = await speech_redo.report(
+            db, wanted, library_id=library_id, include_corrected=include, before=since
+        )
+        seen = await speech_redo.turns(db, since, now.astimezone(UTC))
+        done = await speech_redo.redone(db, since, wanted, library_id)
+    todo = [asset_id for asset_id in left.ids if asset_id not in seen.given_up]
+    total = done + len(left.ids)
+    if not todo:
+        return {
+            "kind": speech_redo.KIND,
+            "redone": done,
+            "not_redone": len(left.ids),
+            "written_by": wanted,
+        }
+    said = f"{done} of {total} redone."
+    await ctx.progress(phase="redo", done=done, total=total, message=said)
+    again = now + speech_redo.TICK
+    if speech_engine.written_by(choice, settings) != wanted:
+        # Tonight's engine is not the one that was asked for (the graphics
+        # chip is busy, local AI is paused): nothing is redone by another.
+        raise Later(f"{said} Waiting: {choice.reason}", not_before=again)
+    ready = [asset_id for asset_id in todo if asset_id not in seen.in_flight]
+    if ready:
+        if await speech_redo.queue_busy():
+            raise Later(f"{said} Waiting: {REDO_QUEUE_BUSY}.", not_before=again)
+        for asset_id in ready[: speech_redo.BATCH]:
+            speech_redo.hand_over(asset_id, wanted, include)
+    raise Later(said, not_before=again)
 
 
 async def _record_unparsed(ctx: JobContext, model: LocalModel) -> None:
@@ -776,6 +851,13 @@ register(
     _speech_tried,
     needs_model=False,
     title=lambda job: "Trying speech to text on a sample",
+)
+# Not `needs_model` either: it only hands clips to the transcription worker.
+register(
+    "speech_redo",
+    _speech_redone,
+    needs_model=False,
+    title=lambda job: "Redoing transcripts overnight",
 )
 
 # Later phases' kinds that live in this package are imported here (13.2).

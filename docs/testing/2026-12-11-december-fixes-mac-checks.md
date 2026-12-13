@@ -1159,3 +1159,11 @@ watch for while doing the rest.
     responsive while a long interview is transcribed by day. If (c) shows
     no memory figure, this version of MLX has renamed the call that
     reports it; say so and it will be fixed.
+11. **Redo transcripts (added 2026-12-12, phase 2).** Tested on SQLite
+    with the transcription worker stood in for. On the mini: choose one
+    small library, press **See what would be redone** and check the count
+    looks right; start the run in the evening; the next morning the page
+    should say how many were redone, those clips' transcripts should name
+    the new model with their version raised, and a clip you corrected by
+    hand should be as you left it. The log has `transcript.redo_left` for
+    any clip the worker left because another engine had the turn.

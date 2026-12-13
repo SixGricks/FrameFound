@@ -267,10 +267,18 @@ async def _status(settings: Settings) -> Mapping[str, Any] | None:
         return None
 
 
+def written_by(choice: Choice, settings: Settings | None = None) -> str:
+    """The `model_name` a transcript made by this choice carries."""
+    if choice.engine == "mlx" and choice.model is not None:
+        return choice.model.name
+    return f"faster-whisper/{(settings or get_settings()).whisper_model}"
+
+
 def provider_for(
-    choice: Choice, settings: Settings | None = None
+    choice: Choice, settings: Settings | None = None, *, fallback: bool = True
 ) -> transcription.TranscriptionProvider:
-    """The engine a `Choice` names, with the processor behind the graphics chip."""
+    """The engine a `Choice` names, with the processor behind the graphics
+    chip unless `fallback` is off (a redo wants that engine or nothing)."""
     settings = settings or get_settings()
     if choice.engine == "mlx" and choice.model is not None:
         first = transcription.MlxWhisperProvider(
@@ -279,6 +287,8 @@ def provider_for(
             choice.model.name,
             scratch=settings.data_dir / "tmp",
         )
+        if not fallback:
+            return first
         return transcription.WithFallback(first, transcription.processor_provider())
     if choice.engine == "cuda":
         return transcription.get_transcription_provider()
