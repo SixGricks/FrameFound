@@ -799,6 +799,7 @@ async def record_cut(
     parent: Cut | None = None,
     provenance: Mapping[str, str] | None = None,
     gains: Sequence[float | None] | None = None,
+    narration_id: uuid.UUID | None = None,
 ) -> Cut:
     """Write a cut and its pieces, each with a snapshot of its window, and
     commit.
@@ -835,6 +836,7 @@ async def record_cut(
         piece_count=len(pieces),
         created_by=created_by,
         version=1,
+        narration_id=narration_id,
     )
     if parent is not None:
         root = parent.root_id or parent.id

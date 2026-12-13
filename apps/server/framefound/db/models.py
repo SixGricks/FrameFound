@@ -1074,6 +1074,11 @@ class Cut(Base):
     runtime: Mapped[str | None] = mapped_column(String(30), default=None)
     runtime_version: Mapped[str | None] = mapped_column(String(40), default=None)
     prompt_version: Mapped[str | None] = mapped_column(String(40), default=None)
+    # The reading the Speaker made that lies under it on its own track
+    # (`spoken_audio.id`), so the cut downloads again with it and says it
+    # carries a synthetic voice. Not a foreign key, as the family ids above:
+    # those rows are history and are never deleted.
+    narration_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
 
     pieces: Mapped[list["CutPiece"]] = relationship(
         back_populates="cut", cascade="all, delete-orphan", order_by="CutPiece.position"

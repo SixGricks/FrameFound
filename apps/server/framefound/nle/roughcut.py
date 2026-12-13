@@ -20,10 +20,10 @@ from typing import Any
 
 import structlog
 from pydantic import BaseModel, Field
-from sqlalchemy import inspect, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framefound.db.models import Asset, Cut, CutPiece, Library, PathMapping
+from framefound.db.models import Asset, Cut, CutPiece, Library, PathMapping, SpokenAudio
 from framefound.media import cutpoints, loudness
 from framefound.nle import fcp7, levels, shotlist
 
@@ -81,6 +81,10 @@ class RoughCut(BaseModel):
     )
     cut_id: str | None = Field(default=None, description="The cut history row, when recorded")
     version: int | None = Field(default=None, description="Its version among the cuts it revises")
+    narration: dict[str, Any] | None = Field(
+        default=None,
+        description="The Speaker's reading on its own track, always a synthetic voice",
+    )
 
 
 # --- finding things -----------------------------------------------------------
@@ -202,6 +206,60 @@ def majority_rate(spans: Sequence[tuple[float | None, float]]) -> float | None:
     return first[best]
 
 
+# --- a reading under the cut ------------------------------------------------------
+
+NOT_ON_A_SHARE = (
+    "is kept on the FrameFound server, not in a library's folder, so an editing computer "
+    "cannot open it. Read the script again once the library's output folder can be written."
+)
+
+
+async def find_narration(db: AsyncSession, ref: str) -> SpokenAudio:
+    """The reading `ref` names: its id (or the first eight or more
+    characters of it), or its title, where the newest of that title is
+    meant. A `CutError` in words when there is none, or when it is a file
+    no editing computer can open."""
+    asked = ref.strip()
+    rows = await _by_id(db, SpokenAudio, asked)
+    if rows is None:
+        rows = list(
+            (
+                await db.execute(
+                    select(SpokenAudio)
+                    .where(
+                        SpokenAudio.purpose == "narration",
+                        func.lower(SpokenAudio.title) == asked.lower(),
+                    )
+                    .order_by(SpokenAudio.created_at.desc())
+                    .limit(1)
+                )
+            ).scalars()
+        )
+    if not rows:
+        raise CutError(
+            f"No reading {asked!r}. What the Speaker has read is listed under AI models, "
+            "Speaker, each with its name."
+        )
+    if len(rows) > 1:
+        raise CutError(f"{asked!r} is the start of more than one reading's id; give more of it")
+    row: SpokenAudio = rows[0]
+    if row.purpose != "narration":
+        raise CutError(
+            f"{row.title or asked!r} is a sample from Try it on a sample, not a reading "
+            "written to a library"
+        )
+    if row.fallback or row.library_id is None:
+        raise CutError(f"{row.title or asked!r} {NOT_ON_A_SHARE}")
+    return row
+
+
+def _made_by(row: SpokenAudio) -> str:
+    made = f"{row.model}, voice {row.voice}"
+    if row.created_at is not None:
+        made += f", {row.created_at.day} {row.created_at:%b %Y}"
+    return made
+
+
 # --- the cut ------------------------------------------------------------------
 
 
@@ -223,6 +281,7 @@ async def build_rough_cut(
     must_record: bool = False,
     levels_given: Sequence[float | None] | None = None,
     snap_to_speech: bool = False,
+    narration: str | None = None,
 ) -> RoughCut:
     """Lay `cuts` end to end into an FCP7 XML sequence and, with `record`,
     write it into cut history in the session given (which this commits).
@@ -242,6 +301,12 @@ async def build_rough_cut(
     built, whether or not the cut is to be recorded: the caller meant a cut
     that is not there. `provenance` names the local build that drafted it,
     under the column names of `shotlist.PROVENANCE`.
+
+    `narration` names a reading the Speaker made (`find_narration`). It is
+    laid whole on a track of its own from the first frame, named and marked
+    as a synthetic voice, and not fitted to the picture: that is the
+    editor's. A reading that is not there is refused before anything is
+    built.
     """
     if not cuts:
         raise CutError("Give at least one cut")
@@ -255,6 +320,7 @@ async def build_rough_cut(
     # A blank parent (a client that sends "" for "none") revises nothing.
     asked = str(parent).strip() if parent is not None else ""
     revises = await find_cut(db, asked) if asked else None
+    reading = await find_narration(db, narration) if narration and narration.strip() else None
     still_s = min(max(still_s, 0.5), 60.0)
     # What no XML file can hold (a NUL in a model's reason, say) is left out
     # once, here, so the timeline and the record carry the same words, and
@@ -356,8 +422,32 @@ async def build_rough_cut(
         gains.append(gain)
         built.append(fcp7.Cut(clip, in_s, out_s, note=note, gain_db=gain))
 
+    under: fcp7.Narration | None = None
+    if reading is not None:
+        from framefound.api.v1.panel import _translate
+
+        library = libraries.get(reading.library_id) if reading.library_id else None
+        root = library.root_path.rstrip("/") if library is not None else ""
+        if library is None or not reading.path.startswith(f"{root}/"):
+            raise CutError(f"{reading.title!r} {NOT_ON_A_SHARE}")
+        name = reading.path.rsplit("/", 1)[-1]
+        mapped = profiles.get(library.id) if profiles else None
+        if mapped is None:
+            spoken_path = reading.path
+            unmapped.append(name)
+        else:
+            spoken_path = _translate(reading.path, root, mapped[0].mapped_prefix)
+        under = fcp7.Narration(
+            name=name,
+            path=spoken_path,
+            duration_s=reading.audio_seconds,
+            made_by=fcp7.xml_text(_made_by(reading)),
+        )
+
     # None (the connector's case) leaves the rate to the first video piece.
-    xml = fcp7.build_sequence(title.strip() or DEFAULT_TITLE, built, fps=sequence_fps)
+    xml = fcp7.build_sequence(
+        title.strip() or DEFAULT_TITLE, built, fps=sequence_fps, narration=under
+    )
     total = sum(c.out_s - c.in_s for c in built)
     recorded = False
     cut_id: str | None = None
@@ -381,6 +471,7 @@ async def build_rough_cut(
                 gains=gains,
                 parent=revises,
                 provenance=provenance,
+                narration_id=reading.id if reading is not None else None,
             )
             # The identity survives the commit without a reload, which an
             # async session cannot do lazily; the version is read back by
@@ -410,6 +501,22 @@ async def build_rough_cut(
         note += levels.summary(gains, targets)
     elif any(gain is not None for gain in gains):
         note += " Dialogue levels are as they were when the cut was built."
+    said: dict[str, Any] | None = None
+    if reading is not None and under is not None:
+        note += (
+            f" Narration {under.name!r} ({reading.audio_seconds:.1f}s) lies whole on its own "
+            "audio track from the start, marked as a synthetic voice; it is not fitted to "
+            "the picture."
+        )
+        said = {
+            "id": str(reading.id),
+            "title": reading.title,
+            "file": under.name,
+            "seconds": round(reading.audio_seconds, 2),
+            "model": reading.model,
+            "voice": reading.voice,
+            "synthetic": True,
+        }
     if unmapped:
         note += (
             f" {len(unmapped)} file(s) have no path for "
@@ -434,6 +541,7 @@ async def build_rough_cut(
         recorded=recorded,
         cut_id=cut_id,
         version=version,
+        narration=said,
     )
 
 
@@ -516,5 +624,6 @@ async def rebuild(db: AsyncSession, cut: Cut, *, profile: str | None) -> Rebuilt
         record=False,
         sequence_fps=majority_rate(spans),
         levels_given=kept,
+        narration=str(cut.narration_id) if cut.narration_id is not None else None,
     )
     return Rebuilt(cut=built, missing=missing, offline=offline)

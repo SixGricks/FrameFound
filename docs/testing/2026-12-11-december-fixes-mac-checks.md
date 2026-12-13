@@ -1287,3 +1287,14 @@ watch for while doing the rest.
     if none does, say so, because that means the list needs phonemes.
     Re-transcribe one interview clip and confirm the transcript still
     spells Ley, not Lay.
+23. **A reading under a rough cut (added 2026-12-13, phase 2).** No
+    editing program has opened one of these timelines. Read a short
+    script aloud into a library (check 22's will do), then ask Claude for
+    a rough cut of two or three clips from that library "with the
+    narration <its name>", with your Mac's profile. Import the file in
+    Premiere: there should be a third audio track holding the WAV from
+    the start, online, named "Synthetic voice: …", with a marker on it.
+    Play it and confirm the sound is the reading at its normal speed and
+    pitch. Do the same import in Resolve if you use it. On the cut's page
+    in FrameFound, confirm the "synthetic voice" pill, and download the
+    cut again from there to confirm the reading comes with it.

@@ -656,6 +656,15 @@ function CutInner() {
             downloaded
           </span>
         )}
+        {shown.narration && (
+          <span
+            className="pill"
+            data-tone="warn"
+            title={`A reading the Speaker made lies under this cut: "${shown.narration.title}", ${shown.narration.model}, voice ${shown.narration.voice}. It is marked in the timeline too. If the published video uses it, set the platform's altered or synthetic content disclosure.`}
+          >
+            synthetic voice
+          </span>
+        )}
         <span className="faint" title={shown.created_at ?? undefined}>
           made {relativeTime(shown.created_at)}
           {shown.created_by ? ` by ${shown.created_by}` : ""}
