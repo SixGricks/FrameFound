@@ -157,6 +157,12 @@ def cut_points(
     """
     start = onset(env, first_s, before_s) if env is not None else first_s
     end = offset(env, last_s, after_s) if env is not None else last_s
+    # The sound can run on through a neighbour's edge (no pause between the
+    # lines); the neighbour's own words are never part of this line's handle.
+    if before_s is not None and before_s <= first_s:
+        start = max(start, before_s)
+    if after_s is not None and after_s >= last_s:
+        end = min(end, after_s)
     if end <= start:
         start, end = first_s, last_s
     in_s = start - PRE_ROLL_S

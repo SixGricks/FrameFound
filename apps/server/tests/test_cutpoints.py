@@ -111,6 +111,17 @@ def test_in_a_short_gap_each_line_takes_half() -> None:
     assert first[1] == second[0] == 2.05
 
 
+def test_talk_that_runs_on_does_not_take_the_next_lines_first_sound() -> None:
+    """No pause between two lines: the sound never drops, so the search for
+    where this one stops ran to the next line's start and one step past it,
+    and the whole post-roll then sat on the neighbour's opening word."""
+    env = voice((0.5, 3.5))
+    _, out_s = cutpoints.cut_points(1.0, 1.9, None, 2.0, env)
+    assert out_s == 2.0
+    in_s, _ = cutpoints.cut_points(2.0, 3.0, 1.9, None, env)
+    assert in_s == 1.9
+
+
 def test_the_levels_ffmpeg_prints_are_read_on_the_clips_clock() -> None:
     printed = (
         "frame:0    pts:0       pts_time:0\n"
