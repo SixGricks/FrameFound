@@ -24,6 +24,17 @@ versioning: [Semantic Versioning](https://semver.org/).
   before a worker is free. Each queue is now several Redis lists, one per
   priority step; the System page, the scanner's "is this queue busy" guard
   and the Looker's wait for copies count all of them.
+- **Dialogue at one loudness in built timelines.** Each transcript segment
+  now keeps how loud it is (BS.1770 integrated loudness, in LUFS), measured
+  from the clip's proxy when it is transcribed, or the first time a cut
+  uses a clip transcribed before this. `build_selects` and `build_rough_cut`
+  put a clip level on every piece that is mostly speech, bringing it to the
+  library's dialogue level (-22 LUFS to start with; Libraries → a library →
+  **Dialogue level**, where an empty box turns it off). The level is an
+  ordinary clip volume in Premiere, at most +12 dB, and the tool's answer
+  says how many pieces were levelled and by how much. B-roll and photos get
+  no level. Migration 0039 adds `transcript_segments.loudness_lufs` and
+  `libraries.dialogue_lufs`; nothing existing is rewritten.
 - **Redo transcripts with the model now chosen (ADR-0027).** Manage → AI
   models → Speech to text has "Redo transcripts with this model". **See
   what would be redone** counts the clips whose transcript was written by

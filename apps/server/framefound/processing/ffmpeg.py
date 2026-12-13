@@ -471,3 +471,37 @@ def speech_tone(dst: Path, seconds: int) -> None:
 def extract_speech_audio(src: Path, dst: Path, streams: int) -> None:
     """Write the mixed speech track for transcription (see speech_mix_args)."""
     _run(speech_mix_args(src, dst, streams), SPEECH_TIMEOUT_S)
+
+
+LOUDNESS_TIMEOUT_S = 600
+
+
+def loudness_meter(src: Path, start_s: float | None = None, length_s: float | None = None) -> str:
+    """What the EBU R 128 meter reads over `src`'s first audio stream: one
+    momentary reading every 100 ms, as ffmpeg prints them (media/loudness.py
+    reads the text). `start_s` and `length_s` measure only that stretch, and
+    the readings' clock then starts at zero there.
+
+    Only sound is decoded, so an hour of proxy takes seconds.
+    """
+    if shutil.which("ffmpeg") is None:
+        raise FfmpegError("ffmpeg is not installed")
+    argv = ["ffmpeg", "-nostdin", "-nostats", "-v", "error"]
+    if start_s is not None and start_s > 0:
+        argv += ["-ss", f"{start_s:.3f}"]
+    if length_s is not None:
+        argv += ["-t", f"{length_s:.3f}"]
+    argv += ["-i", str(src), "-vn", "-map", "0:a:0"]
+    argv += ["-af", "ebur128=metadata=1,ametadata=mode=print:key=lavfi.r128.M:file=-"]
+    argv += ["-f", "null", "-"]
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed binary, argv form, no shell
+            argv, capture_output=True, timeout=LOUDNESS_TIMEOUT_S, check=False
+        )
+    except subprocess.TimeoutExpired as err:
+        raise FfmpegError("Measuring loudness took too long and was stopped") from err
+    if completed.returncode != 0:
+        tail = completed.stderr.decode("utf-8", errors="replace")[-400:]
+        log.warning("ffmpeg.loudness_failed", returncode=completed.returncode, stderr_tail=tail)
+        raise FfmpegError("The sound could not be measured")
+    return completed.stdout.decode("utf-8", errors="replace")

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 
+import LibraryDialogueLevel from "@/components/LibraryDialogueLevel";
 import LibraryGlossary from "@/components/LibraryGlossary";
 import LibrarySettingsEditor from "@/components/LibrarySettingsEditor";
 import PathMappingsEditor from "@/components/PathMappingsEditor";
@@ -282,6 +283,18 @@ export default function LibrariesPage() {
                 }
               />
               <LibraryGlossary
+                library={lib}
+                onSaved={(updated) =>
+                  setLibraries((all) =>
+                    all.map((each) =>
+                      each.id === updated.id
+                        ? { ...each, ...updated, asset_count: each.asset_count }
+                        : each,
+                    ),
+                  )
+                }
+              />
+              <LibraryDialogueLevel
                 library={lib}
                 onSaved={(updated) =>
                   setLibraries((all) =>

@@ -298,3 +298,29 @@ async def test_a_dot_inside_a_folder_name_is_an_ordinary_output_folder(
     answer = await patch(site, output_folder="Timelines/v1.2 built")
     assert answer.status_code == 200, answer.text
     assert (await stored(site))["output_folder"] == "Timelines/v1.2 built"
+
+
+async def test_the_dialogue_level_is_stored_cleared_by_null_and_refused_out_of_range(
+    site: dict[str, Any],
+) -> None:
+    """The loudness a timeline's dialogue is brought to (media/loudness.py).
+    A library starts at -22; null turns the levelling off; a number nobody
+    mixes to is refused with the range, and nothing is stored."""
+    listed = (await site["http"].get(f"/api/v1/libraries/{site['library_id']}")).json()
+    assert listed["dialogue_lufs"] == -22.0
+
+    answer = await patch(site, dialogue_lufs=-20.04)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["dialogue_lufs"] == -20.0
+
+    for wrong in (20, -3, -55):
+        assert "-40 to -8" in reason(await patch(site, dialogue_lufs=wrong))
+    async with site["factory"]() as db:
+        library = await db.get(Library, site["library_id"])
+        assert library is not None and library.dialogue_lufs == -20.0
+
+    answer = await patch(site, dialogue_lufs=None)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["dialogue_lufs"] is None
+    # Leaving it out of a later save does not bring it back.
+    assert (await patch(site, time_zone="America/New_York")).json()["dialogue_lufs"] is None

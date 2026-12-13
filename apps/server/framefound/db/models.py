@@ -216,6 +216,12 @@ class Library(Base):
     # given to speech recognition as hints, and used to put known
     # mis-hearings right in what it wrote (media/glossary.py).
     glossary: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, server_default="[]")
+    # The loudness (LUFS) a dialogue piece is brought to in the timelines
+    # built for this library, by a level on the clip; None leaves every
+    # piece as it was recorded (media/loudness.py).
+    dialogue_lufs: Mapped[float | None] = mapped_column(
+        Float, default=-22.0, server_default="-22.0"
+    )
 
     assets: Mapped[list["Asset"]] = relationship(back_populates="library")
     path_mappings: Mapped[list["PathMapping"]] = relationship(
@@ -478,6 +484,10 @@ class TranscriptSegment(Base):
     # What the recogniser wrote, kept the first time `text` is changed by
     # the glossary or by hand. None: `text` is as it was heard.
     heard: Mapped[str | None] = mapped_column(Text, default=None)
+    # How loud this stretch is: BS.1770 integrated loudness in LUFS, read
+    # from the proxy's sound (media/loudness.py). None: not measured yet, or
+    # nothing in it rises above the meter's floor.
+    loudness_lufs: Mapped[float | None] = mapped_column(Float, default=None)
 
     transcript: Mapped[Transcript] = relationship(back_populates="segments")
 

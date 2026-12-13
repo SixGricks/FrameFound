@@ -208,7 +208,12 @@ appear only when a `profile` is given. The `captured` column is the day in
 the library's time zone (UTC where the library has none); `captured_at` in
 a `verbose` answer is the moment in UTC. `build_rough_cut` and
 `build_selects` answer with a few lines of text and write the timeline to a
-file; `scan` and `processing_status` answer in plain text.
+file; `scan` and `processing_status` answer in plain text. Both builders
+put a clip level on each piece that is mostly speech, bringing it to the
+library's dialogue level (-22 LUFS unless the library says otherwise, off
+when it has none), and say so in the answer: "Dialogue levelled to -22 LUFS
+on 5 of 9 pieces (-4.5 to +3 dB)". It is a clip volume the editor can
+change; b-roll and photos get none.
 [How big the answers are](#how-big-the-answers-are) has the sizes. The web
 UI and the panels are unchanged — they use the REST API.
 

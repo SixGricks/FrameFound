@@ -14,6 +14,7 @@ the originals, at the paths the editing machine sees them by.
 """
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -26,6 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.auth.deps import CurrentUser, DbDep
 from framefound.db.models import Asset, Frame, Library, Transcript, TranscriptSegment
+from framefound.media import loudness
+from framefound.nle import levels
 from framefound.nle import selects as nle
 from framefound.nle.fcp7 import Clip, picture_end_s
 
@@ -399,6 +402,32 @@ def _clip(asset: Asset, path: str) -> Clip:
     )
 
 
+async def _levels(
+    db: AsyncSession,
+    final: list[nle.Moment],
+    by_id: Mapping[str, Asset],
+    library_of: Mapping[uuid.UUID, Library],
+) -> list[float | None]:
+    """The level for each select: what brings the speech in it to its
+    library's dialogue loudness, None where it is not dialogue or the
+    library sets no level. The moment itself decides whether it is
+    dialogue; the handles either side are not counted against it."""
+    spans: dict[uuid.UUID, tuple[float, float]] = {}
+    for moment in final:
+        asset = by_id[moment.asset_id]
+        if asset.media_type != "video" or library_of[asset.id].dialogue_lufs is None:
+            continue
+        first, last = spans.get(asset.id, (moment.in_s, moment.out_s))
+        spans[asset.id] = (min(first, moment.in_s), max(last, moment.out_s))
+    heard = await levels.heard(db, spans)
+    gains: list[float | None] = []
+    for moment in final:
+        asset = by_id[moment.asset_id]
+        measured = loudness.of_piece(heard.get(asset.id, []), moment.in_s, moment.out_s)
+        gains.append(loudness.gain_db(measured, library_of[asset.id].dialogue_lufs))
+    return gains
+
+
 def _when(asset: Asset) -> datetime | None:
     """For ordering by capture: the camera's clock, else the shoot folder's date."""
     if asset.captured_at is not None:
@@ -505,7 +534,8 @@ async def assemble(db: AsyncSession, request: SelectsRequest) -> SelectsResult:
         )
 
     title = request.title.strip() or "FrameFound"
-    xml = nle.build_selects_xml(title, final, sources, handles_s=request.handles_s)
+    gains = await _levels(db, final, by_id, library_of)
+    xml = nle.build_selects_xml(title, final, sources, handles_s=request.handles_s, gains=gains)
     selects = [
         SelectOut(
             name=nle.select_name(
@@ -542,6 +572,15 @@ async def assemble(db: AsyncSession, request: SelectsRequest) -> SelectsResult:
             f" {marked} markers: moments of one clip that would overlap share a select, "
             "and each has its own marker."
         )
+    note += levels.summary(
+        gains,
+        {
+            target
+            for m, gain in zip(final, gains, strict=True)
+            if gain is not None
+            and (target := library_of[by_id[m.asset_id].id].dialogue_lufs) is not None
+        },
+    )
     if past_picture:
         note += (
             f" Left out: matches after the end of the picture in {', '.join(past_picture[:10])}."

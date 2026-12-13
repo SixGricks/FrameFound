@@ -24,7 +24,8 @@ from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.db.models import Asset, Cut, CutPiece, Library, PathMapping
-from framefound.nle import fcp7, shotlist
+from framefound.media import loudness
+from framefound.nle import fcp7, levels, shotlist
 
 log = structlog.get_logger()
 
@@ -261,6 +262,22 @@ async def build_rough_cut(
         if cut.id not in assets:
             assets[cut.id] = await find_asset(db, cut.id)
 
+    # How loud the speech in each video piece is, measured now where it
+    # never was: before anything else is pending in this session, because
+    # keeping a measurement commits it.
+    spans: dict[uuid.UUID, tuple[float, float]] = {}
+    for cut in cuts:
+        asset = assets[cut.id]
+        library = libraries.get(asset.library_id)
+        if asset.media_type != "video" or library is None or library.dialogue_lufs is None:
+            continue
+        last = cut.out_s if cut.out_s is not None else float("inf")
+        first, end = spans.get(asset.id, (cut.in_s, last))
+        spans[asset.id] = (min(first, cut.in_s), max(end, last))
+    heard = await levels.heard(db, spans)
+    gains: list[float | None] = []
+    targets: set[float] = set()
+
     built: list[fcp7.Cut] = []
     unmapped: list[str] = []
     for cut, note in zip(cuts, notes, strict=True):
@@ -287,6 +304,7 @@ async def build_rough_cut(
         if asset.media_type == "image":
             hold = (cut.out_s - cut.in_s) if cut.out_s is not None else still_s
             built.append(fcp7.Cut(clip, 0.0, max(0.5, hold), is_still=True, note=note))
+            gains.append(None)
             continue
         # Where the picture ends, which is before the container's duration
         # when its audio runs on: an out point past it would be recorded in
@@ -300,7 +318,12 @@ async def build_rough_cut(
                 f"{asset.filename}: out_s ({out_s:g}) must be after in_s ({cut.in_s:g})"
                 + (f"; the clip is {end_s:g}s long" if end_s else "")
             )
-        built.append(fcp7.Cut(clip, cut.in_s, out_s, note=note))
+        target = getattr(libraries.get(asset.library_id), "dialogue_lufs", None)
+        gain = loudness.gain_db(loudness.of_piece(heard.get(asset.id, []), cut.in_s, out_s), target)
+        if gain is not None and target is not None:
+            targets.add(target)
+        gains.append(gain)
+        built.append(fcp7.Cut(clip, cut.in_s, out_s, note=note, gain_db=gain))
 
     # None (the connector's case) leaves the rate to the first video piece.
     xml = fcp7.build_sequence(title.strip() or DEFAULT_TITLE, built, fps=sequence_fps)
@@ -346,6 +369,7 @@ async def build_rough_cut(
             log.warning("mcp.cut_not_recorded", exc_info=True)
     safe = "".join(ch if ch.isalnum() or ch in " -_" else "-" for ch in title).strip()
     note = f"{len(built)} cuts, {total:.1f}s."
+    note += levels.summary(gains, targets)
     if unmapped:
         note += (
             f" {len(unmapped)} file(s) have no path for "

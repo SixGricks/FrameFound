@@ -459,6 +459,10 @@ class Cut:
     # and left the others unmarked. Written after the note's marker; the
     # note need not be set.
     markers: list[Marker] = field(default_factory=list)
+    # A level on this piece's sound, in decibels: what brings its dialogue
+    # to the library's loudness (media/loudness.py). None writes no level
+    # and the piece plays as it was recorded.
+    gain_db: float | None = None
 
 
 def build_sequence(
@@ -607,10 +611,37 @@ def _sequence_element(
                 source_track = ET.SubElement(item, "sourcetrack")
                 ET.SubElement(source_track, "mediatype").text = "audio"
                 ET.SubElement(source_track, "trackindex").text = str(channel)
+                if cut.gain_db:
+                    item.append(_level_filter(cut.gain_db))
                 track_el.append(item)
 
     duration_el.text = str(position)
     return sequence
+
+
+# The most a clip's level goes up to in Premiere: +12 dB, as a ratio.
+_LEVEL_MAX = 3.98109
+
+
+def _level_filter(gain_db: float) -> ET.Element:
+    """The "Audio Levels" filter Premiere reads a clip's volume from, and
+    writes in its own FCP7 exports. The level is a ratio: 1 is the sound as
+    recorded, 2 is about +6 dB."""
+    level = min(_LEVEL_MAX, 10 ** (gain_db / 20))
+    filter_el = ET.Element("filter")
+    effect = ET.SubElement(filter_el, "effect")
+    ET.SubElement(effect, "name").text = "Audio Levels"
+    ET.SubElement(effect, "effectid").text = "audiolevels"
+    ET.SubElement(effect, "effectcategory").text = "audiolevels"
+    ET.SubElement(effect, "effecttype").text = "audiolevels"
+    ET.SubElement(effect, "mediatype").text = "audio"
+    parameter = ET.SubElement(effect, "parameter", {"authoringApp": "PremierePro"})
+    ET.SubElement(parameter, "parameterid").text = "level"
+    ET.SubElement(parameter, "name").text = "Level"
+    ET.SubElement(parameter, "valuemin").text = "0"
+    ET.SubElement(parameter, "valuemax").text = f"{_LEVEL_MAX:g}"
+    ET.SubElement(parameter, "value").text = f"{level:.5f}".rstrip("0").rstrip(".")
+    return filter_el
 
 
 @dataclass(frozen=True)

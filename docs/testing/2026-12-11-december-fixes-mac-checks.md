@@ -1167,3 +1167,13 @@ watch for while doing the rest.
     the new model with their version raised, and a clip you corrected by
     hand should be as you left it. The log has `transcript.redo_left` for
     any clip the worker left because another engine had the turn.
+12. **Dialogue levels (added 2026-12-13, phase 2).** The meter is tested
+    against a tone of known level; the XML has not been opened in
+    Premiere. On the mini: ask for selects (or a rough cut) of two
+    interview bites from different days and open the XML in Premiere. Each
+    bite's clip should show a volume change in Effect Controls → Audio →
+    Volume → Level (for example -4.0 dB), the b-roll should show 0 dB, and
+    the tool's answer should say "Dialogue levelled to -22 LUFS on …". If
+    Premiere shows 0 dB on the bites, or refuses the file, say so: the
+    filter's spelling is the thing to fix. Then play the bites against the
+    Loudness Radar or the audio meters: they should sit near -22 LUFS.

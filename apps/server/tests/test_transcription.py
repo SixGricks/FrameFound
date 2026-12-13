@@ -155,3 +155,46 @@ def test_vtt_formatting() -> None:
 
 def test_transcribe_task_routed_to_transcribe_queue() -> None:
     assert task_module.transcribe_asset.queue == "transcribe"
+
+
+async def test_each_segment_is_given_its_loudness_from_the_proxy(env: dict) -> None:
+    """After the words are saved, the proxy on local disk is read for how
+    loud each segment is (media/loudness.py), so a timeline can level its
+    dialogue. The proxy here is a tone at -23 for six seconds, then -35."""
+    import shutil
+
+    from test_loudness import tone
+
+    from framefound.processing import shots
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+    proxy = shots.proxy_path(env["tmp"] / "data", env["asset_id"])
+    proxy.parent.mkdir(parents=True, exist_ok=True)
+    tone(proxy, -23, -35, -35)
+    await _run_transcribe(env)
+
+    async with env["factory"]() as db:
+        rows = await db.scalars(select(TranscriptSegment).order_by(TranscriptSegment.start_ms))
+        levels = [row.loudness_lufs for row in rows]
+    # 0-4.2 s is all in the loud part; 9.8-14 s is all in the quiet part.
+    assert levels[0] == pytest.approx(-23.0, abs=0.5)
+    assert levels[2] == pytest.approx(-35.0, abs=0.5)
+
+
+async def test_a_transcript_is_kept_when_its_loudness_cannot_be_measured(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from framefound.nle import levels
+
+    async def broken(*_: object) -> int:
+        raise RuntimeError("the meter fell over")
+
+    monkeypatch.setattr(levels, "measure_transcript", broken)
+    await _run_transcribe(env)
+
+    async with env["factory"]() as db:
+        transcript = (await db.execute(select(Transcript))).scalar_one()
+        segments = (await db.execute(select(TranscriptSegment))).scalars().all()
+    assert transcript.segment_count == 3
+    assert [segment.loudness_lufs for segment in segments] == [None, None, None]

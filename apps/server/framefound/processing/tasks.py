@@ -661,6 +661,18 @@ async def _transcribe(
         language=result.language,
         segments=len(result.segments),
     )
+    # How loud each segment is, from the proxy already on local disk, so a
+    # timeline can level its dialogue. The transcript above is committed: a
+    # failure here costs only the measurement, which is taken again the
+    # first time a cut uses this clip (nle/levels.py).
+    try:
+        from framefound.nle import levels
+
+        measured = await levels.measure_transcript(db, asset.id)
+        log.info("transcript.loudness", asset_id=str(asset.id), segments=measured)
+    except Exception:
+        await db.rollback()
+        log.warning("transcript.loudness_failed", asset_id=str(asset.id), exc_info=True)
 
 
 @celery_app.task(

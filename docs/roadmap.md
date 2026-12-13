@@ -308,11 +308,40 @@ use Reprocess on one clip).
 - A redo reads each original's sound from the share again (the local
   speech track is only kept until a clip's first transcript).
 
+### 2026-12-13 — Built: loudness per segment, and dialogue levelled in cuts (phase 2, part 7)
+
+The December brief, part 4.3: on 10 December the new bites measured about
+-18 LUFS and the ones already in the piece about -22, and each was matched
+by hand.
+
+- Every transcript segment keeps its integrated loudness (ITU-R BS.1770,
+  from ffmpeg's EBU R 128 meter, gated so a pause does not pull a sentence
+  down). It is read from the proxy's sound on local disk, after the clip is
+  transcribed; a clip transcribed earlier is measured the first time a cut
+  uses it, over the stretch that cut needs, and the answer is kept.
+- `build_selects` and `build_rough_cut` set a clip level on each piece
+  where speech fills at least half of it, bringing that speech to the
+  library's dialogue level. The level is Premiere's own "Audio Levels"
+  filter in the FCP7 XML, so the editor sees and changes it as any clip
+  volume. It stops at +12 dB, which is as far as a clip's level goes; the
+  answer says when a piece needed more.
+- The dialogue level is a setting of each library on the Libraries page
+  (-22 LUFS to start with; an empty box turns levelling off).
+
+- Not opened in Premiere or Resolve: the filter is written as Premiere
+  writes it in its own exports, from memory of that format. Mac check 12
+  is the test.
+- The proxy's sound is the original's first audio stream as stereo. A clip
+  whose speech is on a later stream (a lav on stream 2) is measured, and
+  levelled, by its first stream.
+- The level is one number for the piece. Nothing is compressed or limited,
+  and no file is changed.
+
 **Still to build in Phase 2:** the benchmark on the operator's own clips
 (word error rate against three hand-corrected transcripts, in
 `docs/benchmarks.md`), the processor's model as a setting on the page,
-loudness for each segment with selects trimmed to word gaps, and fewer
-Looker calls for near-identical frames.
+selects trimmed to the gaps between words, and fewer Looker calls for
+near-identical frames.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 
