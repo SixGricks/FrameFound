@@ -5,11 +5,11 @@
 // saved when it is left, and what the engine first wrote is kept (shown
 // under a changed line).
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { ApiError, api, type TranscriptSegment } from "@/lib/api";
 import { timecode } from "@/lib/format";
-import { lineChanged, tidyLine } from "@/lib/transcriptCorrect";
+import { inTurn, lineChanged, tidyLine } from "@/lib/transcriptCorrect";
 
 export default function TranscriptCorrect({
   assetId,
@@ -28,6 +28,8 @@ export default function TranscriptCorrect({
   const [typed, setTyped] = useState<Record<number, string>>({});
   const [problems, setProblems] = useState<Record<number, string>>({});
   const [saving, setSaving] = useState<number | null>(null);
+  // One save at a time: see `inTurn`.
+  const turn = useRef(inTurn());
 
   async function leave(index: number) {
     const segment = segments[index];
@@ -39,7 +41,8 @@ export default function TranscriptCorrect({
     }
     setSaving(index);
     try {
-      const saved = await api.rewriteLine(assetId, segment.id, tidyLine(text));
+      const id = segment.id;
+      const saved = await turn.current(() => api.rewriteLine(assetId, id, tidyLine(text)));
       onSaved(index, saved);
       setTyped(({ [index]: _dropped, ...rest }) => rest);
       setProblems(({ [index]: _dropped, ...rest }) => rest);

@@ -3,6 +3,7 @@
 
 import { StreamRefused, chatEvent, readEventStream } from "./chatStream";
 import { urlStatus } from "./probe";
+import { sent } from "./sent";
 
 export type MediaType = "image" | "video" | "audio";
 
@@ -3267,7 +3268,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`/api/v1${path}`, { ...init, credentials: "same-origin" });
+  const resp = await fetch(`/api/v1${path}`, sent(init));
   if (!resp.ok) throw await refusal(resp, path);
   return resp.status === 204 ? (undefined as T) : ((await resp.json()) as T);
 }
@@ -4056,6 +4057,7 @@ export const api = {
   tryLocalSpeech: (assetId?: string | null) =>
     request<LocalModelTest>("/local-models/speech/test", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(assetId ? { asset_id: assetId } : {}),
     }),
   speechRedoReport: (ask: SpeechRedoAsk = {}) => {
