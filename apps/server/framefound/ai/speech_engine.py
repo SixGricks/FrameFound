@@ -264,6 +264,14 @@ async def _ready(
         python = kind.program(folder)
         if python is None:
             return f"{kind.label} {version} is recorded as installed but its files are gone."
+        if isinstance(kind, FasterWhisper):
+            # It runs inside FrameFound, so what writes a transcript is the
+            # package in FrameFound's own environment: after an update that is
+            # not the version recorded when Install was pressed.
+            running = kind.own_version()
+            if running is None:
+                return f"{kind.label} is not part of this install."
+            version = running
         try:
             where = library.serving_dir(
                 registry.snapshot(model), need_local=False, settings=settings

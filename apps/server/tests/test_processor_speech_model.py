@@ -7,6 +7,8 @@ in place of the size named in framefound.env. Its one weights file is a
 exception to exactly that file, checked by how it begins.
 """
 
+import sys
+import types
 import uuid
 from pathlib import Path
 from typing import Any
@@ -371,3 +373,66 @@ async def test_a_comparison_has_every_processor_model_once(site: Site) -> None:
     await site.client.put(f"{URL}/settings", json={"speech_processor_model_id": model_id})
     (only,) = await who()
     assert only.name == name and only.model_id == uuid.UUID(model_id)
+
+
+def test_only_one_processor_model_is_held_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Choosing a downloaded model after the built-in one has been used (or
+    going back) must not leave both sets of weights in the Mac's memory."""
+
+    class Weights:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+    stand_in = types.ModuleType("faster_whisper")
+    stand_in.WhisperModel = Weights  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "faster_whisper", stand_in)
+    monkeypatch.setattr(transcription, "_loaded", {})
+
+    built_in = transcription.FasterWhisperProvider("small", "cpu")
+    chosen = transcription.FasterWhisperProvider("/models/ct2", "cpu", name="faster-whisper/x")
+    on_card = transcription.FasterWhisperProvider("small", "cuda")
+    on_card._load()
+    built_in._load()
+    assert built_in._model is not None
+    chosen._load()
+    assert built_in._model is None and chosen._model is not None
+    # Back to "Built in": the chosen one is let go of in its turn.
+    built_in._load()
+    assert chosen._model is None and built_in._model is not None
+    # Loading the same one again changes nothing, and another device is its own.
+    held = built_in._model
+    assert built_in._load() is held
+    assert on_card._model is not None
+
+
+async def test_a_transcript_names_the_faster_whisper_that_runs_not_the_one_recorded(
+    site: Site,
+) -> None:
+    """After a FrameFound update carries a newer faster-whisper, the version
+    recorded when Install was pressed is no longer what writes transcripts."""
+    model_id = await with_ct2(site)
+    saved = await site.client.put(f"{URL}/settings", json={"speech_processor_model_id": model_id})
+    assert saved.status_code == 200, saved.text
+    recorded = site.kinds["faster-whisper"]
+
+    class Updated(type(recorded)):  # type: ignore[misc]
+        def own_version(self) -> str | None:
+            return "1.3.0"
+
+    site.kinds["faster-whisper"] = Updated()
+    choice = await decided(site)
+    assert choice.processor is not None
+    assert choice.processor.runtime_version == "1.3.0"
+    assert speech_engine.written_by(choice) == f"faster-whisper/1.3.0/{CT2}@{CT2_BUILD[:7]}"
+
+    class Gone(type(recorded)):  # type: ignore[misc]
+        def own_version(self) -> str | None:
+            return None
+
+    site.kinds["faster-whisper"] = Gone()
+    choice = await decided(site)
+    assert choice.processor is None
+    assert choice.processor_problem == (
+        "faster-whisper is not part of this install. Until then the processor uses "
+        "faster-whisper/small."
+    )

@@ -137,6 +137,10 @@ def _words(raw: object) -> tuple[Word, ...]:
     return tuple(found)
 
 
+# The faster-whisper provider whose weights are loaded, by device.
+_loaded: dict[str, "FasterWhisperProvider"] = {}
+
+
 class FasterWhisperProvider:
     """Local CTranslate2-based Whisper. Model weights download on first use
     into the models volume; int8 on CPU, float16 on CUDA."""
@@ -157,6 +161,10 @@ class FasterWhisperProvider:
         self._download_root = download_root or models_dir()
         self._model: object | None = None
 
+    def release(self) -> None:
+        """Let go of the loaded weights; the next file loads them again."""
+        self._model = None
+
     def _load(self) -> object:
         if self._model is None:
             try:
@@ -167,6 +175,13 @@ class FasterWhisperProvider:
                 ) from err
             compute = "float16" if self._device == "cuda" else "int8"
             log.info("transcription.loading_model", model=self._model_size, device=self._device)
+            # One set of weights per device in a process: the built-in size
+            # and a model chosen on the AI models page are separate providers,
+            # and the one no longer used must not stay in the Mac's memory.
+            held = _loaded.get(self._device)
+            if held is not None and held is not self:
+                held.release()
+            _loaded[self._device] = self
             self._model = WhisperModel(
                 self._model_size,
                 device=self._device,
