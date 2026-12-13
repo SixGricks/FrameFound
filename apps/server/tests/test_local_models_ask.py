@@ -1121,7 +1121,13 @@ def test_the_outside_world_is_handed_in_one_place(tmp_path: Path) -> None:
     deps = deps_for(site.settings)
 
     assert isinstance(deps, Deps) and deps.settings is site.settings
-    assert list(deps.kinds) == ["mlx-vlm", "llama-cpp", "mlx-whisper", "faster-whisper"]
+    assert list(deps.kinds) == [
+        "mlx-vlm",
+        "llama-cpp",
+        "mlx-whisper",
+        "faster-whisper",
+        "onnx-search",
+    ]
     assert isinstance(deps.server, HttpModelServer)
     assert isinstance(deps.hub_for("not-a-real-token"), HttpHub)
     assert deps.uv == "uv" and deps.system and deps.machine
