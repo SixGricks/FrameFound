@@ -17,6 +17,7 @@ import struct
 import uuid
 import wave
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Any
@@ -581,6 +582,69 @@ async def test_a_speakers_test_reads_the_sample_and_reports_time_and_memory(
     heard = await site.client.get(f"{SPEAKER}/spoken/{row.id}/audio")
     mark = synthetic_wav.read_mark(heard.content)
     assert heard.status_code == 200 and mark is not None and mark.synthetic
+
+
+async def test_the_sample_is_read_at_the_speed_chosen_on_the_page(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_id, program = await with_kokoro(site, monkeypatch)
+    await choose(site, model_id, speed=1.2)
+    assert (await site.client.post(f"{URL}/models/{model_id}/test")).status_code == 202
+    await site.drain()
+    assert program.asked[-1]["speed"] == 1.2
+    async with site.factory() as db:
+        (row,) = (await db.scalars(select(SpokenAudio))).all()
+    assert row.speed == 1.2
+
+
+async def test_a_reading_keeps_the_model_it_was_asked_of(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job names its model, so the model cannot be removed from under a
+    reading, and choosing another for the Speaker does not change one
+    already asked for."""
+    model_id, program = await with_kokoro(site, monkeypatch)
+    library_id = await a_library(site)
+    await choose(site, model_id)
+    asked = await site.client.post(
+        f"{SPEAKER}/speak", json={"script": "Hello.", "library_id": library_id}
+    )
+    assert asked.status_code == 202, asked.text
+    async with site.factory() as db:
+        job = (await db.scalars(select(LocalAiJob).where(LocalAiJob.kind == "speak"))).one()
+        # The column the page reads before it lets a model be removed.
+        assert str(job.model_id) == model_id
+    await choose(site, "")
+    await site.drain()
+    async with site.factory() as db:
+        job = (await db.scalars(select(LocalAiJob).where(LocalAiJob.kind == "speak"))).one()
+    assert job.state == "done", job.message
+    assert len(program.asked) == 1
+
+
+async def test_a_script_asked_for_while_local_ai_is_paused_waits_for_resume(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_id, program = await with_kokoro(site, monkeypatch)
+    library_id = await a_library(site)
+    await choose(site, model_id)
+    asked = await site.client.post(
+        f"{SPEAKER}/speak", json={"script": "Hello.", "library_id": library_id}
+    )
+    assert asked.status_code == 202, asked.text
+    assert (await site.client.put(f"{URL}/settings", json={"paused": True})).status_code == 200
+    await site.drain()
+    async with site.factory() as db:
+        job = (await db.scalars(select(LocalAiJob).where(LocalAiJob.kind == "speak"))).one()
+    assert job.state == "waiting", (job.state, job.message)
+    assert program.asked == []
+    assert (await site.client.put(f"{URL}/settings", json={"paused": False})).status_code == 200
+    site.clock.at += timedelta(hours=1)
+    await site.drain()
+    async with site.factory() as db:
+        job = (await db.scalars(select(LocalAiJob).where(LocalAiJob.kind == "speak"))).one()
+    assert job.state == "done", job.message
+    assert len(program.asked) == 1
 
 
 async def test_a_file_that_lost_its_mark_is_not_played(
