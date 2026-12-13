@@ -239,10 +239,57 @@ engine at constant quality.
   read on the Mac (Manage → System → Ingest times) before this is
   installed.
 
-**Still to build in Phase 2:** the choice of processor or graphics chip
-and of model (the MLX engine), the benchmark on the operator's own clips,
-loudness for each segment with selects trimmed to word gaps, hot-folder
-files worked on first, and fewer Looker calls for near-identical frames.
+### 2026-12-12 — Built: new footage first (phase 2, part 4)
+
+Files in a library's hot folders, and in any folder named `Interview`,
+are worked on ahead of everything else waiting in the same queue. The
+metadata stage marks them; each stage passes the mark to the stages it
+starts. Ordinary work is sent one priority step behind, and the broker
+hands a worker the earlier step first.
+
+- Checked against a real Redis through Celery: three ordinary jobs queued
+  first, then a hot one and one started by a hot job; the worker received
+  the last two first. Celery's own "inherit the parent's priority" setting
+  does not work once a default priority is set, so FrameFound does it.
+- The metadata stage itself is not moved up (it is what finds out where
+  the file is). It is seconds per file; behind a first scan of a large
+  library a new file would still wait for it.
+- The folder names are fixed (`Interview`, `Interviews`, any capitals).
+  Making them a library setting is small if another name is wanted.
+- The Looker's ingest job is one job per library and is not reordered by
+  this. Not run on the Mac.
+
+### 2026-12-12 — Built: speech to text on the graphics chip (phase 2, part 5)
+
+The AI models page has a **Speech to text** section: where it runs
+(Automatic, Processor, Graphics chip) and which MLX Whisper model the
+graphics chip is given, with a sentence saying which engine the next file
+would get and why, and **Try it on a sample** (time, speed against the
+clip's length, memory). ADR-0027 has the rules as built.
+
+- MLX Whisper is a third kind of software on the page. A speech model is
+  added and checked like any other; it takes sound and is never offered
+  as Looker or Editor. Before this, a Whisper build would have been
+  accepted by MLX-VLM "with a caveat" and offered as the Editor.
+- To use it: add `openai` to the makers (Approved publishers), install
+  MLX Whisper (Software), add `mlx-community/whisper-large-v3-turbo`
+  (Add a model), choose it under Speech to text, press Try it on a
+  sample. Parakeet is not offered: MLX Whisper runs Whisper builds only,
+  and its licence question is still open.
+- The transcription worker asks which engine for each file, so a change
+  on the page applies from the next file with no restart.
+- Nothing here has run on a Mac. Not known until it does: whether the
+  build of the model on Hugging Face has safetensors weights (older
+  Whisper conversions have `.npz`, which the page refuses), the real
+  memory and speed, and how MLX Whisper behaves on music beds without a
+  voice detector.
+- Still the env file's: the processor's own model
+  (`FRAMEFOUND_WHISPER_MODEL`). It moves to the page with the benchmark.
+
+**Still to build in Phase 2:** the benchmark on the operator's own clips
+with "Redo transcripts with the new model",
+loudness for each segment with selects trimmed to word gaps, and fewer
+Looker calls for near-identical frames.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 
@@ -634,18 +681,64 @@ hand steps below.
    blocked list refuses them and anything built from them.
 6. `/storage/proxies/rebuild` (Make the missing proxies again) may be slow
    on a large catalogue.
-7. `videotoolbox_proxy_args()` in
-   `apps/server/framefound/processing/ffmpeg.py` is left for the owner;
-   proxies stay libx264 until it is filled.
+7. ~~`videotoolbox_proxy_args()` is left for the owner~~ — filled
+   2026-11-14 (below): proxies are made on the media engine.
 8. Backup-before-update has only been tested on Windows, never on a Mac.
 9. Other API handlers still call the queue directly and can hold a request
    for about 5 s when the queue (Valkey) is down; production keeps it up.
    Tag answers and Re-learn no longer do.
-10. Smaller unknowns, first seen on the mini: the memory figure of the
-    first Test against Activity Monitor; the model server answering only on
-    the Mac itself (not from other computers); whether macOS runs the unpacked llama.cpp program; a
+10. Smaller unknowns, first seen on the mini: whether macOS runs the unpacked llama.cpp program; a
     `.cube` loaded in Premiere. A clip's Shots list shows the sampled frame
     nearest each shot until the server serves a shot's own still.
+
+**Since, on the mini (2026-11-14):**
+
+FrameFound #44 runs on the mini; `framefound doctor` is all ok on schema
+0036 apart from the proxy encoder line, now fixed. Measured there:
+
+- **The memory a Test reports is right.** Test said 9.2 GB for Gemma 4 12B
+  and 5.7 GB for E4B; Activity Monitor showed the `python` process at
+  9.08 GB and 5.58 GB. The figure is in GB and about 0.1 GB high, the safe
+  side for a budget. E4B peaked at 6.6 GB in a comparison, so a longer
+  question with pictures costs it about a gigabyte more than a Test; still
+  inside the 8 GB daytime budget. The 12B still does not fit by day: the
+  page goes by the larger of the estimate (10.1 GB) and the measured
+  figure, so about 11 GB by day would give it a daytime slot.
+- **The model answers only on this Mac.** `lsof` shows every FrameFound
+  port on 127.0.0.1, the model server's 54806 included.
+
+Fixed from the first real update and setup (one PR):
+
+1. **The Premiere panel installs from a `.ccx`.** Creative Cloud refused a
+   `.ccx` of the panel with error -4 because the manifest's `host` was a
+   list; it is an object now (panel 0.4.1). `framefound panel` packages it
+   into `~/FrameFound/premiere-panel/FrameFound-<version>.ccx`, and install
+   and update make one for each new panel version and say to double-click
+   it ([panels.md](panels.md#installing-the-premiere-panel)). Not yet
+   re-checked: a UDT developer load of the changed manifest.
+2. **The first update from before #44 skipped the chat panel's package.**
+   The update that ran was the old release's, and it installed with the old
+   list of extras before handing over, so `anthropic` was never installed
+   (a second `framefound update` put it right). The new release's install
+   now installs with its own list.
+3. **Tailscale "not answering" with the app connected.** The app's binary
+   chooses between being the app and the command line by looking for a
+   terminal's variables, and the API, a launchd agent, has none: it is now
+   asked with `TAILSCALE_BE_CLI=1`. Every failure is logged
+   (`tailscale.app_failed`: exit code, stderr, timeout). Not yet seen on
+   the mini; the Terminal output of `Tailscale status --json` was not in
+   the report.
+4. **NAS free space** read 2,035 GB free of 3,915 GB where `df` says 10 Ti
+   of 20 Ti: `statvfs` on macOS has 32-bit block counts. Read with `statfs`
+   now (`storage/space.py`), everywhere free space is read.
+5. **"Old copies from the last move are still in ."** right after a move.
+   Not reproduced (three moves in Chromium on the seeded catalogue showed
+   the folder at every step); the sentence is no longer shown without a
+   folder. If it happens again, the answer of `GET
+   /api/v1/storage/kinds` at that moment says which side it is.
+6. **Proxies on the media engine.** 3,074 waited at about 175 an hour on
+   libx264. `h264_videotoolbox` on the media engine (`-allow_sw 0`),
+   libx264 for a file the media engine refuses.
 
 ### 2026-11-12 — Planned: local AI models, a Claude chat panel, and bulk storage on the NAS
 

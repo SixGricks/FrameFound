@@ -27,7 +27,6 @@ printed are left out of what anybody else is sent.
 import asyncio
 import functools
 import os
-import shutil
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -42,6 +41,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framefound.ai import speech_engine
 from framefound.auth import service as auth_service
 from framefound.auth.crypto import SecretUnavailable
 from framefound.auth.deps import CurrentUser, DbDep, client_ip, require_admin
@@ -89,7 +89,7 @@ from framefound.local_models.settings_store import (
 # live in other packages, and `jobs.create`, `title_of` and Cancel's tidy-up
 # must know them from the API's first request.
 from framefound.processing import local_ai_tasks
-from framefound.storage import stores
+from framefound.storage import space, stores
 
 log = structlog.get_logger()
 router = APIRouter(prefix="/local-models", tags=["local-models"])
@@ -123,6 +123,10 @@ BAD_BUDGET = "Choose a budget between 1 and 512 GB."
 NIGHT_SMALLER = "The overnight budget cannot be smaller than the daytime one."
 BAD_IDLE = "Choose between 1 and 120 minutes."
 NOT_YES_OR_NO = "Say yes or no to pausing."
+BAD_SPEECH_ON = "Speech to text runs on Automatic, the processor or the graphics chip."
+NO_SUCH_SPEECH_MODEL = "That model is not in the list any more."
+SPEECH_TRY_WAITING = "A try of speech to text is already waiting."
+SPEECH_SUBJECT = "speech to text"
 TOKEN_SPACES = "That does not look like a token (it has spaces in it)."  # noqa: S105 - a sentence about a token, not one
 TOKEN_TOO_LONG = "That does not look like a token (it is longer than 300 characters)."  # noqa: S105 - a sentence about a token, not one
 TOKEN_ODD = "That does not look like a token (it has characters a token never has)."  # noqa: S105 - a sentence about a token, not one
@@ -218,6 +222,10 @@ class SettingsOut(_Out):
     paused_by: str | None
     hf_token_configured: bool
     hf_token_problem: str | None
+    # Speech to text: "automatic", "processor" or "graphics", and the MLX
+    # Whisper model the graphics chip is given (null for none).
+    speech_on: str = "automatic"
+    speech_model_id: uuid.UUID | None = None
 
 
 class BlockedName(_Out):
@@ -294,7 +302,7 @@ class TestOut(_Out):
     asked_at: datetime | None
     finished_at: datetime | None
     # Filled in once the test has an answer (or an answer in prose); null before.
-    kind: Literal["picture", "text"] | None = None
+    kind: Literal["picture", "text", "speech"] | None = None
     sample: SampleOut | None = None
     answer: dict[str, Any] | None = None
     raw: str | None = None
@@ -311,6 +319,12 @@ class TestOut(_Out):
     runtime_version: str | None = None
     prompt_version: str | None = None
     demo: bool = False
+    # A try of speech to text only: which engine listened and why, how long
+    # the sample was, and what the transcript would record as its writer.
+    engine: str | None = None
+    engine_reason: str | None = None
+    audio_seconds: float | None = None
+    written_by: str | None = None
 
 
 class BuiltFrom(_Out):
@@ -398,6 +412,7 @@ class RuntimeOut(_Out):
     label: str
     summary: str
     demo: bool
+    speech: bool = False  # it writes down speech: its models are never given a role
     supported: bool
     unsupported_reason: str | None
     installed: str | None
@@ -421,6 +436,16 @@ class RuntimeOut(_Out):
     job: JobOut | None
 
 
+class SpeechOut(_Out):
+    """Speech to text as it stands: what the next file would be given."""
+
+    engine: Literal["processor", "cuda", "mlx"]
+    # One sentence: why that engine.
+    reason: str
+    # The newest "Try it on a sample", if there has been one.
+    test: TestOut | None = None
+
+
 class Overview(_Out):
     mode: Literal["ready", "demo", "unavailable"]
     note: str | None
@@ -435,6 +460,7 @@ class Overview(_Out):
     models: list[ModelOut]
     runtimes: list[RuntimeOut]
     jobs: list[JobOut]
+    speech: SpeechOut | None = None  # None where models cannot run
 
 
 class SettingsSaved(_Out):
@@ -541,6 +567,9 @@ class SettingsBody(BaseModel):
     night_end: Any = None
     idle_unload_minutes: Any = None
     paused: Any = None
+    speech_on: Any = None
+    # A model's id; "" for none.
+    speech_model_id: Any = None
 
 
 class PublishersBody(BaseModel):
@@ -1055,7 +1084,7 @@ def shown_test(job: LocalAiJob, *, admin: bool, now: datetime) -> TestOut:
         not_before=_utc(job.not_before),
         asked_at=_utc(job.created_at),
         finished_at=_utc(job.finished_at),
-        kind=kind if kind in ("picture", "text") else None,
+        kind=kind if kind in ("picture", "text", "speech") else None,
         sample=sample_out,
         answer=answer if isinstance(answer, dict) else None,
         raw=_text(result.get("raw")),
@@ -1072,6 +1101,10 @@ def shown_test(job: LocalAiJob, *, admin: bool, now: datetime) -> TestOut:
         runtime_version=_text(result.get("runtime_version")) or job.runtime_version,
         prompt_version=_text(result.get("prompt_version")) or job.prompt_version,
         demo=result.get("demo") is True,
+        engine=_text(result.get("engine")),
+        engine_reason=_text(result.get("engine_reason")),
+        audio_seconds=_number(result.get("audio_seconds")),
+        written_by=_text(result.get("written_by")),
     )
 
 
@@ -1263,6 +1296,7 @@ def _runtime_out(
         label=kind.label,
         summary=kind.summary,
         demo=kind.demo,
+        speech=kind.speech,
         supported=why_not is None,
         unsupported_reason=why_not,
         installed=current,
@@ -1286,6 +1320,13 @@ def _runtime_out(
     )
 
 
+def _uuid_or_none(text: object) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(text) if isinstance(text, str) and text else None
+    except ValueError:
+        return None
+
+
 def _settings_out(config: LocalModelsConfig) -> SettingsOut:
     problem = None
     try:
@@ -1303,6 +1344,8 @@ def _settings_out(config: LocalModelsConfig) -> SettingsOut:
         paused=config.paused is True,
         paused_at=config.paused_at or None,
         paused_by=config.paused_by or None,
+        speech_on=config.speech_on if config.speech_on in speech_engine.ON else "automatic",
+        speech_model_id=_uuid_or_none(config.speech_model_id),
         hf_token_configured=bool(config.hf_token_sealed),
         hf_token_problem=problem,
     )
@@ -1474,6 +1517,33 @@ async def overview(user: CurrentUser, db: DbDep, deps: DepsDep) -> Overview:
             for name in deps.kinds
         ],
         jobs=[_job_out(job, admin=admin, now=now, emails=seen.emails) for job in recent],
+        speech=await _speech_out(db, deps, admin=admin, now=now),
+    )
+
+
+async def _speech_out(db: AsyncSession, deps: Deps, *, admin: bool, now: datetime) -> SpeechOut:
+    """What the next file would be given. The model server is not asked: the
+    page is drawn often, and the sentence says "now" only of the settings."""
+    choice = await speech_engine.decide(
+        db,
+        deps.settings,
+        now=now,
+        ask_server=False,
+        known=deps.kinds,
+        system=deps.system or None,
+        machine=deps.machine or None,
+    )
+    newest = await db.scalar(
+        select(LocalAiJob)
+        .where(LocalAiJob.kind == "speech_test")
+        .order_by(LocalAiJob.created_at.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    return SpeechOut(
+        engine=choice.engine,
+        reason=choice.reason,
+        test=None if newest is None else shown_test(newest, admin=admin, now=now),
     )
 
 
@@ -1509,6 +1579,23 @@ def _minutes(value: object) -> int:
     return int(number)
 
 
+async def _speech_model(db: AsyncSession, deps: Deps, value: object) -> str:
+    """The id to store for Speech to text's model: "" for none, else an
+    installed model that a speech program runs."""
+    if value == "":
+        return ""
+    model_id = _uuid_or_none(value)
+    model = None if model_id is None else await registry.get_model(db, model_id)
+    if model is None:
+        raise HTTPException(400, NO_SUCH_SPEECH_MODEL)
+    kind = deps.kinds.get(model.runtime)
+    if kind is None or not kind.speech:
+        raise HTTPException(400, speech_engine.NOT_A_SPEECH_MODEL)
+    if model.state != registry.INSTALLED:
+        raise HTTPException(400, registry.NOT_COMPLETE)
+    return str(model.id)
+
+
 @router.put("/settings", response_model=SettingsSaved, dependencies=[require_admin])
 async def save_settings(
     body: SettingsBody, request: Request, user: CurrentUser, db: DbDep, deps: Changing
@@ -1529,6 +1616,12 @@ async def save_settings(
         config.idle_unload_minutes = _minutes(body.idle_unload_minutes)
     if body.paused is not None and not isinstance(body.paused, bool):
         raise HTTPException(400, NOT_YES_OR_NO)
+    if body.speech_on is not None:
+        if body.speech_on not in speech_engine.ON:
+            raise HTTPException(400, BAD_SPEECH_ON)
+        config.speech_on = body.speech_on
+    if body.speech_model_id is not None:
+        config.speech_model_id = await _speech_model(db, deps, body.speech_model_id)
     old, new = before.budgets(), config.budgets()
     if new.night_start == new.night_end:
         raise HTTPException(400, WINDOW_NEVER_OPENS)
@@ -1543,6 +1636,8 @@ async def save_settings(
             "night_start",
             "night_end",
             "idle_unload_minutes",
+            "speech_on",
+            "speech_model_id",
         )
         if getattr(before, name) != getattr(config, name)
     ]
@@ -1684,7 +1779,7 @@ class _Room:
 def _free_on(folder: Path) -> int | None:
     try:
         nearest = next(path for path in (folder, *folder.parents) if path.exists())
-        return shutil.disk_usage(nearest).free
+        return space.disk_usage(nearest).free
     except (OSError, StopIteration):
         return None
 
@@ -2449,6 +2544,33 @@ async def test_model(
             "variant": model.variant,
             "asset_id": None if asset_id is None else str(asset_id),
         },
+    )
+    await db.commit()
+    shown = await db.get(LocalAiJob, job_id, populate_existing=True)
+    if shown is None:
+        raise HTTPException(404, NO_SUCH_JOB)
+    return shown_test(shown, admin=True, now=deps.now())
+
+
+@router.post("/speech/test", response_model=TestOut, status_code=202, dependencies=[require_admin])
+async def try_speech(request: Request, user: CurrentUser, db: DbDep, deps: Changing) -> TestOut:
+    """Try speech to text on a sample: the engine the settings would give the
+    next file listens to the first minute of the newest clip with sound, and
+    the time and memory it took are reported. Nothing is saved."""
+    try:
+        job = await jobs.create(
+            db, "speech_test", subject=SPEECH_SUBJECT, priority=0, user_id=user.id
+        )
+    except jobs.JobRefused:
+        raise HTTPException(409, SPEECH_TRY_WAITING) from None
+    job_id = job.id
+    await db.commit()
+    if not await _wake(deps.settings):
+        await db.execute(delete(LocalAiJob).where(LocalAiJob.id == job_id))
+        await db.commit()
+        raise HTTPException(503, QUEUE_DOWN)
+    await auth_service.audit(
+        db, "local_models.speech_tried", actor_user_id=user.id, ip=client_ip(request)
     )
     await db.commit()
     shown = await db.get(LocalAiJob, job_id, populate_existing=True)

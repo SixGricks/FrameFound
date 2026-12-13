@@ -1541,7 +1541,12 @@ export interface LocalModelTest {
   not_before: string | null;
   asked_at: string | null;
   finished_at: string | null;
-  kind: "picture" | "text" | null;
+  kind: "picture" | "text" | "speech" | null;
+  /** A try of speech to text only. */
+  engine?: string | null;
+  engine_reason?: string | null;
+  audio_seconds?: number | null;
+  written_by?: string | null;
   /** The picture it was shown: from the catalogue (`asset_id`) or drawn. */
   sample: {
     asset_id: string | null;
@@ -1669,6 +1674,8 @@ export interface LocalModelRuntime {
   label: string;
   summary: string;
   demo: boolean;
+  /** It writes down speech: its models are chosen under Speech to text. */
+  speech?: boolean;
   supported: boolean;
   unsupported_reason: string | null;
   installed: string | null;
@@ -1707,6 +1714,20 @@ export interface LocalModelsSettings {
   paused_by: string | null;
   hf_token_configured: boolean;
   hf_token_problem: string | null;
+  /** Where speech to text runs. */
+  speech_on?: LocalSpeechOn;
+  /** The MLX Whisper model the graphics chip is given; null for none. */
+  speech_model_id?: string | null;
+}
+
+export type LocalSpeechOn = "automatic" | "processor" | "graphics";
+
+/** Speech to text as it stands: what the next file would be given, and why. */
+export interface LocalSpeechStatus {
+  engine: "processor" | "cuda" | "mlx";
+  reason: string;
+  /** The newest "Try it on a sample". */
+  test: LocalModelTest | null;
 }
 
 export interface LocalModelsPublishers {
@@ -1772,6 +1793,7 @@ export interface LocalModelsOverview {
   runtimes: LocalModelRuntime[];
   /** Every active job, then the last 15 finished, newest first. */
   jobs: LocalModelJob[];
+  speech?: LocalSpeechStatus | null;
 }
 
 /** One line of the Check card. */
@@ -1855,6 +1877,9 @@ export interface LocalModelsSettingsPatch {
   night_end?: string | null;
   idle_unload_minutes?: number | null;
   paused?: boolean | null;
+  speech_on?: LocalSpeechOn | null;
+  /** A model's id; "" for none. */
+  speech_model_id?: string | null;
 }
 
 export interface LocalModelsSettingsSaved {
@@ -3857,6 +3882,9 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     }),
+  /** Try speech to text on a sample; 409 while one is already waiting. */
+  tryLocalSpeech: () =>
+    request<LocalModelTest>("/local-models/speech/test", { method: "POST" }),
   setModelPublishers: (patch: LocalModelsPublishersPatch) =>
     request<LocalModelsPublishersSaved>("/local-models/publishers", {
       method: "PUT",

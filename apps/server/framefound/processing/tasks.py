@@ -47,12 +47,12 @@ import structlog
 from celery.exceptions import Reject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from framefound.celery_app import celery_app
+from framefound.celery_app import celery_app, send_first
 from framefound.config import get_settings
 from framefound.db.models import PAIRED_PROXY_STATUS, Asset, Job, Library
 from framefound.media import capture_time
 from framefound.processing import derivatives as deriv
-from framefound.processing import integrity
+from framefound.processing import first, integrity
 from framefound.processing.probe import probe_media
 from framefound.scanner import relocate
 from framefound.scanner.paths import PathValidationError, safe_join
@@ -78,7 +78,7 @@ TRANSCRIBE_MAX_WORKER_DEATHS = TRANSCRIBE_RETRIES + 1
 TRANSCRIBE_DEATH_WINDOW_S = 24 * 3600
 
 if TYPE_CHECKING:
-    from framefound.ai.transcription import TranscriptionResult
+    from framefound.ai.transcription import TranscriptionProvider, TranscriptionResult
 
 log = structlog.get_logger()
 
@@ -338,6 +338,11 @@ async def _extract(db: AsyncSession, asset: Asset, library: Library, path: Path)
     # "metadata_failed" — every stage is idempotent, and the scanner's
     # maintenance sweep finds any asset left without its visuals.
     try:
+        if first.is_first(asset.relative_path, library.hot_folders):
+            # New footage, or an interview: every stage from here goes ahead
+            # of ordinary work in its queue.
+            send_first()
+            log.info("metadata.first_in_line", asset_id=str(asset.id))
         generate_derivatives.delay(str(asset.id))
         if reads_once(asset, library):
             # Frames and the transcript wait for the proxy and are made from
@@ -435,18 +440,40 @@ async def _proxy(
             log.warning("proxy.motion_enqueue_failed", asset_id=str(asset.id), exc_info=True)
 
 
+async def _speech_provider(db: AsyncSession | None, asset: Asset) -> "TranscriptionProvider":
+    """The engine this file's speech goes to (ai/speech_engine.py): the
+    processor, or a graphics chip when the AI models page says so and the
+    memory budgets allow it now. Anything that stops the question being
+    answered is the processor's, as every file's was before."""
+    from framefound.ai.transcription import get_transcription_provider
+    from framefound.local_models import availability
+
+    if db is None or availability().mode != "ready":
+        # Containers and the demo: `compute` decides, as it always has.
+        return get_transcription_provider()
+    from framefound.ai import speech_engine
+
+    try:
+        choice = await speech_engine.decide(db)
+        if choice.engine == "mlx":
+            log.info("transcript.on_graphics_chip", asset_id=str(asset.id), reason=choice.reason)
+        return speech_engine.provider_for(choice)
+    except Exception:
+        log.warning("transcript.engine_not_chosen", asset_id=str(asset.id), exc_info=True)
+        return get_transcription_provider()
+
+
 async def _transcribe_audio(
-    asset: Asset, path: Path, hints: str | None = None
+    asset: Asset, path: Path, hints: str | None = None, db: AsyncSession | None = None
 ) -> "TranscriptionResult":
     """Run speech recognition, mixing every audio stream first when there
     are several (Whisper alone hears stream 0 — see speech_mix_args).
     `hints` is the library's glossary as a line of names."""
     import tempfile
 
-    from framefound.ai.transcription import get_transcription_provider
     from framefound.processing import ffmpeg
 
-    provider = get_transcription_provider()
+    provider = await _speech_provider(db, asset)
     # The proxy pass left this file's speech track on local disk: every
     # audio stream already mixed, and nothing to fetch from the share.
     ready = deriv.speech_path(get_settings().data_dir, asset.id)
@@ -510,7 +537,7 @@ async def _transcribe(db: AsyncSession, asset: Asset, library: Library, path: Pa
             log.info("transcript.sidecar_imported", asset_id=str(asset.id), file=sidecar.name)
             deriv.speech_path(get_settings().data_dir, asset.id).unlink(missing_ok=True)
     if result is None:
-        result = await _transcribe_audio(asset, path, glossary.hints(names))
+        result = await _transcribe_audio(asset, path, glossary.hints(names), db)
         # Known mis-hearings put right. A subtitle file somebody wrote is
         # left exactly as they wrote it.
         fixed = []

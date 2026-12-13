@@ -17,6 +17,33 @@ versioning: [Semantic Versioning](https://semver.org/).
   made (no room, proxies switched off, a codec ffmpeg lacks) frames and
   transcription read the original, as before. Blackmagic RAW, sound files
   and libraries without proxies are queued as before.
+- **New footage first.** A file in one of its library's hot folders (`To
+  Sort` unless changed) or in a folder named `Interview` has its proxy,
+  frames, transcript and every later stage queued ahead of ordinary work.
+  It jumps the queue only: nothing running is stopped, and nothing starts
+  before a worker is free. Each queue is now several Redis lists, one per
+  priority step; the System page, the scanner's "is this queue busy" guard
+  and the Looker's wait for copies count all of them.
+- **Speech to text on the graphics chip (ADR-0027).** The AI models page
+  has a new section, **Speech to text**, with two settings: *Run speech to
+  text on* (Automatic, Processor, Graphics chip) and *Model for the
+  graphics chip*. On a Mac with Apple silicon the graphics chip runs an
+  MLX build of Whisper through **MLX Whisper**, a third kind of software
+  under "Software that runs models". A speech model is checked, approved
+  and downloaded like every other model (same makers, converters and
+  blocked lists), takes sound, and is never offered a role. It is used
+  only inside the memory budgets: not while local AI is paused, not when
+  the model is larger than the budget in force, and under Automatic not
+  while the Looker or Editor has a model loaded that leaves no room. In
+  each of those cases, and whenever MLX Whisper fails on a file, the
+  processor transcribes it as before; nothing waits for the overnight
+  window. The section says which engine the next file would get and why.
+  **Try it on a sample** runs that engine on the first minute of the
+  newest clip with sound and reports the time, the speed against the
+  clip's length and the memory; a speech model's own **Test** does the
+  same for that model. A transcript records which engine, version, model
+  and build wrote it. An install that changes nothing transcribes exactly
+  as it did; NVIDIA installs still use the card. Not yet run on a Mac.
 - **Proxies on the Mac's media engine.** `h264_videotoolbox` at constant
   quality 60 (`FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY`, 1-100; 0 keeps the
   CPU encoder). Until now the media engine was detected and not used.
@@ -467,6 +494,53 @@ fixes update", has each step):
   processed yet or being transcribed now, and paired proxies; will not
   queue while the transcribe queue still holds messages. Audit event
   `transcripts.requeued`.
+
+### Added (2026-11-14) — after the mini's first update
+- **`framefound panel`**: the Premiere panel as a `.ccx`, in
+  `~/FrameFound/premiere-panel/FrameFound-<version>.ccx`. Double-clicked,
+  Creative Cloud installs it (Window → UXP Plugins → FrameFound); no UXP
+  Developer Tool. `framefound install` and `update` make one for each new
+  panel version and say to double-click it (docs/panels.md).
+
+### Changed (2026-11-14) — after the mini's first update
+- **Proxies on Apple's media engine: a refused file goes to the CPU.**
+  The media engine is asked with `-allow_sw 0` (never Apple's software
+  encoder), and a file it refuses is made with libx264 instead. The
+  quality is the `FRAMEFOUND_PROXY_VIDEOTOOLBOX_QUALITY` setting (see the
+  December entry above), not a separate constant.
+
+### Fixed (2026-11-14) — after the mini's first update
+- **Premiere panel 0.4.1: the manifest's `host` is an object.** As a list,
+  Creative Cloud refused the `.ccx` ("Couldn't install plugin… Error code
+  -4"). Packaging now refuses the list form.
+- **`framefound update` skipped new extras on the first update to a release
+  that adds one.** The update that runs is the old release's code, and it
+  installed the package with its own (old) list of extras before handing
+  over, so the first update from before #44 left out `chat` (`anthropic`)
+  and the chat panel had nothing to call Claude with. `framefound install`,
+  which every update hands over to, now installs the package with the new
+  release's own list (`installer.install_packages`).
+- **Tailscale on a Mac read "not answering" while the app was connected.**
+  The app's binary acts as the app, not its command line, without a
+  terminal, and the API runs as a launchd agent; it is asked with
+  `TAILSCALE_BE_CLI=1`. Failures are logged with the exit code, stderr or
+  timeout (`tailscale.app_failed`).
+- **Free space on large NAS shares** (Storage page, `doctor`, move checks,
+  model downloads): a 20 TiB share read as 3,915 GB. macOS's `statvfs` has
+  32-bit block counts; free space is read with `statfs` there
+  (`storage/space.py`).
+- **Storage page:** the old-copies sentence is never shown without its
+  folder ("…still in ." right after a move, not reproduced).
+
+### Measured (2026-11-14) — a model's memory on the mini
+- **Test's memory figure matches Activity Monitor.** On the mini, Test
+  reported 9.2 GB for Gemma 4 12B (`gemma-4-12B-it-OptiQ-4bit`) and 5.7 GB
+  for Gemma 4 E4B (`gemma-4-e4b-it-4bit`); Activity Monitor showed the
+  `python` process at 9.08 GB and 5.58 GB. MLX-VLM's `peak_memory` is in GB,
+  as believed, and reads about 0.1 GB high, the safe side for a budget.
+  E4B peaked at 6.6 GB in a comparison. The model server listens on
+  127.0.0.1 only (`lsof`, port 54806).
+
 
 ### Added (2026-11-14) — local AI models, the Claude chat panel, bulk storage on the NAS
 Nothing below has run with a real model, on a Mac, or against the real

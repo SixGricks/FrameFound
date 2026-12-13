@@ -130,6 +130,10 @@ class RuntimeKind(Protocol):
     summary: str
     # True only for the stand-in a developer reviews the pages with.
     demo: bool
+    # True for a program that writes down speech. Its models take sound, are
+    # never given a role and are never started by the model server: the
+    # transcription worker runs them, one file at a time (ai/transcription.py).
+    speech: bool
     # The weights formats it runs.
     weights: tuple[str, ...]
     # Installed with uv? The install only asks for uv when this says so.
@@ -270,6 +274,7 @@ class MlxVlm:
         "read pictures."
     )
     demo = False
+    speech = False
     weights: tuple[str, ...] = (".safetensors",)
     needs_uv = True
     needs_compare = False
@@ -283,6 +288,8 @@ class MlxVlm:
     # The package asked for by name, and the Python its environment is made with.
     package = "mlx-vlm"
     python = "3.12"
+    # What "it starts" imports (check_step).
+    imports = "mlx_vlm.server"
 
     def supported_here(self, system: str, machine: str) -> str | None:
         if system == "Darwin" and machine == "arm64":
@@ -308,6 +315,10 @@ class MlxVlm:
                 takes,
                 variants,
             )
+        if is_speech(info):
+            # A Whisper build has the same files as a model that reads
+            # pictures; it is MLX Whisper's to run, and never holds a role.
+            return Support(False, SPEECH_IS_NOT_CHAT, ("audio",), variants)
         if "mlx-vlm" in info.tags:
             return Support(True, f"Its page says it runs on {self.label}.", takes, variants)
         return Support(
@@ -382,7 +393,7 @@ class MlxVlm:
         return [
             str(_python(folder)),
             "-c",
-            "import mlx_vlm.server; from importlib.metadata import version; "
+            f"import {self.imports}; from importlib.metadata import version; "
             f"print(version('{self.package}'))",
         ]
 
@@ -455,8 +466,10 @@ class MlxVlm:
         return _picture(jpeg)
 
     def memory_gb(self, answer: Mapping[str, Any]) -> float | None:
-        # Believed to be GB (its other handler sets `peak_memory_gb` from the
-        # same figure); not yet seen on a Mac.
+        # GB (its other handler sets `peak_memory_gb` from the same figure).
+        # Checked on the mini 2026-11-14 against Activity Monitor's figure
+        # for the `python` process: 9.2 here against 9.08 there for Gemma 4
+        # 12B, 5.7 against 5.58 for E4B. About 0.1 GB high, the safe side.
         timings = answer.get("timings")
         peak = timings.get("peak_memory") if isinstance(timings, Mapping) else None
         if isinstance(peak, bool) or not isinstance(peak, int | float):
@@ -554,6 +567,7 @@ class LlamaCpp:
         "models that have no MLX build."
     )
     demo = False
+    speech = False
     weights: tuple[str, ...] = (".gguf",)
     # It is a download FrameFound's own Python makes; uv plays no part.
     needs_uv = False
@@ -756,6 +770,84 @@ class LlamaCpp:
         return "llama-server" in command_line and str(folder) in command_line
 
 
+SPEECH_IS_NOT_CHAT = (
+    "This is a speech-to-text model. MLX Whisper runs those; it is chosen under "
+    "Speech to text, not given a role."
+)
+SPEECH_NOT_SERVED = (
+    "A speech-to-text model is not started by the model server: the transcription "
+    "worker runs it, one file at a time."
+)
+SPEECH_PIPELINE = "automatic-speech-recognition"
+
+
+def is_speech(info: RepoInfo) -> bool:
+    """Is this repository a model that writes down speech?
+
+    Its page's task says so; a converted Whisper whose page names no task is
+    still known by its tag.
+    """
+    return info.pipeline == SPEECH_PIPELINE or "whisper" in {tag.casefold() for tag in info.tags}
+
+
+class MlxWhisper(MlxVlm):
+    """MLX Whisper: speech to text on the Apple graphics chip.
+
+    Described, checked, downloaded and installed like every other kind, so a
+    speech model passes the same makers, converters and blocked check and its
+    program is installed from the same page. It differs in the running half:
+    there is no server. `ai/transcription.py` runs its Python on one file at
+    a time, so `serve` refuses and the model server never starts it.
+    """
+
+    name = "mlx-whisper"
+    label = "MLX Whisper"
+    summary = (
+        "Writes down speech on the Apple graphics chip (MLX builds of Whisper). "
+        "Chosen under Speech to text."
+    )
+    speech = True
+    version_hint = "0.4.3"
+    index = "https://pypi.org/pypi/mlx-whisper/json"
+    package = "mlx-whisper"
+    imports = "mlx_whisper"
+
+    def supports(self, info: RepoInfo, plan: FilePlan) -> Support:
+        takes = ("audio",)
+        variants = self._variants(plan)
+        if info.custom_code:
+            return Support(False, NEEDS_CODE, takes, variants)
+        if not is_speech(info):
+            return Support(False, f"{self.label} runs speech-to-text models only.", takes, ())
+        if not variants:
+            return Support(
+                False,
+                f"It has no safetensors weights, which is the only kind {self.label} is given. "
+                "Look for a newer build of the same model.",
+                takes,
+                (),
+            )
+        if info.library != "mlx" and "mlx" not in info.tags:
+            return Support(
+                False,
+                "This is the maker's original build, not one packaged for the Mac. Look for "
+                "the same model from an approved converter, such as mlx-community.",
+                takes,
+                variants,
+            )
+        return Support(
+            True, f"It is a speech-to-text model; {self.label} runs those.", takes, variants
+        )
+
+    def serve(
+        self, folder: Path, model_dir: Path, variant: str, port: int, key: str, scratch: Path
+    ) -> Serve:
+        raise RuntimeError(SPEECH_NOT_SERVED)
+
+    def owns(self, command_line: str, folder: Path) -> bool:
+        return "mlx_whisper_child" in command_line and str(folder) in command_line
+
+
 # The names of the demo's stand-ins (`fake.DemoKind`, `fake.DemoGgufKind`),
 # which only `kinds()` in demo mode builds. A model row on one of them was
 # made by the demo: its files are a few kilobytes against the gigabytes
@@ -772,13 +864,18 @@ def kinds(settings: Settings | None = None) -> dict[str, RuntimeKind]:
     """The kinds this install has, in the order they are asked.
 
     The real ones on an install that can run models (MLX-VLM first, so a
-    repository either could run goes to it); the two stand-ins in the demo
+    repository either could run goes to it; MLX Whisper last, for the speech
+    models the other two refuse); the two stand-ins in the demo
     (one for MLX builds, one for GGUF), and only there; none where models
     cannot run.
     """
     mode = availability(settings).mode
     if mode == "ready":
-        return {MlxVlm.name: MlxVlm(), LlamaCpp.name: LlamaCpp()}
+        return {
+            MlxVlm.name: MlxVlm(),
+            LlamaCpp.name: LlamaCpp(),
+            MlxWhisper.name: MlxWhisper(),
+        }
     if mode == "demo":
         # Imported here, and built nowhere else: the stand-ins must not be
         # reachable on a real install by any other path. In the real kinds'

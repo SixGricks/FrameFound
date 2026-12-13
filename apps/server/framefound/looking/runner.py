@@ -1280,7 +1280,12 @@ def queue_depth(name: str, settings: Settings | None = None) -> int | None:
 
         client = redis.Redis.from_url(settings.redis_url, socket_connect_timeout=2)
         try:
-            waiting = int(client.llen(name))  # type: ignore[arg-type, unused-ignore]
+            from framefound.celery_app import queue_keys
+
+            waiting = sum(
+                int(client.llen(key))  # type: ignore[arg-type, unused-ignore]
+                for key in queue_keys(name)  # one list per priority step
+            )
             entries: Any = client.hvals(UNACKED)
             return waiting + _handed_out(list(entries), name)
         finally:
