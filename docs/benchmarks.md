@@ -213,6 +213,40 @@ to correct on, and no MLX build that loaded).
 | --- | --- | --- | --- | --- |
 | _not yet measured_ | | | | |
 
+## Search models on your catalogue
+
+Which model visual search should rest on is measured from the web app:
+**AI models → Search → Compare search models on your catalogue**. There is
+no Terminal command.
+
+What it does:
+
+1. Takes up to 1,000 files, one frame each: every file with an approved
+   tag first, then the rest in a fixed order, so two runs use the same
+   pictures until the catalogue changes.
+2. Has the model in use and each installed search model prepare those
+   pictures, one model at a time.
+3. Searches each model's pictures for your approved tags (the tag's name
+   is the search; the files carrying it are the right answers; a tag needs
+   three files) and for up to 40 of the Looker's captions (the caption's
+   own file is the right answer).
+4. Reports the share of right answers in the first 10 and 20, the time for
+   1,000 pictures, the memory held, and the size of the whole catalogue's
+   index with that model.
+
+Tags that began as a suggestion were proposed by the model in use, so
+they favour it; tags somebody typed are counted apart and are the fairer
+test. A caption has one right file, so its column is the harshest.
+
+It changes nothing: no vector is stored and search keeps its model.
+
+"Copy the table" on the page gives the table below. None has been
+recorded yet: this has not been run on the Mac mini.
+
+| Model | Typed tags, first 10 / 20 | Other tags, first 10 / 20 | Captions, first 10 / 20 | 1,000 pictures | Memory | Index |
+| --- | --- | --- | --- | --- | --- | --- |
+| _not yet measured_ | | | | | | |
+
 ## Re-running after a large import
 
 Statistics are refreshed automatically, but if a scan has just added many

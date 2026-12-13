@@ -514,9 +514,41 @@ overnight, as DJ chose.
   transcribe failures "Invalid argument" before the update (not seen
   since); GELCO has no time zone set (a setting).
 
-**Still to build in Phase 2:** the new search model and text to speech
-(DJ, 13 December: both belong to Phase 2), then the phase report, which
-needs the measurements from the Mac.
+### 2026-12-13 — Built: search models on the page, and a comparison on the catalogue (phase 2, part 13)
+
+The first of the three steps of ADR-0028 (the test; then the second index
+and the re-embed; then the switch and the setting).
+
+- A fifth kind, **ONNX Runtime** (`local_models/kinds.py`, `OnnxSearch`),
+  so a search model passes the publisher and licence check like every
+  other model. Today's CLIP model is still fetched by name on first use,
+  outside that check; it joins when search can be switched.
+- `ai/embeddings.py` gained `OnnxSearchProvider`, which runs a model from
+  the library. It assumes nothing about the model: the picture's size,
+  crop, mean and spread come from its `preprocessor_config.json`, the
+  padding of its words from its tokenizer files, and the names of what it
+  is fed and what it gives from the ONNX files.
+- `ai/search_benchmark.py` is the comparison: a fixed sample (tagged files
+  first, then the rest in a fixed order), one frame a file, searched for
+  approved tags and the Looker's captions. A job in the local AI lane
+  (`search_compare`), started and read on AI models → Search.
+- Described, not prescribed: the page gives the table and the caveat
+  about suggested tags. It names no winner.
+
+- Tested with stand-ins only. ONNX Runtime and the tokenizer are not in
+  the build machine's environment, so no ONNX file was loaded and no real
+  picture or sentence was prepared. The first real model is Mac check 18,
+  and three guesses are the places to look if it fails: the names of the
+  model's outputs (`image_embeds`, `text_embeds`, `pooler_output`, else
+  the first two-dimensional one), padding for SigLIP (to the length in
+  `tokenizer_config.json`), and the two file names.
+- The name of a SigLIP 2 ONNX build was not checked against Hugging Face.
+- Memory is the whole worker's peak, reported only when the model raised
+  it, as for the processor's speech model.
+
+**Still to build in Phase 2:** the second index and the switch (ADR-0028
+steps 2 and 3), text to speech (DJ, 13 December: both belong to Phase 2),
+then the phase report, which needs the measurements from the Mac.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

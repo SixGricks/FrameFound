@@ -1555,7 +1555,7 @@ export interface LocalModelTest {
   not_before: string | null;
   asked_at: string | null;
   finished_at: string | null;
-  kind: "picture" | "text" | "speech" | null;
+  kind: "picture" | "text" | "speech" | "search" | null;
   /** A try of speech to text only. */
   engine?: string | null;
   engine_reason?: string | null;
@@ -1690,6 +1690,8 @@ export interface LocalModelRuntime {
   demo: boolean;
   /** It writes down speech: its models are chosen under Speech to text. */
   speech?: boolean;
+  /** It prepares pictures and words for search: compared under Search. */
+  search?: boolean;
   supported: boolean;
   unsupported_reason: string | null;
   installed: string | null;
@@ -1767,6 +1769,54 @@ export interface SpeechCompareClip {
 }
 
 /** What "Compare on your corrected clips" would use. Asking changes nothing. */
+export interface SearchCompareFound {
+  questions: number;
+  in_first_10: number | null;
+  in_first_20: number | null;
+}
+
+export interface SearchCompareModel {
+  name: string;
+  /** Why it was not run; null when it was. */
+  left_out: string | null;
+  /** The model search uses now. */
+  built_in?: boolean;
+  dimensions?: number;
+  pictures?: number;
+  per_thousand_seconds?: number;
+  search_seconds?: number;
+  load_seconds?: number | null;
+  memory_gb?: number | null;
+  index_bytes?: number;
+  found?: {
+    typed_tags: SearchCompareFound;
+    other_tags: SearchCompareFound;
+    captions: SearchCompareFound;
+  };
+}
+
+export interface SearchCompareResult {
+  kind: string;
+  pictures: number;
+  typed_tags: number;
+  other_tags: number;
+  captions: number;
+  indexed_frames: number;
+  models: SearchCompareModel[];
+}
+
+/** What a comparison of search models would use, and the newest one. */
+export interface SearchCompare {
+  pictures: number;
+  typed_tags: number;
+  other_tags: number;
+  captions: number;
+  models: { name: string; left_out: string | null }[];
+  problem: string | null;
+  job: LocalModelJob | null;
+  result: SearchCompareResult | null;
+}
+
 export interface SpeechComparePreview {
   clips: SpeechCompareClip[];
   engines: { name: string; left_out: string | null }[];
@@ -4025,6 +4075,9 @@ export const api = {
         written_by: ask.written_by ?? null,
       }),
     }),
+  searchCompare: () => request<SearchCompare>("/local-models/search/compare"),
+  compareSearch: () =>
+    request<LocalModelJob>("/local-models/search/compare", { method: "POST" }),
   speechComparePreview: () => request<SpeechComparePreview>("/local-models/speech/compare"),
   speechCompareHeard: () =>
     request<SpeechCompareHeard[]>("/local-models/speech/compare/heard"),

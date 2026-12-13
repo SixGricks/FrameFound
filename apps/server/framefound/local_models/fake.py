@@ -405,6 +405,7 @@ class DemoKind:
     )
     demo = True
     speech = False
+    search = False
     weights: tuple[str, ...] = MlxVlm.weights
     # Nothing is installed, so no installer is asked for.
     needs_uv = False
@@ -502,6 +503,7 @@ class DemoGgufKind:
     )
     demo = True
     speech = False
+    search = False
     weights: tuple[str, ...] = LlamaCpp.weights
     needs_uv = False
     # As the real one: a GGUF model nobody compared is asked about before a role.

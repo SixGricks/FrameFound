@@ -270,6 +270,8 @@ async def _tested(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
         kind = ctx.deps.kinds.get(model.runtime)
         if kind is not None and kind.speech:
             return await _speech_tested(ctx, db, job, model)
+        if kind is not None and kind.search:
+            return await _search_tested(ctx, db, model)
         sample = await pick_sample(db, settings, model, _asset_id(job.payload))
         picture = sample.jpeg is not None
         schema: type[BaseModel] = TestLook if picture else TestText
@@ -299,6 +301,38 @@ async def _tested(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
         await db.commit()
     await ctx.record(answer)
     return _test_result(sample, model, answer, answer.text, answer.finish_reason)
+
+
+SEARCH_PROMPT_VERSION = "search-1"
+
+
+async def _search_tested(ctx: JobContext, db: AsyncSession, model: LocalModel) -> dict[str, Any]:
+    """A search model's Test: it prepares one picture and one sentence
+    (ai/search_benchmark.py). The model server is not asked: FrameFound runs
+    a search model itself. It waits for the memory budget like any other."""
+    from framefound.ai import search_benchmark
+
+    who = await search_benchmark.entrants(
+        db, ctx.deps.settings, now=ctx.deps.now(), known=ctx.deps.kinds
+    )
+    entrant = next((one for one in who if one.model_id == model.id), None)
+    if entrant is None:
+        raise Failed(search_benchmark.MODEL_GONE)
+    if entrant.left_out is not None:
+        config = await load_config(db)
+        decision = schedule.decide(registry.memory_gb(model), ctx.deps.now(), config.budgets())
+        if decision.why == "window":
+            raise NotNow("window", decision.message, decision.not_before)
+        raise Failed(entrant.left_out)
+    try:
+        result = await search_benchmark.try_one(db, ctx.deps.settings, entrant)
+    except search_benchmark.CompareFailed as err:
+        raise Failed(str(err)) from None
+    result["model"] = {"repo_id": model.repo_id, "revision_short": model.revision[:7]}
+    result["runtime"] = model.runtime
+    result["prompt_version"] = SEARCH_PROMPT_VERSION
+    result["demo"] = False
+    return result
 
 
 SPEECH_PROMPT_VERSION = "speech-1"
@@ -926,6 +960,42 @@ register(
     _speech_compared,
     needs_model=False,
     title=lambda job: "Comparing speech to text on your corrected clips",
+)
+
+
+async def _search_compared(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
+    """Compare search models on this catalogue (ai/search_benchmark.py): the
+    model search uses now and each installed search model prepare the same
+    pictures and answer the same searches. Nothing is written to the
+    catalogue."""
+    from framefound.ai import search_benchmark
+
+    settings = ctx.deps.settings
+    async with ctx.factory() as db:
+        try:
+            found = await search_benchmark.material(db, settings)
+        except search_benchmark.CompareFailed as err:
+            raise Failed(str(err)) from None
+        who = await search_benchmark.entrants(
+            db, settings, now=ctx.deps.now(), known=ctx.deps.kinds
+        )
+
+    async def said(done: int, total: int, message: str) -> None:
+        await ctx.progress(phase="comparing", done=done, total=total, message=message)
+
+    async def stopped(entrant: search_benchmark.Entrant) -> str | None:
+        async with ctx.factory() as db:
+            return await search_benchmark.no_longer(db, entrant, now=ctx.deps.now())
+
+    return await search_benchmark.run(found, who, settings, said=said, stopped=stopped)
+
+
+# Not `needs_model`: it runs every search model the install has, one at a time.
+register(
+    "search_compare",
+    _search_compared,
+    needs_model=False,
+    title=lambda job: "Comparing search models on your catalogue",
 )
 
 # Later phases' kinds that live in this package are imported here (13.2).

@@ -43,6 +43,7 @@ export type ModelsSectionId =
   | "software"
   | "sharing"
   | "speech"
+  | "search"
   | "publishers"
   | "activity";
 
@@ -53,6 +54,7 @@ export const JUMPS: ReadonlyArray<{ id: ModelsSectionId; label: string }> = [
   { id: "software", label: "Software" },
   { id: "sharing", label: "Sharing" },
   { id: "speech", label: "Speech" },
+  { id: "search", label: "Search" },
   { id: "publishers", label: "Publishers" },
   // The last section of a long page: without a jump it is reached only by
   // scrolling past everything else.
@@ -479,6 +481,7 @@ const TAKES: Record<string, string> = {
   text: "text",
   audio: "sound",
   video: "video",
+  search: "pictures and words, for search",
 };
 
 /** What a model reads, as its page says: "pictures, text". */
@@ -798,6 +801,9 @@ export function rowName(model: Pick<LocalModel, "name" | "variant" | "variant_la
 export function testTitle(model: LocalModel): string {
   if (model.takes.includes("audio") && !model.takes.includes("text")) {
     return `Have ${rowName(model)} listen to the first minute of your newest clip with sound`;
+  }
+  if (model.takes.includes("search")) {
+    return `Have ${rowName(model)} prepare your newest picture and one sentence`;
   }
   return model.takes.includes("image")
     ? `Ask ${rowName(model)} one question about a picture`
@@ -1299,6 +1305,7 @@ export function testSentence(
 /** What a finished test's answer is, read defensively: the server keeps what
  *  the model said, and a model can say anything. */
 export type TestAnswer =
+  | { form: "said"; text: string }
   | { form: "look"; caption: string; tags: string[] }
   | { form: "order"; order: number[]; reason: string }
   | { form: "heard"; text: string; words: number }
@@ -1314,6 +1321,8 @@ export function testAnswer(test: LocalModelTest): TestAnswer | null {
       words: typeof answer?.words === "number" ? answer.words : 0,
     };
   }
+  // A search model answers nothing: the sentence says what it made.
+  if (test.kind === "search") return { form: "said", text: test.raw ?? "" };
   if (!test.structured_ok || !answer) return { form: "prose", raw: test.raw ?? "" };
   if (test.kind === "text") {
     const order = Array.isArray(answer.order)

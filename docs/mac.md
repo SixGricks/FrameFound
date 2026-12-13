@@ -1101,6 +1101,27 @@ what the engine wrote stays beside it. A corrected transcript is not
 replaced at the next transcription unless you say so, and when it is, the
 corrected words are kept as that clip's reference for the comparison.
 
+**Search models.** Searching by what a picture shows rests on one model,
+today a CLIP model from 2021. To measure a newer one on your own
+pictures, on **Manage → AI models**:
+
+1. **Approved publishers:** add the converter that packaged the ONNX build
+   (for example `onnx-community`). `google`, SigLIP's maker, is already a
+   maker.
+2. **Software that runs models:** press Install beside **ONNX Runtime**.
+   It downloads nothing: ONNX Runtime is part of FrameFound.
+3. **Add a model:** an ONNX build of a model that matches pictures with
+   words, for example a SigLIP 2 base build. Check says whether it has the
+   two files FrameFound reads (`onnx/vision_model.onnx` and
+   `onnx/text_model.onnx`).
+4. **Models › Test** prepares your newest picture and one sentence and
+   reports the time and memory.
+5. **Search › Compare them.** It takes a few minutes for each model and
+   changes nothing. [benchmarks.md](benchmarks.md#search-models-on-your-catalogue)
+   says how to read the table.
+
+Search itself still uses the 2021 model. Switching it is a later release.
+
 ## Known limits
 
 - **Run on one Mac so far, and only in part** (the status note at the top

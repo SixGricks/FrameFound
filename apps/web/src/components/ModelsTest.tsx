@@ -194,6 +194,7 @@ function Answered({ test, overview }: { test: LocalModelTest; overview: LocalMod
             <pre className="answerbox">{answer.text || "(it heard no words)"}</pre>
           </>
         )}
+        {answer?.form === "said" && <p style={{ margin: "4px 0 0" }}>{answer.text}</p>}
         {answer?.form === "prose" && (
           <>
             <p style={{ margin: "4px 0 0", color: "var(--amber)" }}>

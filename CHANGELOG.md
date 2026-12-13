@@ -238,6 +238,37 @@ versioning: [Semantic Versioning](https://semver.org/).
   `GET /local-models/speech/compare/heard`). The page's regular refresh
   still carries the figures alone.
 
+### Added (2026-12-13) — December fixes, phase 2: search models, and a comparison on your catalogue
+- **Search models are added on the AI models page.** A new kind, **ONNX
+  Runtime** (`onnx-search`), beside MLX-VLM, llama.cpp, MLX Whisper and
+  faster-whisper. It takes ONNX builds of models that put pictures and
+  words in one space (CLIP, SigLIP 2 and the like), through the same
+  makers, converters and blocked check and the same licence check as every
+  other model. Its program is the ONNX Runtime FrameFound already has:
+  Install under Software downloads nothing and records the version.
+- **Two `.onnx` files are now downloaded,** and only those:
+  `onnx/vision_model.onnx` and `onnx/text_model.onnx`. Every other
+  `.onnx` (quantised copies, a single combined file) is still left out,
+  and each of the two is checked to begin as an ONNX file before it is
+  kept. A build that keeps its numbers in a separate `.onnx_data` file is
+  not taken yet.
+- **AI models → Search → Compare search models on your catalogue.** The
+  model search uses now and every installed search model prepare the same
+  sample of up to 1,000 pictures and are searched for your approved tags
+  (a tag on three files or more) and up to 40 of the Looker's captions.
+  For each: the share of the right files in the first 10 and 20, with
+  typed tags apart from tags that began as a suggestion; the time for
+  1,000 pictures; the memory held; and the size the whole catalogue's
+  index would be. "Copy the table" gives it as Markdown for
+  `docs/benchmarks.md`. Nothing is written to the catalogue and search
+  keeps using the model it uses. `GET` and `POST
+  /local-models/search/compare`; audit log `local_models.search_compared`.
+- **A search model's Test** prepares the newest picture and one sentence
+  and reports the time and memory. A search model waits for the memory
+  budget in force like any other model, in the Test and in the comparison.
+- Not in this part: filling a second index and switching search to
+  another model. `FRAMEFOUND_VISION_MODEL` is still read by nothing.
+
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.
