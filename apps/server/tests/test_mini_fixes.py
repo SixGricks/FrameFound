@@ -22,7 +22,7 @@ from conftest import TEST_SETUP_TOKEN
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from test_local_models_api import Site
+from test_local_models_api import URL, Site
 from test_speech_benchmark import COMPARE, SAID, Hears, a_clip
 from test_speech_engine import no_ffmpeg, page, with_whisper
 from test_transcript_fixes import Listener, _stored, _transcribe
@@ -182,6 +182,20 @@ async def test_the_sample_is_the_newest_clip_with_speech_not_the_newest_with_sou
         await db.commit()
         sample, _proxy = await speech_sample.pick(db, get_settings(), None)
         assert (sample.asset_id, sample.label) == (music, speech_sample.NEWEST)
+
+
+async def test_try_it_can_be_pointed_at_one_clip(site: Site) -> None:
+    clip = await a_clip(site, "MVI_5219.MP4", corrected=False)
+    asked = await site.client.post(f"{URL}/speech/test", json={"asset_id": str(clip)})
+    assert asked.status_code == 202, asked.text
+    async with site.factory() as db:
+        job = (
+            await db.execute(select(LocalAiJob).where(LocalAiJob.kind == "speech_test"))
+        ).scalar_one()
+        assert job.payload["asset_id"] == str(clip)
+        sample, proxy = await speech_sample.pick(db, get_settings(), clip)
+    assert (sample.asset_id, sample.label) == (clip, speech_sample.CHOSEN)
+    assert proxy is not None
 
 
 # --- the model's load is told apart from the listening ---------------------------------

@@ -2731,14 +2731,32 @@ async def test_model(
     return shown_test(shown, admin=True, now=deps.now())
 
 
+class SpeechTryIn(BaseModel):
+    # The clip to listen to. None: the newest clip somebody speaks in.
+    asset_id: uuid.UUID | None = None
+
+
 @router.post("/speech/test", response_model=TestOut, status_code=202, dependencies=[require_admin])
-async def try_speech(request: Request, user: CurrentUser, db: DbDep, deps: Changing) -> TestOut:
+async def try_speech(
+    request: Request,
+    user: CurrentUser,
+    db: DbDep,
+    deps: Changing,
+    body: SpeechTryIn | None = None,
+) -> TestOut:
     """Try speech to text on a sample: the engine the settings would give the
-    next file listens to the first minute of the newest clip with sound, and
-    the time and memory it took are reported. Nothing is saved."""
+    next file listens to the first minute of a clip (the one named, or the
+    newest somebody speaks in), and the time and memory it took are
+    reported. Nothing is saved."""
+    chosen = body.asset_id if body is not None else None
     try:
         job = await jobs.create(
-            db, "speech_test", subject=SPEECH_SUBJECT, priority=0, user_id=user.id
+            db,
+            "speech_test",
+            subject=SPEECH_SUBJECT,
+            priority=0,
+            user_id=user.id,
+            payload={"asset_id": str(chosen)} if chosen is not None else None,
         )
     except jobs.JobRefused:
         raise HTTPException(409, SPEECH_TRY_WAITING) from None

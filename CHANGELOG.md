@@ -205,7 +205,9 @@ versioning: [Semantic Versioning](https://semver.org/).
   page is now priority 3 (reviews are 5, tests 0).
 - **"Try it on a sample" listens to a clip somebody speaks in**: the
   newest video whose transcript has eight lines or more, and only then the
-  newest clip with sound. For the processor it loads the model first and
+  newest clip with sound. A box beside the button takes the address of
+  one clip's page instead (`POST /local-models/speech/test` accepts an
+  optional `asset_id`). For the processor it loads the model first and
   reports that time apart (`load_seconds`), so the speed is the
   listening alone.
 - **Built-in memory budgets are 16 GB by day and 24 GB overnight** (were

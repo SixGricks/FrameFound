@@ -1057,7 +1057,8 @@ here. To move them to the graphics chip, on **Manage → AI models**:
    clip somebody speaks in (a transcript of eight lines or more; failing
    that, the newest clip with sound) and reports the time, the speed
    against the clip's length, and the memory. For the processor the
-   model's load is timed apart. Compare the memory with Activity Monitor once.
+   model's load is timed apart. To hear a particular clip, paste the
+   address of its page into "Clip to try it on" first. Compare the memory with Activity Monitor once.
 
 **Automatic** uses the graphics chip when local AI is not paused and the
 speech model, together with whatever the model server has loaded, fits the
