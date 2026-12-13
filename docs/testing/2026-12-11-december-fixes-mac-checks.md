@@ -1240,3 +1240,16 @@ watch for while doing the rest.
     If the new model scores near zero on every column while the model in
     use does not, say so: the padding of its words or the name of its
     output is the place to look.
+19. **The Speaker (added 2026-12-13, phase 2).** Kokoro was run where
+    this was built, but never through the page and never on a Mac. On the
+    mini: add `hexgrad` as a maker and `onnx-community` as a converter (if
+    you accept both), press Install beside **Kokoro (ONNX Runtime)** under
+    Software, and add `onnx-community/Kokoro-82M-v1.0-ONNX`. If Check
+    refuses it, copy what it says: the files it wants are one
+    `onnx/model*.onnx` and `voices/*.bin`. Under Speaker choose the model
+    and a voice and press **Try it on a sample**: listen, and note the
+    time and memory. Then read three sentences into a library and confirm
+    that `Narration/<name>.wav` is in its output folder, that Premiere
+    imports it, and that Get Info (or `ffprobe`) shows "Synthetic voice"
+    in its comment. Read the same name again: there should be a second
+    file ending ` (2)`, and the first untouched.

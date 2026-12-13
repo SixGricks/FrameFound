@@ -321,7 +321,7 @@ class TestOut(_Out):
     asked_at: datetime | None
     finished_at: datetime | None
     # Filled in once the test has an answer (or an answer in prose); null before.
-    kind: Literal["picture", "text", "speech", "search"] | None = None
+    kind: Literal["picture", "text", "speech", "search", "speak"] | None = None
     sample: SampleOut | None = None
     answer: dict[str, Any] | None = None
     raw: str | None = None
@@ -344,6 +344,10 @@ class TestOut(_Out):
     engine_reason: str | None = None
     audio_seconds: float | None = None
     written_by: str | None = None
+    # A Speaker model's Test only: the reading to listen to (a row of
+    # `spoken_audio`) and the voice it was read in.
+    spoken_id: uuid.UUID | None = None
+    voice: str | None = None
 
 
 class BuiltFrom(_Out):
@@ -433,6 +437,7 @@ class RuntimeOut(_Out):
     demo: bool
     speech: bool = False  # it writes down speech: its models are never given a role
     search: bool = False  # it prepares pictures and words for search; no role either
+    speaks: bool = False  # it reads text aloud (the Speaker); no role either
     supported: bool
     unsupported_reason: str | None
     installed: str | None
@@ -1178,7 +1183,7 @@ def shown_test(job: LocalAiJob, *, admin: bool, now: datetime) -> TestOut:
         not_before=_utc(job.not_before),
         asked_at=_utc(job.created_at),
         finished_at=_utc(job.finished_at),
-        kind=kind if kind in ("picture", "text", "speech", "search") else None,
+        kind=kind if kind in ("picture", "text", "speech", "search", "speak") else None,
         sample=sample_out,
         answer=answer if isinstance(answer, dict) else None,
         raw=_text(result.get("raw")),
@@ -1199,7 +1204,16 @@ def shown_test(job: LocalAiJob, *, admin: bool, now: datetime) -> TestOut:
         engine_reason=_text(result.get("engine_reason")),
         audio_seconds=_number(result.get("audio_seconds")),
         written_by=_text(result.get("written_by")),
+        spoken_id=_uuid(result.get("spoken_id")),
+        voice=_text(result.get("voice")),
     )
+
+
+def _uuid(value: object) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
 
 
 def _models_job(seen: _Seen, model_id: uuid.UUID) -> LocalAiJob | None:
@@ -1392,6 +1406,7 @@ def _runtime_out(
         demo=kind.demo,
         speech=kind.speech,
         search=kind.search,
+        speaks=kind.speaks,
         supported=why_not is None,
         unsupported_reason=why_not,
         installed=current,
