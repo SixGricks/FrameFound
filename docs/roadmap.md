@@ -592,6 +592,44 @@ timelines, exports and the clip's page; the pronunciation list shared
 with the glossary; cloud voices under a budget; the listening test.
 Cloning only if a candidate passes the publisher rule.
 
+### 2026-12-13 — Built: a second search index, filled in the background (phase 2, part 15)
+
+The second of the three steps of ADR-0028.
+
+- Two tables: `search_indexes` (one row for one installed search model)
+  and `frame_vectors` (one frame's vector in one index). The vector column
+  has no fixed length, because a model's vectors are as long as that model
+  makes them. `frames.embedding` is not touched.
+- `ai/search_index.py` is the fill: batches of 64 frames in a fixed order,
+  saved after each batch, so stopping loses at most one batch and going on
+  repeats nothing. "Complete" is counted each time it is asked, never
+  stored. The job kind is `search_fill`.
+- The processing pipeline asks for a top-up after it embeds a file
+  (`processing/tasks.py`), so the new model stays inside the local AI lane
+  and its memory budget; the pipeline's own worker never loads it.
+- A departure from the ADR's wording, to be confirmed: the ADR says "a new
+  vector column and index for the model family". This is a table, not a
+  column on `frames`, so that no model's vector length is fixed by a
+  migration and nothing is added to the table search reads.
+
+- Tested on SQLite with a stand-in model. **Not run on PostgreSQL:** a
+  `vector` column with no length is allowed by pgvector, but migration
+  `0044` and the first real fill are Mac check 20.
+- **No nearest-neighbour index is built yet.** An index over a column with
+  no fixed length has to be written to match the query that uses it, so it
+  comes with that query in the next part. Until then nothing reads these
+  rows, so nothing is slow.
+- The speed of a real model on the Mac's GPU is unknown; the estimate is
+  only as good as the comparison it comes from, which samples up to 1,000
+  pictures.
+
+**Still to build for the search model:** step 3: search and tagging read a
+complete index (with its nearest-neighbour index), tag prototypes and the
+"similar" lookups are rebuilt in it, the choice is a setting with "try it
+on a sample", the way back, and the dead `FRAMEFOUND_VISION_MODEL` setting
+is removed. Some fifteen places read `frames.embedding` today; the switch
+has to change every one, and that is its main risk.
+
 ### 2026-12-11 — Built: December fixes, phase 1
 
 Phase 1 of the December brief ("fix what broke in December") is built:

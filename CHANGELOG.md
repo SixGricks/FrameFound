@@ -312,6 +312,35 @@ versioning: [Semantic Versioning](https://semver.org/).
   library's output folder is not yet shown as synthetic on a clip's own
   page if a scan catalogues it; that mark comes with the timeline part.
 
+### Added (2026-12-13) — December fixes, phase 2: a second search index, filled in the background
+- **AI models → Search → A second search index** (ADR-0028, the second of
+  its three steps). An installed search model makes a vector for every
+  frame search covers, in a table of its own, beside the vectors search
+  reads. **Search is not changed:** it goes on using the model it uses.
+  Switching to a complete index is the next part.
+- **Start it now or tonight.** It is a job on the local AI lane, behind
+  anything a person is waiting for, and it stops between batches of 64
+  frames when the memory budget in force no longer fits the model or
+  something more urgent is queued, to go on from where it was.
+- **The estimate is said before it starts** and kept beside the progress:
+  the time and the size come from Compare them, when it has measured that
+  model. With no comparison there is no estimate and the page says so.
+- **Stop filling** keeps what was made. **Go on filling** makes only what
+  is missing. A frame whose picture is gone or cannot be read is tried
+  once and counted on the page; a model that refuses what it is fed fails
+  the fill and writes off no frame.
+- **New files are added as they arrive** while an index is filling: after
+  a file's frames are prepared for search, a top-up is queued. A stopped
+  index takes none.
+- Removing the model keeps its vectors; the page says to add the same
+  build again to go on.
+- API: `GET` and `POST /local-models/search/index`, `POST
+  /local-models/search/index/{id}/stop` and `/resume`. Audit log:
+  `local_models.search_index_started`, `_stopped`, `_resumed`. Migration
+  `0044` (two new tables, `search_indexes` and `frame_vectors`).
+- Not in this part: search reading the new vectors, the nearest-neighbour
+  index over them, rebuilding tag prototypes, and removing an index.
+
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.
