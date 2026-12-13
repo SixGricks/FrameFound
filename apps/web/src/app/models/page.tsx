@@ -29,6 +29,7 @@ import ModelsInstalled from "@/components/ModelsInstalled";
 import ModelsLooking from "@/components/ModelsLooking";
 import ModelsPublishers from "@/components/ModelsPublishers";
 import ModelsRedo from "@/components/ModelsRedo";
+import ModelsSearchCompare from "@/components/ModelsSearchCompare";
 import ModelsSpeechCompare from "@/components/ModelsSpeechCompare";
 import ModelsRoles from "@/components/ModelsRoles";
 import ModelsRuntimes from "@/components/ModelsRuntimes";
@@ -310,6 +311,14 @@ export default function ModelsPage() {
         <ModelsSpeech overview={overview} act={act} busy={busy} />
         <ModelsRedo overview={overview} act={act} busy={busy} />
         <ModelsSpeechCompare overview={overview} act={act} busy={busy} />
+      </section>
+
+      <section id="search" className="secsection">
+        <div className="sectionhead">
+          <h2>Search</h2>
+        </div>
+        {saidIn("search")}
+        <ModelsSearchCompare overview={overview} />
       </section>
 
       <section id="publishers" className="secsection">

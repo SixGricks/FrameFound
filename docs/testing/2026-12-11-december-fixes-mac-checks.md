@@ -1229,3 +1229,14 @@ watch for while doing the rest.
     - After the comparison (step 15), Read what each engine wrote: look
       for "George E. Ley Company" (MVI_5249), "Mallick" (MVI_5248) and
       "Corey" (MVI_5219) under each engine.
+18. **Search models (added 2026-12-13, phase 2).** No ONNX model was
+    loaded where this was built. On the mini: add `onnx-community` as a
+    converter, install ONNX Runtime under Software, and add an ONNX build
+    of SigLIP 2 base. If Check refuses it, copy what it says (the file
+    names it wants are `onnx/vision_model.onnx` and
+    `onnx/text_model.onnx`). Press Test on the model: it should say it
+    made some hundreds of numbers each from a picture and a sentence. Then
+    Search → Compare them, and copy the table into `docs/benchmarks.md`.
+    If the new model scores near zero on every column while the model in
+    use does not, say so: the padding of its words or the name of its
+    output is the place to look.

@@ -44,6 +44,10 @@ from framefound.local_models.files import (
     CT2_SUFFIX,
     CT2_WEIGHTS,
     NEEDS_CODE,
+    ONNX_SUFFIX,
+    ONNX_TEXT,
+    ONNX_VISION,
+    ONNX_WEIGHTS,
     TEXT_NAMES,
     FilePlan,
     read_manifest,
@@ -142,6 +146,11 @@ class RuntimeKind(Protocol):
     # never given a role and are never started by the model server: the
     # transcription worker runs them, one file at a time (ai/transcription.py).
     speech: bool
+    # True for a program that turns pictures and words into vectors for
+    # search. Like a speech program's, its models are never given a role
+    # and never started by the model server: FrameFound runs them itself
+    # (ai/embeddings.py).
+    search: bool
     # The weights formats it runs.
     weights: tuple[str, ...]
     # Installed with uv? The install only asks for uv when this says so.
@@ -283,6 +292,7 @@ class MlxVlm:
     )
     demo = False
     speech = False
+    search = False
     weights: tuple[str, ...] = (".safetensors",)
     needs_uv = True
     needs_compare = False
@@ -576,6 +586,7 @@ class LlamaCpp:
     )
     demo = False
     speech = False
+    search = False
     weights: tuple[str, ...] = (".gguf",)
     # It is a download FrameFound's own Python makes; uv plays no part.
     needs_uv = False
@@ -1025,6 +1036,121 @@ class FasterWhisper(MlxWhisper):
         return False
 
 
+SEARCH_NOT_SERVED = (
+    "A search model is not started by the model server: FrameFound runs it itself, "
+    "one picture or one search at a time."
+)
+SEARCH_PIPELINE = "zero-shot-image-classification"
+# The families of model that put pictures and words in one space, as their
+# pages' tags name them.
+_SEARCH_TAGS = frozenset({"clip", "siglip", "siglip2", "perception-encoder", "pe-core"})
+# What is read beside the two ONNX files: how to prepare a picture, and the
+# tokenizer. The rest is read when it is there.
+_SEARCH_SETTINGS = ("preprocessor_config.json", "tokenizer.json")
+_SEARCH_OPTIONAL = ("config.json", "tokenizer_config.json", "special_tokens_map.json")
+
+
+def is_search(info: RepoInfo) -> bool:
+    """Is this repository a model that matches pictures with words?"""
+    return info.pipeline == SEARCH_PIPELINE or bool(
+        _SEARCH_TAGS & {tag.casefold() for tag in info.tags}
+    )
+
+
+class OnnxSearch(FasterWhisper):
+    """ONNX Runtime: the models visual search is built on.
+
+    Like faster-whisper, the program is the one in FrameFound's own
+    environment (it has run the 2021 CLIP model since the first release),
+    so installing it fetches nothing and records the version. What this
+    kind adds is the model: an ONNX build of a picture-and-words model
+    passes the same makers, converters and blocked check as every other
+    model, instead of being fetched by name on first use.
+    """
+
+    name = "onnx-search"
+    label = "ONNX Runtime"
+    summary = (
+        "Turns pictures and words into the numbers visual search compares (ONNX builds "
+        "of CLIP, SigLIP and the like). It is part of FrameFound. Compared under Search."
+    )
+    speech = False
+    search = True
+    weights: tuple[str, ...] = (ONNX_SUFFIX,)
+    version_hint = "1.19.0"
+    package = "onnxruntime"
+    imports = "onnxruntime"
+
+    def supports(self, info: RepoInfo, plan: FilePlan) -> Support:
+        takes = ("search",)
+        variants = self._variants(plan)
+        if info.custom_code:
+            return Support(False, NEEDS_CODE, takes, variants)
+        if not is_search(info):
+            return Support(
+                False,
+                f"{self.label} is given models that match pictures with words, and this "
+                "page does not say it is one.",
+                takes,
+                (),
+            )
+        kept = {file.path for file in plan.keep}
+        if any(name not in kept for name in ONNX_WEIGHTS):
+            return Support(
+                False,
+                f"It has no ONNX build of both halves ({ONNX_VISION} and {ONNX_TEXT}). "
+                "Look for an ONNX build of the same model from an approved converter.",
+                takes,
+                (),
+            )
+        if not variants:
+            return Support(
+                False,
+                f"It is missing a file {self.label} needs beside the model "
+                "(preprocessor_config.json or tokenizer.json). Look for a complete build.",
+                takes,
+                (),
+            )
+        return Support(
+            True,
+            f"It matches pictures with words and has an ONNX build; {self.label} runs those.",
+            takes,
+            variants,
+        )
+
+    def _variants(self, plan: FilePlan) -> tuple[Variant, ...]:
+        """The one build: both halves and the files that say how to feed them."""
+        kept = {file.path: file for file in plan.keep}
+        if any(name not in kept for name in (*ONNX_WEIGHTS, *_SEARCH_SETTINGS)):
+            return ()
+        wanted = {*ONNX_WEIGHTS, *_SEARCH_SETTINGS, *_SEARCH_OPTIONAL, *TEXT_NAMES}
+        return (
+            Variant(
+                id="",
+                label="The only build",
+                files=tuple(file for file in plan.keep if file.path in wanted),
+                weights_bytes=sum(kept[name].size for name in ONNX_WEIGHTS),
+            ),
+        )
+
+    def latest(self, fetch: FetchJson) -> str:
+        version = self.own_version()
+        try:
+            if version is None:
+                raise ValueError(NOT_A_VERSION)
+            return self.clean_version(version)
+        except ValueError:
+            raise HubError(
+                "bad_answer",
+                f"{self.label} is not part of this install, so there is no visual search here.",
+            ) from None
+
+    def serve(
+        self, folder: Path, model_dir: Path, variant: str, port: int, key: str, scratch: Path
+    ) -> Serve:
+        raise RuntimeError(SEARCH_NOT_SERVED)
+
+
 # The names of the demo's stand-ins (`fake.DemoKind`, `fake.DemoGgufKind`),
 # which only `kinds()` in demo mode builds. A model row on one of them was
 # made by the demo: its files are a few kilobytes against the gigabytes
@@ -1053,6 +1179,7 @@ def kinds(settings: Settings | None = None) -> dict[str, RuntimeKind]:
             LlamaCpp.name: LlamaCpp(),
             MlxWhisper.name: MlxWhisper(),
             FasterWhisper.name: FasterWhisper(),
+            OnnxSearch.name: OnnxSearch(),
         }
     if mode == "demo":
         # Imported here, and built nowhere else: the stand-ins must not be

@@ -41,7 +41,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framefound.ai import speech_benchmark, speech_engine, speech_redo
+from framefound.ai import search_benchmark, speech_benchmark, speech_engine, speech_redo
 from framefound.auth import service as auth_service
 from framefound.auth.crypto import SecretUnavailable
 from framefound.auth.deps import CurrentUser, DbDep, client_ip, require_admin
@@ -321,7 +321,7 @@ class TestOut(_Out):
     asked_at: datetime | None
     finished_at: datetime | None
     # Filled in once the test has an answer (or an answer in prose); null before.
-    kind: Literal["picture", "text", "speech"] | None = None
+    kind: Literal["picture", "text", "speech", "search"] | None = None
     sample: SampleOut | None = None
     answer: dict[str, Any] | None = None
     raw: str | None = None
@@ -432,6 +432,7 @@ class RuntimeOut(_Out):
     summary: str
     demo: bool
     speech: bool = False  # it writes down speech: its models are never given a role
+    search: bool = False  # it prepares pictures and words for search; no role either
     supported: bool
     unsupported_reason: str | None
     installed: str | None
@@ -1177,7 +1178,7 @@ def shown_test(job: LocalAiJob, *, admin: bool, now: datetime) -> TestOut:
         not_before=_utc(job.not_before),
         asked_at=_utc(job.created_at),
         finished_at=_utc(job.finished_at),
-        kind=kind if kind in ("picture", "text", "speech") else None,
+        kind=kind if kind in ("picture", "text", "speech", "search") else None,
         sample=sample_out,
         answer=answer if isinstance(answer, dict) else None,
         raw=_text(result.get("raw")),
@@ -1390,6 +1391,7 @@ def _runtime_out(
         summary=kind.summary,
         demo=kind.demo,
         speech=kind.speech,
+        search=kind.search,
         supported=why_not is None,
         unsupported_reason=why_not,
         installed=current,
@@ -2874,6 +2876,112 @@ async def compare_speech(request: Request, user: CurrentUser, db: DbDep, deps: C
         actor_user_id=user.id,
         ip=client_ip(request),
         detail={"clips": len(preview.clips), "engines": len(preview.engines)},
+    )
+    await db.commit()
+    shown = await db.get(LocalAiJob, job_id, populate_existing=True)
+    if shown is None:
+        raise HTTPException(404, NO_SUCH_JOB)
+    emails = await _emails(db, {user.id})
+    return _job_out(shown, admin=True, now=deps.now(), emails=emails)
+
+
+class SearchEntrant(_Out):
+    name: str
+    left_out: str | None = None
+
+
+class SearchCompareOut(_Out):
+    """What a comparison of search models would use, and the newest one."""
+
+    pictures: int = 0
+    typed_tags: int = 0
+    other_tags: int = 0
+    captions: int = 0
+    models: list[SearchEntrant] = []
+    # Why it cannot be run now (no pictures, nothing to ask); None when it can.
+    problem: str | None = None
+    job: JobOut | None = None
+    result: dict[str, Any] | None = None
+
+
+SEARCH_COMPARE_WAITING = "A comparison of search models is already waiting or running."
+
+
+async def _search_compare(db: AsyncSession, deps: Deps, *, admin: bool) -> SearchCompareOut:
+    out = SearchCompareOut(
+        models=[
+            SearchEntrant(name=one.name, left_out=one.left_out)
+            for one in await search_benchmark.entrants(
+                db, deps.settings, now=deps.now(), known=deps.kinds
+            )
+        ]
+    )
+    try:
+        found = await search_benchmark.material(db, deps.settings)
+    except search_benchmark.CompareFailed as err:
+        out.problem = str(err)
+    else:
+        tags = [one for one in found.questions if one.kind == "tag"]
+        out.pictures = len(found.pictures)
+        out.typed_tags = sum(1 for one in tags if one.typed)
+        out.other_tags = len(tags) - out.typed_tags
+        out.captions = len(found.questions) - len(tags)
+    newest = await db.scalar(
+        select(LocalAiJob)
+        .where(LocalAiJob.kind == search_benchmark.KIND)
+        .order_by(LocalAiJob.created_at.desc())
+        .limit(1)
+    )
+    if newest is not None:
+        emails = await _emails(db, {newest.requested_by} if newest.requested_by else set())
+        out.job = _job_out(newest, admin=admin, now=deps.now(), emails=emails)
+        if newest.state == "done" and isinstance(newest.result, dict):
+            out.result = newest.result
+    return out
+
+
+@router.get("/search/compare", response_model=SearchCompareOut)
+async def search_compare_preview(user: CurrentUser, db: DbDep, deps: DepsDep) -> SearchCompareOut:
+    """What a comparison of search models would use (how many pictures, how
+    many searches of each kind, which models), and the newest comparison
+    with its table. Changes nothing."""
+    return await _search_compare(db, deps, admin=user.role == "admin")
+
+
+@router.post(
+    "/search/compare", response_model=JobOut, status_code=202, dependencies=[require_admin]
+)
+async def compare_search(request: Request, user: CurrentUser, db: DbDep, deps: Changing) -> JobOut:
+    """Compare search models on this catalogue: the model search uses now
+    and every installed search model prepare the same sample of pictures
+    and answer the same searches (your approved tags, the Looker's
+    captions). Nothing is written to the catalogue; the table is the job's
+    result."""
+    preview = await _search_compare(db, deps, admin=True)
+    if preview.problem is not None:
+        raise HTTPException(409, preview.problem)
+    try:
+        job = await jobs.create(
+            db,
+            search_benchmark.KIND,
+            subject=search_benchmark.SUBJECT,
+            priority=jobs.PRIORITY_ASKED,
+            user_id=user.id,
+        )
+    except jobs.JobRefused:
+        raise HTTPException(409, SEARCH_COMPARE_WAITING) from None
+    job_id = job.id
+    await db.commit()
+    if not await _wake(deps.settings):
+        await db.execute(delete(LocalAiJob).where(LocalAiJob.id == job_id))
+        await db.commit()
+        raise HTTPException(503, QUEUE_DOWN)
+    await auth_service.audit(
+        db,
+        "local_models.search_compared",
+        actor_user_id=user.id,
+        ip=client_ip(request),
+        detail={"pictures": preview.pictures, "models": len(preview.models)},
     )
     await db.commit()
     shown = await db.get(LocalAiJob, job_id, populate_existing=True)
