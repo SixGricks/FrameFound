@@ -1263,3 +1263,16 @@ watch for while doing the rest.
     Premiere while it runs by day and say if anything stutters. When it
     says Complete, note the real time against the estimate. Search results
     should be exactly as before throughout.
+21. **Search reading the second index (added 2026-12-13, phase 2).** The
+    database side was checked on a PostgreSQL in the build container, not
+    on this Mac, and no real model has answered a query. With the index
+    from check 20 complete: under **Try it on a sample** type three
+    searches you know the answers to (a place, an object, a kind of shot)
+    and note for each model the two times, the memory, and whether the
+    pictures are right. Press **Use this index for search**; the top line
+    should name the new model. Run the same three searches on the Search
+    page and from Claude, and open "more like this" on one clip. Note how
+    long a search takes. Add one new file and confirm it is found after
+    the index has taken it (the card's count rises). Press **Go back to
+    the built-in model** and confirm the searches answer as before. Tag
+    suggestions should be unchanged throughout.

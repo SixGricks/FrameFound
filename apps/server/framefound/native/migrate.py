@@ -48,7 +48,6 @@ CARRIED = (
     # A different model would label and embed new media differently from
     # everything already in the catalogue.
     "FRAMEFOUND_WHISPER_MODEL",
-    "FRAMEFOUND_VISION_MODEL",
     "FRAMEFOUND_TAG_AUTOSUGGEST",
     "FRAMEFOUND_SESSION_IDLE_MINUTES",
     "FRAMEFOUND_SESSION_ABSOLUTE_HOURS",

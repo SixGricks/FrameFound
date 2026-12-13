@@ -92,9 +92,9 @@ ADR-0017 and data-model.md). *Size: medium to large; three pull requests
 (the test, the second index and re-embed, the switch and the setting).*
 
 Today: `ai/embeddings.py` hard-codes `Xenova/clip-vit-base-patch32`
-(512 dimensions) through ONNX. `FRAMEFOUND_VISION_MODEL` is in
-`config.py` and `.env.example` and nothing reads it; it is removed when
-the setting below exists, since the choice moves to the page.
+(512 dimensions) through ONNX. `FRAMEFOUND_VISION_MODEL` was in
+`config.py` and `.env.example` and nothing read it; it was removed on
+2026-12-13, when the choice moved to the page.
 
 - **Candidates:** SigLIP 2 (base and so400m) and Perception Encoder Core
   L; MobileCLIP2 only if its licence turns out to allow commercial use.
@@ -592,6 +592,69 @@ timelines, exports and the clip's page; the pronunciation list shared
 with the glossary; cloud voices under a budget; the listening test.
 Cloning only if a candidate passes the publisher rule.
 
+### 2026-12-13 — Built: search can read a second index, with a way back (phase 2, part 16)
+
+The third step of ADR-0028, for search and "more like this" only.
+
+- `ai/search_space.py` decides which vectors search reads: the built-in
+  model's (`frames.embedding`) or one complete second index's
+  (`frame_vectors`). The choice is one stored setting, `search_index_id`,
+  read at every search, so a switch takes effect at the next search in
+  every process with no restart. `api/v1/search.py` asks it in two places:
+  text search and "more like this".
+- When the chosen index cannot answer, search reads the built-in vectors
+  and the page says why. It never finds nothing because of a switch.
+- The nearest-neighbour index is an expression index over one search
+  index's rows (`(vector::vector(N))`, `WHERE search_index_id = ...`),
+  because the column has no length of its own. It is built when a fill
+  completes, without blocking writes. The query writes the same
+  expression and puts the index's id into the statement as a literal, so
+  PostgreSQL can see at planning time that the partial index applies.
+- "Try it on a sample" runs one search against any index and returns the
+  time to word it, the time to find the nearest, the rise in the server's
+  peak memory, and the hits.
+- `FRAMEFOUND_VISION_MODEL` is removed from `config.py` and `.env.example`.
+
+**Checked on a real PostgreSQL 16 with pgvector 0.6 in the build
+container** (not the Mac's PostgreSQL): migrations 0001 to 0044 run; the
+fill's save path writes 4,000 vectors into the length-less column; the
+expression index builds and is reported valid; the planner uses it for
+the search query; switched search and "more like this" return the same
+top five as a brute-force comparison. The suite itself still runs on
+SQLite with a stand-in model.
+
+**Three departures from the ADR, to be confirmed:**
+
+1. *Tagging is not switched.* The ADR says "search and tagging read the
+   new column". Tag thresholds, the room classifier's floor and the shot
+   descriptions' confidence cut-offs were all measured on the built-in
+   model's scores. A model trained differently (SigLIP 2 scores are much
+   lower for the same match) would make them wrong without any error
+   showing. So they stay on the built-in model, and moving each is its own
+   piece of work with its own measurement.
+2. *The built-in vectors are always kept up to date*, not only when "keep
+   both" is chosen. That is what the unswitched features read, and it
+   makes the way back instant. The cost is the built-in model's time per
+   new file, as today.
+3. *A switched search loads the index's model's words half into the
+   server process*, as the built-in model's is today, outside the local
+   AI lane: a search cannot wait in a queue. "Try it on a sample" measures
+   what that costs before switching. A try of an index search is not
+   reading is refused while local AI is paused or the model does not fit
+   the budget in force.
+
+**Not verified:** nothing ran on the Mac. No real search model has
+answered a query here: the query side was a stand-in, so a real SigLIP 2
+export's text half (its inputs, its padding) meeting real stored vectors
+is Mac check 21. The page section was not looked at in a browser. The
+container's pgvector is 0.6; the Mac's version decides whether the
+iterative scan the existing search uses applies to the new index too.
+
+**Still to build for the search model:** removing an index from the page;
+a "switch by itself when complete" choice; moving tag suggestions, shot
+descriptions and rooms to a second index, each with its own measurement,
+if the comparison on real footage says it is worth it.
+
 ### 2026-12-13 — Built: a second search index, filled in the background (phase 2, part 15)
 
 The second of the three steps of ADR-0028.
@@ -623,12 +686,8 @@ The second of the three steps of ADR-0028.
   only as good as the comparison it comes from, which samples up to 1,000
   pictures.
 
-**Still to build for the search model:** step 3: search and tagging read a
-complete index (with its nearest-neighbour index), tag prototypes and the
-"similar" lookups are rebuilt in it, the choice is a setting with "try it
-on a sample", the way back, and the dead `FRAMEFOUND_VISION_MODEL` setting
-is removed. Some fifteen places read `frames.embedding` today; the switch
-has to change every one, and that is its main risk.
+Step 3, for search, is the entry of 2026-12-13 "search can read a second
+index" above.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

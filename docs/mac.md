@@ -1126,8 +1126,18 @@ pictures, on **Manage → AI models**:
    shows the estimate it gave and how far it is. It can be stopped and
    gone on with, and new files are added as they arrive.
 
-Search itself still uses the 2021 model, also while a second index is
-being filled and after it is complete. Switching it is a later release.
+7. **Try it on a sample.** Type a search of your own under the index. The
+   built-in model and the new index each answer it, with the time, the
+   memory and the pictures found. Nothing is changed by trying.
+8. **Use this index for search.** Offered once the index says Complete.
+   Search and "more like this" then read the new model's vectors. The
+   line at the top of the card says which model search is reading.
+   **Go back to the built-in model** switches back at once.
+
+Filling an index does not change search; only step 8 does. Tag
+suggestions, shot descriptions and rooms keep the built-in model either
+way. If the index or its model is removed while search is reading it,
+search reads the built-in vectors again and the card says why in red.
 
 **The Speaker (text to speech).** A script goes in and a sound file in a
 generated voice comes out, made on this Mac. On **Manage → AI models**:

@@ -291,11 +291,30 @@ async def fill(
             made_now += len(made)
         async with factory() as db:
             found = await counts(db, index_id)
+            index = await db.get(SearchIndex, index_id)
+            dimensions = None if index is None else index.dimensions
             if found.complete:
                 await db.execute(
                     update(SearchIndex).where(SearchIndex.id == index_id).values(complete_at=now())
                 )
                 await db.commit()
+        if found.complete and dimensions:
+            # What makes it quick to search (PostgreSQL). Made once, here,
+            # so that switching search to this index is instant.
+            from framefound.ai import search_space
+
+            async with factory() as db:
+                wanted = not await search_space.ann_ready(db, index_id)
+            if wanted:
+                if said is not None:
+                    await said(found.tried, found.total, "Making it quick to search")
+                try:
+                    await search_space.build_ann(factory, index_id, dimensions)
+                except Exception as err:
+                    raise FillFailed(
+                        "Every frame has a vector, but the index that makes them quick to "
+                        f"search could not be made: {str(err).splitlines()[0][:200]}"
+                    ) from err
     finally:
         halt.set()
         if hasattr(provider, "release"):
