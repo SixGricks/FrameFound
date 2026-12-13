@@ -321,7 +321,7 @@ class TestOut(_Out):
     asked_at: datetime | None
     finished_at: datetime | None
     # Filled in once the test has an answer (or an answer in prose); null before.
-    kind: Literal["picture", "text", "speech"] | None = None
+    kind: Literal["picture", "text", "speech", "search"] | None = None
     sample: SampleOut | None = None
     answer: dict[str, Any] | None = None
     raw: str | None = None
@@ -1178,7 +1178,7 @@ def shown_test(job: LocalAiJob, *, admin: bool, now: datetime) -> TestOut:
         not_before=_utc(job.not_before),
         asked_at=_utc(job.created_at),
         finished_at=_utc(job.finished_at),
-        kind=kind if kind in ("picture", "text", "speech") else None,
+        kind=kind if kind in ("picture", "text", "speech", "search") else None,
         sample=sample_out,
         answer=answer if isinstance(answer, dict) else None,
         raw=_text(result.get("raw")),

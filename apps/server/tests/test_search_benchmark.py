@@ -611,6 +611,10 @@ async def test_a_search_models_test_prepares_one_picture_and_one_sentence(
     assert job.result["kind"] == "search" and "3 numbers each" in job.result["raw"]
     assert job.result["sample"]["filename"].endswith(".jpg")
     assert job.result["model"]["repo_id"] == SIGLIP
+    # The page is told it was a search model's Test, so it shows the sentence
+    # and not an empty card (the API once dropped a kind it did not know).
+    shown = next(one for one in (await site.overview())["models"] if one["id"] == model_id)
+    assert shown["test"]["kind"] == "search" and "3 numbers each" in shown["test"]["raw"]
 
 
 async def test_a_download_that_is_not_onnx_never_becomes_a_model(site: Site) -> None:
