@@ -100,6 +100,13 @@ class ClipOnnxProvider:
             self._text = self._session("onnx/text_model.onnx")
         return self._text
 
+    def load(self) -> None:
+        """Both halves and the tokenizer now, not at the first picture and
+        the first search: a comparison times loading apart from the work."""
+        self._vision_session()
+        self._text_session()
+        self._tok()
+
     def _tok(self) -> Any:
         if self._tokenizer is None:
             # Same conversion _session performs. Without it, embed_text on a
@@ -335,6 +342,20 @@ class OnnxSearchProvider:
         return None
 
     @staticmethod
+    def _ran(session: Any, fed: dict[str, Any], what: str) -> list[Any]:
+        """The model's answer. A graph that loads can still refuse what it
+        is fed (another picture size, another length of sentence): that is
+        this model failing, said in words, not the caller's crash."""
+        try:
+            found: list[Any] = session.run(None, fed)
+        except Exception as err:
+            said = (str(err).strip().splitlines() or [type(err).__name__])[0][:200]
+            raise EmbeddingUnavailable(
+                f"The model would not take {what} as FrameFound prepared it: {said}"
+            ) from err
+        return found
+
+    @staticmethod
     def _vector(session: Any, outputs: list[Any]) -> list[float]:
         names = [one.name for one in session.get_outputs()]
         for wanted in _VECTOR_OUTPUTS:
@@ -356,7 +377,7 @@ class OnnxSearchProvider:
         if self._vision is None:
             self._vision = self._session(SEARCH_VISION)
         name = self._vision.get_inputs()[0].name
-        outputs = self._vision.run(None, {name: pixels})
+        outputs = self._ran(self._vision, {name: pixels}, "the picture")
         return EmbeddingResult(self._vector(self._vision, outputs), self.model_name)
 
     def embed_text(self, text: str) -> EmbeddingResult:
@@ -373,7 +394,7 @@ class OnnxSearchProvider:
                 fed[wanted.name] = np.asarray([encoded.attention_mask], dtype="int64")
             else:
                 fed[wanted.name] = np.asarray([encoded.ids], dtype="int64")
-        outputs = self._text.run(None, fed)
+        outputs = self._ran(self._text, fed, "the words")
         return EmbeddingResult(self._vector(self._text, outputs), self.model_name)
 
 
