@@ -313,6 +313,7 @@ async def speak(
         db,
         KIND,
         subject=body.title.strip() or "Narration",
+        model_id=found.id,
         priority=jobs.PRIORITY_ASKED,
         user_id=user.id,
         payload=payload,

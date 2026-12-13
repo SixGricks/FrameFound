@@ -364,6 +364,9 @@ async def _speaker_ready(ctx: JobContext, db: AsyncSession, model_id: str | None
     if not decision.run:
         if decision.why == "window":
             raise NotNow("window", decision.message, decision.not_before)
+        if decision.why == "paused":
+            # A pause ends when somebody ends it: the script waits for that.
+            raise NotNow("paused", decision.message)
         raise Failed(decision.message)
     return found, config
 
@@ -381,12 +384,18 @@ async def _speaker_tested(
     found, config = await _speaker_ready(ctx, db, str(model.id))
     voice = found.voice(config.speaker_voice) or found.voice(speaker.DEFAULT_VOICE)
     voice = voice or found.voices[0]
+    # At the speed chosen on the page, so the sample sounds as a reading will.
+    try:
+        speed = speaker.clean_speed(config.speaker_speed)
+    except speaker.SpeakerFailed:
+        speed = 1.0
     try:
         spoken = await asyncio.to_thread(
             speaker.speak,
             found,
             voice,
             speaker.SAMPLE_SCRIPT,
+            speed,
             scratch=settings.data_dir / "speaker" / "work",
         )
     except speaker.SpeakerFailed as err:
@@ -406,7 +415,7 @@ async def _speaker_tested(
         voice,
         spoken,
         script=speaker.SAMPLE_SCRIPT,
-        speed=1.0,
+        speed=speed,
         path=str(path),
         purpose="sample",
         title="Try it on a sample",
@@ -463,7 +472,11 @@ async def _spoke(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
         raise Failed("The library to write the file into was not given.") from None
     title = str(payload.get("title") or "").strip() or "Narration"
     async with ctx.factory() as db:
-        found, config = await _speaker_ready(ctx, db, None)
+        # The model the script was accepted for, kept on the job: while it
+        # is read that model cannot be removed, and choosing another model
+        # for the Speaker does not change a reading already asked for.
+        asked_for = str(job.model_id) if job.model_id is not None else None
+        found, config = await _speaker_ready(ctx, db, asked_for)
         voice = found.voice(str(payload.get("voice") or config.speaker_voice))
         if voice is None:
             voice = found.voice(speaker.DEFAULT_VOICE) or found.voices[0]
