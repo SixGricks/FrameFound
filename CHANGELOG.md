@@ -263,6 +263,11 @@ versioning: [Semantic Versioning](https://semver.org/).
   `docs/benchmarks.md`. Nothing is written to the catalogue and search
   keeps using the model it uses. `GET` and `POST
   /local-models/search/compare`; audit log `local_models.search_compared`.
+- **Cancelling a comparison stops the model being measured** before its
+  next picture, and the job ends only when it has stopped. The model
+  search uses now is loaded before its pictures are timed, as the others
+  are. A model that loads but refuses what it is fed is listed as left
+  out, with what it said, and the rest go on.
 - **A search model's Test** prepares the newest picture and one sentence
   and reports the time and memory. A search model waits for the memory
   budget in force like any other model, in the Test and in the comparison.

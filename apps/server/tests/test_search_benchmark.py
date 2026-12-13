@@ -11,6 +11,8 @@ No real model is loaded here: ONNX Runtime and the tokenizer are stood in
 for, and the pictures are flat colours.
 """
 
+import asyncio
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -584,6 +586,154 @@ async def test_a_model_that_fails_is_left_out_with_what_it_said_and_the_rest_go_
     old, new = (await site.client.get(COMPARE)).json()["result"]["models"]
     assert old["left_out"] is None and old["found"]["typed_tags"]["in_first_10"] == 1.0
     assert new["left_out"] == "ONNX Runtime could not load it: bad graph"
+
+
+def by_hand(tmp_path: Path, count: int) -> search_benchmark.Material:
+    """`count` red pictures and one question, with no catalogue behind them."""
+    pictures = []
+    for index in range(count):
+        path = tmp_path / f"{index}.jpg"
+        Image.new("RGB", (8, 8), COLOURS["barn"]).save(path)
+        pictures.append(search_benchmark.Picture(uuid.uuid4(), path.name, path))
+    question = search_benchmark.Question(
+        "barn", "tag", True, frozenset(one.asset_id for one in pictures)
+    )
+    return search_benchmark.Material(tuple(pictures), (question,), count)
+
+
+async def test_a_cancelled_comparison_stops_the_model_it_was_measuring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saying how far it is is where a cancel is heard, in the loop; the
+    pictures are prepared in a thread. The thread has to be told, or the
+    job reads as cancelled while the model works on to the last picture."""
+    found = by_hand(tmp_path, 200)
+    seen: list[str] = []
+
+    class Counting(ByColour):
+        def embed_image(self, path: Path) -> embeddings.EmbeddingResult:
+            seen.append(path.name)
+            time.sleep(0.005)
+            return super().embed_image(path)
+
+    monkeypatch.setattr(
+        search_benchmark.Entrant, "provider", lambda self, _settings: Counting(self.name)
+    )
+
+    class Cancelled(Exception):
+        pass
+
+    async def said(done: int, _total: int, _message: str) -> None:
+        if done >= 25:
+            raise Cancelled
+
+    entrant = search_benchmark.Entrant("one", folder=tmp_path)
+    with pytest.raises(Cancelled):
+        await search_benchmark.run(found, [entrant], get_settings(), said=said)
+    stopped_at = len(seen)
+    assert 25 <= stopped_at < 200
+    await asyncio.sleep(0.1)
+    assert len(seen) == stopped_at, "the thread went on after the comparison ended"
+
+
+async def test_a_comparison_stopped_from_outside_waits_for_its_thread_to_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = by_hand(tmp_path, 200)
+    seen: list[str] = []
+
+    class Counting(ByColour):
+        def embed_image(self, path: Path) -> embeddings.EmbeddingResult:
+            seen.append(path.name)
+            time.sleep(0.005)
+            return super().embed_image(path)
+
+    monkeypatch.setattr(
+        search_benchmark.Entrant, "provider", lambda self, _settings: Counting(self.name)
+    )
+    entrant = search_benchmark.Entrant("one", folder=tmp_path)
+    task = asyncio.ensure_future(search_benchmark.run(found, [entrant], get_settings()))
+    while len(seen) < 5:
+        await asyncio.sleep(0.005)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    stopped_at = len(seen)
+    assert stopped_at < 200
+    await asyncio.sleep(0.1)
+    assert len(seen) == stopped_at, "the thread went on after the comparison ended"
+
+
+def test_the_model_in_use_is_loaded_before_its_pictures_are_timed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Today's model loaded itself at the first picture, so its load (and a
+    first download) counted as slowness; the others were loaded first."""
+    order: list[str] = []
+    provider = embeddings.ClipOnnxProvider()
+    monkeypatch.setattr(provider, "_vision_session", lambda: order.append("vision"))
+    monkeypatch.setattr(provider, "_text_session", lambda: order.append("text"))
+    monkeypatch.setattr(provider, "_tok", lambda: order.append("tokenizer"))
+    provider.load()
+    assert order == ["vision", "text", "tokenizer"]
+
+    class Slow(ByColour):
+        def load(self) -> None:
+            time.sleep(0.3)
+
+    monkeypatch.setattr(search_benchmark.Entrant, "provider", lambda self, _s: Slow(self.name))
+    found = by_hand(tmp_path, 3)
+    row = search_benchmark._measure(
+        search_benchmark.Entrant("clip"), found, get_settings(), lambda _index: None
+    )
+    assert row["built_in"] and row["load_seconds"] >= 0.3
+    assert row["picture_seconds"] < 0.3
+
+
+def test_a_model_that_refuses_what_it_is_fed_fails_in_words(tmp_path: Path) -> None:
+    """A graph that loads can still refuse its input; ONNX Runtime raises
+    its own error for that, which nothing was waiting for."""
+
+    class Refusing(Session):
+        def run(self, _wanted: Any, fed: dict[str, Any]) -> list[Any]:
+            raise RuntimeError("[ONNXRuntimeError] : 2 : INVALID_ARGUMENT : Got: 224 Expected: 256")
+
+    picture = tmp_path / "one.jpg"
+    Image.new("RGB", (8, 8), COLOURS["barn"]).save(picture)
+    provider = embeddings.OnnxSearchProvider(model_folder(tmp_path, {}), "one")
+    provider._vision = Refusing(("pixel_values",), ("image_embeds",))
+    provider._text = Refusing(("input_ids",), ("text_embeds",))
+    provider._tokenizer = Tokens()
+    with pytest.raises(embeddings.EmbeddingUnavailable, match="would not take the picture.*224"):
+        provider.embed_image(picture)
+    with pytest.raises(embeddings.EmbeddingUnavailable, match="would not take the words"):
+        provider.embed_text("a red barn")
+
+
+async def test_a_model_that_refuses_every_picture_is_left_out_and_the_rest_go_on(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await a_catalogue(site)
+    await with_siglip(site)
+
+    def provider(self: search_benchmark.Entrant, _settings: Any) -> Any:
+        if self.model_id is None:
+            return ByColour(self.name)
+
+        class Refusing(ByColour):
+            def embed_image(self, path: Path) -> embeddings.EmbeddingResult:
+                raise embeddings.EmbeddingUnavailable(
+                    "The model would not take the picture as FrameFound prepared it: bad size"
+                )
+
+        return Refusing(self.name)
+
+    monkeypatch.setattr(search_benchmark.Entrant, "provider", provider)
+    assert (await site.client.post(COMPARE)).status_code == 202
+    await site.drain()
+    old, new = (await site.client.get(COMPARE)).json()["result"]["models"]
+    assert old["left_out"] is None
+    assert "would not take the picture" in new["left_out"]
 
 
 async def test_a_model_too_big_for_the_budget_in_force_is_listed_with_the_reason(

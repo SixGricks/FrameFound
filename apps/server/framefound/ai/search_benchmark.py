@@ -24,7 +24,10 @@ later step.
 """
 
 import asyncio
+import concurrent.futures
+import contextlib
 import statistics
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
@@ -348,15 +351,23 @@ def score(
     }
 
 
+class _Halted(Exception):
+    """The comparison was stopped while a model was being measured."""
+
+
 def _measure(
-    entrant: Entrant, found: Material, settings: Settings, tick: Callable[[int], None]
+    entrant: Entrant, found: Material, settings: Settings, tick: Callable[[int | None], None]
 ) -> dict[str, Any]:
-    """One model on every picture and every question. Runs in a thread."""
+    """One model on every picture and every question. Runs in a thread.
+    `tick` is called before each picture (with its place) and each question
+    (with None); it raises `_Halted` when the comparison has been stopped."""
     import numpy as np
 
     provider = entrant.provider(settings)
     before = _peak_rss_gb()
     try:
+        # Every model is loaded before the clock for pictures starts, the
+        # one search uses now included: loading is not part of its speed.
         began = time.perf_counter()
         if hasattr(provider, "load"):
             provider.load()
@@ -378,6 +389,7 @@ def _measure(
         asked = []
         each: list[float] = []
         for question in found.questions:
+            tick(None)
             began = time.perf_counter()
             asked.append(provider.embed_text(question.text).vector)
             each.append(time.perf_counter() - began)
@@ -438,16 +450,52 @@ async def run(
             continue
         base = done
 
-        def tick(index: int, base: int = base, name: str = one.name) -> None:
-            if said is not None and index % 25 == 0:
+        # Saying how far it is is also how a cancel is heard: `said` raises
+        # then, in the loop. The thread is told through `halt`, and stops
+        # before its next picture; what `said` raised is raised here.
+        halt = threading.Event()
+        raised: list[BaseException] = []
+
+        def heard(
+            told: concurrent.futures.Future[None],
+            halt: threading.Event = halt,
+            raised: list[BaseException] = raised,
+        ) -> None:
+            if told.cancelled():
+                return
+            err = told.exception()
+            if err is not None:
+                raised.append(err)
+                halt.set()
+
+        def tick(
+            index: int | None,
+            base: int = base,
+            name: str = one.name,
+            halt: threading.Event = halt,
+            heard: Callable[[Any], None] = heard,
+        ) -> None:
+            if halt.is_set():
+                raise _Halted
+            if said is not None and index is not None and index % 25 == 0:
                 asyncio.run_coroutine_threadsafe(
                     said(base + index, total, f"{name}: picture {index + 1}"), loop
-                )
+                ).add_done_callback(heard)
 
+        work = asyncio.ensure_future(asyncio.to_thread(_measure, one, found, settings, tick))
         try:
-            rows.append(await asyncio.to_thread(_measure, one, found, settings, tick))
+            rows.append(await asyncio.shield(work))
         except CompareFailed as err:
             rows.append({"name": one.name, "left_out": str(err)})
+        except _Halted:
+            raise raised[0] from None
+        except asyncio.CancelledError:
+            # Stopped from outside: the thread cannot be interrupted, so it
+            # is told, and waited for, before the lane is given up.
+            halt.set()
+            with contextlib.suppress(BaseException):
+                await work
+            raise
         done += len(found.pictures)
     tags = [one for one in found.questions if one.kind == "tag"]
     return {
