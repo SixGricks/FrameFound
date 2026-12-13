@@ -225,7 +225,10 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
                     Stop filling
                   </button>
                 )}
-                {!busy && !index.complete && index.model_installed && (
+                {!busy &&
+                  index.model_installed &&
+                  !index.in_use &&
+                  (!index.complete || index.state === "stopped" || index.not_ready) && (
                   <>
                     <div className="models-sharing-fields">{whenChoice}</div>
                     <button
@@ -239,7 +242,7 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
                         )
                       }
                     >
-                      Go on filling
+                      {index.complete ? "Go on" : "Go on filling"}
                     </button>
                   </>
                 )}
