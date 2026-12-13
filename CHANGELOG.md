@@ -312,6 +312,32 @@ versioning: [Semantic Versioning](https://semver.org/).
   library's output folder is not yet shown as synthetic on a clip's own
   page if a scan catalogues it; that mark comes with the timeline part.
 
+### Added (2026-12-13) — December fixes, phase 2: a reading under a rough cut, marked on the timeline
+- **`build_rough_cut` takes `narration`** (ADR-0029): the name of a
+  reading the Speaker made, or its id. The file is laid whole on a third
+  audio track from the first frame. Its clip is named
+  "Synthetic voice: <file>" and carries a marker saying it is a synthetic
+  voice, what made it, and to set the platform's disclosure; a timeline
+  cannot be written with a reading and without that mark. The reading is
+  not fitted to the picture: the answer gives both lengths, the sequence
+  is as long as the longer, and the editor decides. Existing calls are
+  unchanged, and a timeline without a reading is byte for byte what it
+  was.
+- **Kept with the cut.** Cut history records which reading lies under a
+  cut (migration 0045, one nullable column), so downloading the cut again
+  for another computer brings the reading with it, with that computer's
+  path. The cut's page shows a "synthetic voice" pill, and the record of
+  each export names the reading.
+- A reading that was kept on the FrameFound server because the library's
+  folder could not be written, and a "Try it on a sample" reading, are
+  refused in words: no editing computer could open them.
+- A narrated timeline still comes back, unrecorded, when cut history
+  cannot be written; before, that failure lost the whole export.
+- Not built yet: a reading under selects or a local draft; choosing where
+  on the timeline it starts; the mark on a clip's own page when a scan
+  catalogues a reading's file. Not verified: Premiere and Resolve have
+  not opened a timeline with the third track (Mac check 23).
+
 ### Added (2026-12-13) — December fixes, phase 2: names said the way the glossary says
 - **One list for a library's names, in both directions** (ADR-0029). A
   glossary line can end with `| say: …`, how the name sounds:

@@ -3019,6 +3019,16 @@ export interface CutVersion {
   can_delete: boolean;
   provenance: CutProvenance | null;
   draft: CutMadeFrom | null;
+  /** The Speaker's reading under it, always a synthetic voice; null or
+   *  absent (an older server) when there is none. */
+  narration?: {
+    id: string;
+    title: string;
+    voice: string;
+    model: string;
+    seconds: number;
+    synthetic: boolean;
+  } | null;
   pieces: CutPiece[];
 }
 

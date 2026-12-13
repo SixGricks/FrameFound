@@ -592,6 +592,37 @@ timelines, exports and the clip's page; the pronunciation list shared
 with the glossary; cloud voices under a budget; the listening test.
 Cloning only if a candidate passes the publisher rule.
 
+### 2026-12-13 — Built: a reading under a rough cut, marked on the timeline (phase 2, part 18)
+
+ADR-0029's "can be placed as an audio track on a rough-cut timeline" and
+"marked on any timeline or export that includes it", for rough cuts.
+`build_rough_cut` takes `narration`, a reading's name or id. The reading
+is one mono clip on a third audio track from the first frame, named
+"Synthetic voice: <file>", with a marker that says what made it and asks
+for the platform's disclosure. The writer has no way to place a reading
+without the name and the marker. Cut history keeps the reading's id
+(migration 0045), a re-download carries it with the right path, the cut's
+page shows a pill, and the export's audit record names it.
+
+Describe, don't prescribe: the reading is not trimmed, stretched or
+slid to fit the picture. The answer says how long each is.
+
+**Checked here:** tests for the track, the name and marker, the sequence
+length, the picture's tracks being unchanged, the path on a Mac and a PC
+profile, re-download, the newest of a name, every refusal, the API field
+and the tool's answer and audit record. Full suites as in the pull
+request. Migration 0045 ran on the PostgreSQL in the build container.
+
+**Not verified:** no editing program has opened one of these files. The
+third track is written the way the first two are, but whether Premiere
+and Resolve import a mono WAV clip with no declared sample rate cleanly
+is Mac check 23.
+
+**Still to build for text to speech:** a reading under selects and local
+drafts; the mark on a clip's own page if a scan catalogues a reading;
+cloud voices under a budget; the listening test. Cloning only if a
+candidate passes the publisher rule.
+
 ### 2026-12-13 — Built: names said the way the glossary says (phase 2, part 17)
 
 ADR-0029's pronunciation list, shared with the glossary. A glossary entry

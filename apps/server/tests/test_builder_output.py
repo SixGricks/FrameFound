@@ -1012,3 +1012,64 @@ def test_a_select_made_of_several_moments_gives_the_time_asked_for_each() -> Non
     assert line.startswith("1 MVI_5001.MP4 5-9.2 at 6.5 9 12.25 | ")
     [many] = video._select_lines(_picks(1, "", asked=tuple(float(n) for n in range(1, 10))), 4000)
     assert " at 1 2 3 4 5 6 +3 | " in many
+
+
+async def test_a_rough_cut_with_a_reading_says_so_in_the_answer_and_the_record(
+    env: dict,  # noqa: F811
+) -> None:
+    """The tool's `narration` names a reading the Speaker made. The answer
+    says it is there and that it is a synthetic voice, the file carries the
+    mark, and the record of the export says which reading."""
+    from framefound.db.models import Asset, Library, SpokenAudio
+
+    root = await _share(env)
+    video = await _video(env)
+    async with env["factory"]() as db:
+        asset = await db.get(Asset, video)
+        assert asset is not None
+        library = await db.get(Library, asset.library_id)
+        assert library is not None
+        spoken = SpokenAudio(
+            title="Ledgerock intro",
+            library_id=library.id,
+            path=f"{library.root_path.rstrip('/')}/_framefound/Narration/Ledgerock intro.wav",
+            engine="kokoro-onnx/0.6.1",
+            model="onnx-community/Kokoro-82M-v1.0-ONNX",
+            voice="af_heart",
+            script="Ledgerock.",
+            audio_seconds=9.0,
+        )
+        db.add(spoken)
+        await db.commit()
+    cuts = [{"id": str(video), "in_s": 12.0, "out_s": 15.5}]
+    async with serving(env["app"]), connect(env["app"], await _exporter(env)) as session:
+        result = await session.call_tool(
+            "build_rough_cut",
+            {
+                "title": "Ledgerock VO",
+                "cuts": cuts,
+                "profile": "Mac Mini",
+                "narration": "Ledgerock intro",
+            },
+        )
+        refused = await session.call_tool(
+            "build_rough_cut", {"title": "No VO", "cuts": cuts, "narration": "Not read yet"}
+        )
+    text = _said(result)
+    assert (
+        "Narration 'Ledgerock intro.wav' (9.0s) lies whole on its own audio track from the "
+        "start, marked as a synthetic voice; it is not fitted to the picture."
+    ) in text.splitlines()[0]
+    # The sequence is as long as the longer of the two: 9 s at 29.97.
+    assert _line(text, "Sequence") == "Sequence: 269 frames at 29.97 fps."
+    written = (root / "_framefound" / "Ledgerock VO.xml").read_text(encoding="utf-8")
+    assert "<name>Synthetic voice: Ledgerock intro.wav</name>" in written
+    async with env["factory"]() as db:
+        rows = (
+            await db.execute(select(AuditLog).where(AuditLog.event == "timeline.written"))
+        ).scalars()
+        [row] = rows
+        cut_rows = (await db.execute(select(Cut))).scalars().all()
+    assert row.detail["synthetic_voice"] == str(spoken.id)
+    assert [c.narration_id for c in cut_rows] == [spoken.id]
+    assert refused.is_error and "No reading 'Not read yet'" in refused.content[0].text

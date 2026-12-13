@@ -465,6 +465,23 @@ class Cut:
     gain_db: float | None = None
 
 
+@dataclass(frozen=True)
+class Narration:
+    """A sound file the Speaker made, laid under a sequence from its first
+    frame on a track of its own (ADR-0029). The clip's name and a marker on
+    it say it is a synthetic voice; a sequence that carries one cannot be
+    written without them."""
+
+    name: str  # the file's name
+    path: str  # as the computer that opens the timeline sees it
+    duration_s: float
+    # What made it, for the marker: "Kokoro, voice Heart, 13 Dec 2026".
+    made_by: str = ""
+
+
+SYNTHETIC = "Synthetic voice"
+
+
 def build_sequence(
     name: str,
     cuts: list[Cut],
@@ -472,6 +489,7 @@ def build_sequence(
     fps: float | None = None,
     width: int | None = None,
     height: int | None = None,
+    narration: Narration | None = None,
 ) -> str:
     """An FCP7 XML *sequence*: the cuts laid end to end on V1 (and A1/A2).
 
@@ -489,9 +507,15 @@ def build_sequence(
     `fps` is used as given. Left out, the timeline runs at the rate its
     first video piece is edited at, so a cut of 59.94 drone clips is a 29.97
     timeline and never a 59.94 one.
+
+    `narration` is a reading the Speaker made, on A3 from the first frame,
+    whole. It is not fitted to the picture: the sequence is as long as the
+    longer of the two, and the editor does the rest.
     """
     root = ET.Element("xmeml", {"version": "5"})
-    root.append(_sequence_element(name, cuts, fps=fps, width=width, height=height))
+    root.append(
+        _sequence_element(name, cuts, fps=fps, width=width, height=height, narration=narration)
+    )
     return _document(root)
 
 
@@ -503,6 +527,7 @@ def _sequence_element(
     width: int | None = None,
     height: int | None = None,
     files_written: dict[str, str] | None = None,
+    narration: Narration | None = None,
 ) -> ET.Element:
     seq_fps = fps or editing_fps(
         next((c.clip.fps for c in cuts if c.clip.fps and not c.is_still), None)
@@ -615,8 +640,48 @@ def _sequence_element(
                     item.append(_level_filter(cut.gain_db))
                 track_el.append(item)
 
+    if narration is not None:
+        spoken = frames(max(0.0, narration.duration_s), seq_fps)
+        if spoken > 0:
+            ET.SubElement(audio, "track").append(_narration_item(narration, spoken, seq_fps))
+            position = max(position, spoken)
     duration_el.text = str(position)
     return sequence
+
+
+def _narration_item(narration: Narration, length: int, seq_fps: float | None) -> ET.Element:
+    """The reading as one clip on its own track, named and marked as a
+    synthetic voice. Counted at the sequence's rate: sound has no frames of
+    its own."""
+    item = ET.Element("clipitem", {"id": "clipitem-narration"})
+    ET.SubElement(item, "name").text = f"{SYNTHETIC}: {narration.name}"
+    ET.SubElement(item, "duration").text = str(length)
+    _rate_element(item, seq_fps)
+    ET.SubElement(item, "start").text = "0"
+    ET.SubElement(item, "end").text = str(length)
+    ET.SubElement(item, "in").text = "0"
+    ET.SubElement(item, "out").text = str(length)
+    file_el = ET.SubElement(item, "file", {"id": "file-narration"})
+    ET.SubElement(file_el, "name").text = narration.name
+    ET.SubElement(file_el, "pathurl").text = file_url(narration.path)
+    _rate_element(file_el, seq_fps)
+    ET.SubElement(file_el, "duration").text = str(length)
+    file_audio = ET.SubElement(ET.SubElement(file_el, "media"), "audio")
+    # No sample rate is declared: the file says its own, and a wrong one
+    # here would be believed.
+    ET.SubElement(file_audio, "channelcount").text = "1"
+    source_track = ET.SubElement(item, "sourcetrack")
+    ET.SubElement(source_track, "mediatype").text = "audio"
+    ET.SubElement(source_track, "trackindex").text = "1"
+    made = f" Made by FrameFound with {narration.made_by}." if narration.made_by else ""
+    _marker_element(
+        item,
+        SYNTHETIC,
+        f"{SYNTHETIC}, not a recording of a person.{made} If the published video uses it, "
+        "set the platform's altered or synthetic content disclosure.",
+        0,
+    )
+    return item
 
 
 # The most a clip's level goes up to in Premiere: +12 dB, as a ratio.

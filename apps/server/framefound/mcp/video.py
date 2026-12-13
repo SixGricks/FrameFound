@@ -897,6 +897,7 @@ def register(server: MCPServer) -> None:
         output_path: str | None = None,
         return_xml: bool = False,
         snap_to_speech: bool = False,
+        narration: str | None = None,
     ) -> CallToolResult:
         """Lay clips end to end into an FCP7 XML sequence that Premiere Pro
         and DaVinci Resolve open as a timeline (Final Cut Pro 10/11 cannot:
@@ -945,7 +946,15 @@ def register(server: MCPServer) -> None:
         beside it as the next version and neither is replaced. A local
         draft's id is in the review request about it (recent_cuts does not
         list a draft that was never downloaded); a finished cut's id is in
-        recent_cuts with verbose."""
+        recent_cuts with verbose.
+
+        `narration` is a reading the Speaker made (AI models, Speaker): its
+        name there, or its id. The file is laid whole on a third audio
+        track from the first frame, and its clip is named and marked
+        "Synthetic voice"; that mark is not optional. It is not fitted to
+        the picture: the answer gives both lengths and the editor decides.
+        A reading kept on the server because the library's folder could
+        not be written is refused, since no editing computer can open it."""
         who = principal()
         async with open_session() as db:
             _refuse_output_path(who, output_path)
@@ -971,6 +980,7 @@ def register(server: MCPServer) -> None:
                     by=who.token_name,
                     parent=parent,
                     snap_to_speech=snap_to_speech,
+                    narration=narration,
                 )
             except roughcut.CutError as exc:
                 raise ToolError(str(exc)) from exc
@@ -987,7 +997,17 @@ def register(server: MCPServer) -> None:
                 return_xml=return_xml,
                 home=home,
                 profile=profile,
-                detail={"cuts": result.cuts, "cut_id": result.cut_id},
+                detail={
+                    "cuts": result.cuts,
+                    "cut_id": result.cut_id,
+                    # A timeline that carries a generated voice says so in
+                    # the record of its export too (ADR-0029).
+                    **(
+                        {"synthetic_voice": result.narration["id"]}
+                        if result.narration is not None
+                        else {}
+                    ),
+                },
             )
         if return_xml or written.path is None:
             return _with_xml(RoughCutFile(**result.model_dump(), file=written))

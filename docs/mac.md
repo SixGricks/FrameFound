@@ -1166,9 +1166,15 @@ generated voice comes out, made on this Mac. On **Manage → AI models**:
 Every file made this way says "Synthetic voice" in its own metadata and
 in FrameFound, and that cannot be turned off. When a published video uses
 one, set YouTube's altered or synthetic content disclosure yourself:
-FrameFound does not publish and does not set it for you. Placing a
-reading on a timeline is a later release; for now, import the WAV into
-Premiere.
+FrameFound does not publish and does not set it for you.
+
+To lay a reading under a rough cut, ask Claude to build the cut with it,
+by the name it has under **Read so far** ("build the rough cut with the
+narration Brookside intro"). It comes in on a third audio track from the
+start, named "Synthetic voice: …" with a marker saying so. It is not
+fitted to the picture; slide and trim it in Premiere. The cut's page in
+FrameFound shows a "synthetic voice" pill. You can still import the WAV
+by hand instead.
 
 ## Known limits
 

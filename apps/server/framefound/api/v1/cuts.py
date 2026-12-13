@@ -69,6 +69,7 @@ from framefound.db.models import (
     CutPiece,
     Library,
     ShotWindow,
+    SpokenAudio,
     User,
     catalogued,
 )
@@ -329,6 +330,17 @@ class ProvenanceOut(_Out):
     prompt_version: str | None
 
 
+class NarrationOut(_Out):
+    """The Speaker's reading under a version. `synthetic` is always true."""
+
+    id: uuid.UUID
+    title: str
+    voice: str
+    model: str
+    seconds: float
+    synthetic: bool = True
+
+
 class CutVersionOut(_Out):
     id: uuid.UUID
     version: int
@@ -346,6 +358,8 @@ class CutVersionOut(_Out):
     can_delete: bool
     provenance: ProvenanceOut | None  # null for a cut no local model made
     draft: MadeFromOut | None  # null for a version that did not come from a draft
+    # The reading the Speaker made that lies under it; null when there is none.
+    narration: NarrationOut | None = None
     pieces: list[PieceOut]
 
 
@@ -1028,6 +1042,18 @@ def _made_from_out(draft: CutDraft, pieces: list[CutPiece]) -> MadeFromOut:
     )
 
 
+def _narration_out(row: SpokenAudio | None) -> NarrationOut | None:
+    if row is None:
+        return None
+    return NarrationOut(
+        id=row.id,
+        title=row.title,
+        voice=row.voice,
+        model=row.model,
+        seconds=round(row.audio_seconds, 2),
+    )
+
+
 def _provenance_out(cut: Cut) -> ProvenanceOut | None:
     if not cut.model:
         return None
@@ -1097,6 +1123,17 @@ async def read_cut(cut_id: uuid.UUID, user: CurrentUser, db: DbDep, deps: DepsDe
     emails = await _emails(db, [version.created_by for version in versions])
     status = await drafts.editor_status(db, now=deps.now(), settings=deps.settings)
     newest = versions[-1]
+    spoken_ids = {v.narration_id for v in versions if v.narration_id is not None}
+    spoken = (
+        {
+            row.id: row
+            for row in (
+                await db.execute(select(SpokenAudio).where(SpokenAudio.id.in_(spoken_ids)))
+            ).scalars()
+        }
+        if spoken_ids
+        else {}
+    )
     return CutOut(
         id=cut.id,
         root_id=cut.root_id or cut.id,
@@ -1125,6 +1162,9 @@ async def read_cut(cut_id: uuid.UUID, user: CurrentUser, db: DbDep, deps: DepsDe
                     _made_from_out(made[version.id], pieces.get(version.id, []))
                     if version.id in made
                     else None
+                ),
+                narration=_narration_out(
+                    spoken.get(version.narration_id) if version.narration_id else None
                 ),
                 pieces=[_piece_out(version, p, assets) for p in pieces.get(version.id, [])],
             )
