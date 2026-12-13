@@ -100,6 +100,9 @@ class LookOut(BaseModel):
     runtime_version: str
     prompt_version: str
     demo: bool
+    # Set when the model was not asked about this shot: it showed the same
+    # picture as the shot that starts here, and this is that shot's answer.
+    same_as_ms: int | None = None
 
     model_config = {"protected_namespaces": ()}
 
@@ -500,6 +503,7 @@ def _look_out(look: Look, *, complete: bool) -> LookOut:
         runtime_version=look.runtime_version,
         prompt_version=look.prompt_version,
         demo=look.demo,
+        same_as_ms=look_store.same_as_ms(look),
     )
 
 

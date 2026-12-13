@@ -199,9 +199,18 @@ def test_the_database_it_starts_from_is_the_models_without_looking(database: sa.
             assert made["foreign"] == {key for key in wanted["foreign"] if key[0] not in added}
 
 
+def later_migrations(connection: sa.Connection) -> None:
+    """What later migrations add to the tables 0034 makes, so that what
+    0034 made can still be held against the models as they are now."""
+    migration = load("0041_same_picture.py")
+    with Operations.context(MigrationContext.configure(connection)):
+        migration.upgrade()
+
+
 def test_the_migration_makes_what_the_models_describe(database: sa.Engine) -> None:
     with database.begin() as connection:
         run(connection, "upgrade")
+        later_migrations(connection)
         for table in TOUCHED:
             made, wanted = shape(connection, table), modelled(table)
             for part in ("columns", "primary", "foreign", "indexes", "unique"):

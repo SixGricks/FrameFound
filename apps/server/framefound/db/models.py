@@ -1678,6 +1678,9 @@ class LookRequest(Base):
     held: Mapped[int] = mapped_column(default=0)
     # Clips judged from one still because no playable copy could be made.
     stills_only: Mapped[int] = mapped_column(default=0)
+    # Shots that showed the same picture as a shot of their clip already
+    # looked at and took its answer: counted in `done`, never asked about.
+    same_picture: Mapped[int] = mapped_column(default=0, server_default="0")
     # Making clips ready: "" | running | done; counted in clips.
     prep_state: Mapped[str] = mapped_column(String(10), default="")
     prep_total: Mapped[int] = mapped_column(default=0)
@@ -1753,6 +1756,14 @@ class Look(Base):
     request_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("look_requests.id", ondelete="SET NULL"), default=None, index=True
     )
+    # A shot's middle picture as the model was shown it (`media.phash`): 16
+    # hex digits; NULL for a whole item, a picture with no detail, and looks
+    # from before this was kept.
+    still_hash: Mapped[str | None] = mapped_column(String(16), default=None)
+    # The look (of another shot of this clip) whose answer this one is: the
+    # shot showed the same picture and the model was not asked. No foreign
+    # key: both rows go with the asset.
+    same_as: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

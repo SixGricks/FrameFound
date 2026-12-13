@@ -20,6 +20,7 @@ test's own event loop.
 import ast
 import asyncio
 import json
+import random
 import subprocess
 import threading
 import time
@@ -70,7 +71,9 @@ from framefound.local_models.deps import Deps
 from framefound.local_models.kinds import MlxVlm
 from framefound.local_models.settings_store import LocalModelsConfig
 from framefound.looking import PREPARE_EVERY_S, PREPARE_STALLED_S, demo, reviews, runner, store
+from framefound.looking import settings_store as looking_settings
 from framefound.looking.prompt import PROMPT_VERSION
+from framefound.looking.scope import Item
 from framefound.processing import local_ai_tasks, shots
 from framefound.processing import tasks as task_module
 from framefound.scanner import __main__ as scanner
@@ -463,7 +466,7 @@ async def test_a_review_looks_at_everything_new_and_then_is_done(env: dict[str, 
     assert await _shown(env, request_id) == ("done", request.message)
     job = await _job(env, request.look_job_id)
     assert job.state == "done"
-    assert job.result == {"looked": 4, "failed": 0, "tags": 3, "new_tags": 0, "held": 0}
+    assert job.result == {"looked": 4, "failed": 0, "tags": 3, "new_tags": 0, "held": 0, "same": 0}
     assert job.model == LOOKER and job.prompt_version == PROMPT_VERSION  # who answered
 
     # Two photographs and two shots, each asked once, from its own pictures,
@@ -498,6 +501,161 @@ async def test_a_review_looks_at_everything_new_and_then_is_done(env: dict[str, 
         (env["photos"][1], "local", None),
         (env["clip"], "local", 2000),
     }
+
+
+# --- shots that show the same picture --------------------------------------------------
+
+
+def _scene(path: Path, seed: int, *, lift: int = 0) -> None:
+    """A picture with detail in it: blocks of grey set by `seed`. `lift`
+    brightens all of it a little, as the next shot of a locked-off camera
+    differs from the last."""
+    rng = random.Random(seed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    small = Image.new("L", (16, 9))
+    small.putdata([min(255, rng.randrange(20, 230) + lift) for _ in range(16 * 9)])
+    small.resize((320, 180), Image.Resampling.NEAREST).convert("RGB").save(path, "JPEG", quality=90)
+
+
+async def _scenes(env: dict[str, Any], name: str, *seeds: tuple[int, int]) -> uuid.UUID:
+    """A clip with one shot of four seconds per (seed, lift): each shot's
+    three stills show that scene."""
+    windows = tuple((n * 4000, (n + 1) * 4000) for n in range(len(seeds)))
+    clip = await _asset(
+        env,
+        f"{FOLDER}/{name}",
+        "video",
+        ("poster", "thumbnail", "proxy", "motion"),
+        windows=windows,
+    )
+    data: Path = env["settings"].data_dir
+    for (start, end), (seed, lift) in zip(windows, seeds, strict=True):
+        for moment in set(shots.window_moments(start, end)):
+            _scene(data / shots.still_relpath(clip, moment), seed, lift=lift)
+    return clip
+
+
+async def _of(env: dict[str, Any], clip: uuid.UUID) -> list[Look]:
+    return sorted(
+        (look for look in await _looks(env, ok=True) if look.asset_id == clip),
+        key=lambda look: look.start_ms or 0,
+    )
+
+
+async def test_a_shot_that_shows_the_same_picture_takes_the_first_shots_answer(
+    env: dict[str, Any],
+) -> None:
+    """An interview on a locked-off camera: the Looker is asked about its
+    first shot and about the cutaway, not about every shot of the same frame."""
+    clip = await _scenes(env, "MVI_5249.MP4", (1, 0), (1, 3), (2, 0), (1, 1))
+    before = len(await _suggestions(env))
+
+    request_id = await _start(env)
+    await _drain(env)
+
+    request = await _request(env, request_id)
+    assert (request.state, request.done, request.total, request.failed) == ("done", 8, 8, 0)
+    assert request.same_picture == 2
+    assert request.message == (
+        "Finished: 8 of 8 were looked at. 2 shots showed the same picture as a shot "
+        "already looked at and took its answer."
+    )
+    job = await _job(env, request.look_job_id)
+    assert job.result is not None and job.result["same"] == 2
+    # Four questions for what was there before, and two for this clip.
+    assert len(_questions(env)) == 6
+
+    first, second, cutaway, last = await _of(env, clip)
+    assert first.same_as is None and cutaway.same_as is None
+    assert first.still_hash and cutaway.still_hash and first.still_hash != cutaway.still_hash
+    for copy in (second, last):
+        assert copy.same_as == first.id and copy.current
+        assert (copy.caption, copy.score, copy.reason) == (first.caption, first.score, first.reason)
+        assert (copy.key, copy.model, copy.prompt_version) == (
+            first.key,
+            first.model,
+            first.prompt_version,
+        )
+        assert copy.seconds is None  # nothing was asked: no time to learn a speed from
+        assert copy.note == "Shows the same picture as the shot at 0:00; its answer is used."
+        assert copy.answer is not None and copy.answer["same_as"] == {"start_ms": 0, "end_ms": 4000}
+        assert store.same_as_ms(copy) == 0  # what the clip's page says it took
+    assert store.same_as_ms(first) is None
+    # A tag is suggested for the clip, once, by the looks the model gave.
+    mine = [row for row in await _suggestions(env) if row.asset_id == clip]
+    assert len(mine) == 1 and len(await _suggestions(env)) == before + 4
+    async with env["factory"]() as db:
+        asset = await db.get(Asset, clip)
+        assert asset is not None and asset.looked_at is not None
+
+
+async def _suggestions(env: dict[str, Any]) -> list[AssetTag]:
+    async with env["factory"]() as db:
+        return list(
+            (await db.scalars(select(AssetTag).where(AssetTag.source == "suggested"))).all()
+        )
+
+
+async def test_with_the_setting_off_every_shot_is_asked_about(env: dict[str, Any]) -> None:
+    clip = await _scenes(env, "MVI_5249.MP4", (1, 0), (1, 3))
+    async with env["factory"]() as db:
+        config = await looking_settings.load_config(db)
+        config.skip_same_picture = False
+        await looking_settings.save_config(db, config)
+
+    request_id = await _start(env)
+    await _drain(env)
+
+    request = await _request(env, request_id)
+    assert (request.done, request.same_picture) == (6, 0)
+    assert request.message == "Finished: 6 of 6 were looked at."
+    assert len(_questions(env)) == 6
+    # Their fingerprints are kept all the same, for when it is switched on.
+    assert all(look.same_as is None and look.still_hash for look in await _of(env, clip))
+
+
+async def test_the_same_picture_in_another_clip_is_asked_about(env: dict[str, Any]) -> None:
+    """Two takes of one frame are two clips: which is better is the point."""
+    await _scenes(env, "MVI_5248.MP4", (1, 0))
+    await _scenes(env, "MVI_5249.MP4", (1, 0))
+
+    request_id = await _start(env)
+    await _drain(env)
+
+    assert (await _request(env, request_id)).same_picture == 0
+    assert len(_questions(env)) == 6
+
+
+async def test_a_copied_answer_is_never_copied_again(env: dict[str, Any]) -> None:
+    """A slow change must be measured from a shot the model saw, or a pan
+    could walk away from its first frame a little at a time."""
+    clip = await _scenes(env, "MVI_5249.MP4", (1, 0), (1, 3))
+    await _start(env)
+    await _drain(env)
+    first, copy = await _of(env, clip)
+    assert copy.same_as == first.id
+
+    async with env["factory"]() as db:
+        # The first shot's look is gone from the running (as after a redo
+        # under another build): only the copy is left under this key.
+        kept = await db.get(Look, first.id)
+        assert kept is not None
+        kept.current = False
+        await db.commit()
+        item = Item(clip, "MVI_5249.MP4", "video", 8000, 12000, None)
+        assert copy.still_hash is not None
+        assert await store.same_picture(db, item, copy.still_hash, key=copy.key) is None
+
+
+async def test_a_picture_with_no_detail_has_no_fingerprint(env: dict[str, Any]) -> None:
+    """Black is black whatever was shot: the clip the other tests use has
+    flat stills, and each of its shots is asked about."""
+    request_id = await _start(env)
+    await _drain(env)
+
+    assert (await _request(env, request_id)).same_picture == 0
+    looks = [look for look in await _looks(env, ok=True) if look.asset_id == env["clip"]]
+    assert len(looks) == 2 and all(look.still_hash is None for look in looks)
 
 
 async def test_asking_again_finds_nothing_new(env: dict[str, Any]) -> None:
@@ -1830,7 +1988,7 @@ async def test_new_footage_is_looked_at_when_the_library_is_switched_on(
     await _drain(env)
     (job,) = await _ingest_jobs(env)
     assert job.state == "done"
-    assert job.result == {"looked": 4, "failed": 0, "tags": 3, "new_tags": 0, "held": 0}
+    assert job.result == {"looked": 4, "failed": 0, "tags": 3, "new_tags": 0, "held": 0, "same": 0}
     assert len(_questions(env)) == 4
     looks = await _looks(env)
     assert len(looks) == 4 and all(look.ok and look.request_id is None for look in looks)
@@ -2040,7 +2198,14 @@ async def test_a_looker_that_will_not_load_is_not_tried_again_by_every_file_and_
     await _drain(env)
     first, second = await _ingest_jobs(env)
     assert (first.state, second.state) == ("failed", "done")
-    assert second.result == {"looked": 4, "failed": 0, "tags": 3, "new_tags": 0, "held": 0}
+    assert second.result == {
+        "looked": 4,
+        "failed": 0,
+        "tags": 3,
+        "new_tags": 0,
+        "held": 0,
+        "same": 0,
+    }
 
 
 async def test_the_wait_ends_as_soon_as_the_looker_has_answered_something(
@@ -2370,6 +2535,7 @@ async def test_switching_a_library_off_stops_its_looking_before_the_next_file(
         "tags": 1,
         "new_tags": 0,
         "held": 0,
+        "same": 0,
         "off": True,
     }
     assert len(_questions(env)) == 1

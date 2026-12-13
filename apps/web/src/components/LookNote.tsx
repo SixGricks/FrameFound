@@ -18,6 +18,7 @@ import {
   MADE_UP_NOTE,
   OPINION_NOTE,
   lookSaidBy,
+  sameAsText,
   scoreLabel,
   scoreTone,
   utcMoment,
@@ -84,6 +85,7 @@ export default function LookNote({ look }: { look: AssetLook | null }) {
       >
         {lookSaidBy(look, dayOf(look.looked_at))}
       </p>
+      {sameAsText(look) && <p className="looknote-same faint">{sameAsText(look)}</p>}
       <p className="looknote-opinion faint">{OPINION_NOTE}</p>
     </div>
   );

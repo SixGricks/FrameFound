@@ -365,10 +365,42 @@ wind and traffic; RMS envelopes worked."
 - The transcript tools do not show the cut points yet; Phase 4's
   `find_quotes` and `get_transcripts` are where they belong.
 
+### 2026-12-13 — Built: fewer questions for the Looker (phase 2, part 9)
+
+The brief's part 2.4: "Skip near-duplicate shots (pHash over the shot's
+middle frame), and send one strip (start, middle, end) per shot instead of
+separate frames where the model allows it."
+
+- A shot's middle still is fingerprinted (the dHash the duplicates page
+  uses) when the Looker is shown it, and kept on the look. A later shot of
+  the same clip whose middle still is within 6 of 64 bits of one the model
+  answered about takes that answer. It is recorded as a look of its own
+  that names the shot it came from, counted as looked at, and counted
+  apart ("2 shots showed the same picture as a shot already looked at and
+  took its answer").
+- The comparison is always with a look the model gave, never with a copy,
+  so a slow pan is measured from a frame the model saw.
+- Within one clip only. Two takes of the same frame are two clips, and
+  which is better is the reason to look at both.
+- A setting on the AI models page, on by default.
+- The second half was already so: a shot has been one question carrying
+  its start, middle and end stills since the Looker was built ("Pictures
+  shown for each shot": 3 or 1). Nothing to change there. Joining the
+  three into one image would save tokens on some models and is not built:
+  whether a model reads a strip as well as three pictures has to be
+  measured on the Mac first.
+
+- Tested with a stand-in for the model, on drawn pictures. Not run on the
+  Mac or on the 10 December interviews: Mac check 14.
+- The time-left estimate for a review still counts every shot as a
+  question, so it reads high for interviews.
+- 6 bits is the figure `media/phash.py` calls "visually near-identical".
+  If shots that differ are being skipped, or shots that match are not,
+  that is the number (`looking/store.py`, `SAME_PICTURE`).
+
 **Still to build in Phase 2:** the benchmark on the operator's own clips
 (word error rate against three hand-corrected transcripts, in
-`docs/benchmarks.md`), the processor's model as a setting on the page, and
-fewer Looker calls for near-identical frames.
+`docs/benchmarks.md`) and the processor's model as a setting on the page.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

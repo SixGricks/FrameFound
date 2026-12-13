@@ -124,7 +124,7 @@ export default function ModelsLooking() {
       <h3 style={{ margin: 0 }}>What the Looker does</h3>
       <p className="faint" style={{ margin: "4px 0 0", fontSize: "0.88rem" }}>
         For each photograph and each shot of a clip it writes a caption, gives a score and suggests
-        tags. These two choices apply to what it looks at from now on; nothing already looked at is
+        tags. These choices apply to what it looks at from now on; nothing already looked at is
         looked at again.
       </p>
 
@@ -161,6 +161,24 @@ export default function ModelsLooking() {
           ))}
         </select>
         <span className="faint">{STILLS_NOTE}</span>
+      </label>
+
+      <label className="field" data-layout="row">
+        <input
+          type="checkbox"
+          checked={settings.skip_same_picture ?? true}
+          disabled={!manage}
+          title={manage ? undefined : ADMIN_ONLY}
+          onChange={(event) => change({ skip_same_picture: event.target.checked })}
+        />
+        <span>
+          Skip shots that show the same picture
+          <span className="faint models-looking-hint">
+            A shot whose middle frame is all but the same as a shot of the same clip already looked
+            at takes that shot&apos;s caption, score and tags. A locked-off interview is one
+            question, not one for every shot.
+          </span>
+        </span>
       </label>
 
       {/* Present before it has anything to say, so the sentence is read out. */}

@@ -125,7 +125,7 @@ PREPARE_QUEUES = ("media", "frames")
 # figures it ends with (and its new-tag allowance) cover the whole job, not
 # only the slice since it last stepped aside.
 _FIGURES = "_figures"
-_FIGURE_NAMES = ("looked", "failed", "tags", "new_tags", "held")
+_FIGURE_NAMES = ("looked", "failed", "tags", "new_tags", "held", "same")
 # After an ingest job failed because of the Looker itself, new footage in
 # that library is left alone this long (`reviews.ingest_hold`, which the
 # Processing page reads too).
@@ -204,6 +204,11 @@ def closing_text(request: LookRequest) -> str:
     if request.failed:
         could = "1 could" if request.failed == 1 else f"{request.failed} could"
         parts.append(f"{could} not be looked at; reviewing the folder again tries them again.")
+    if request.same_picture:
+        shots = "1 shot" if request.same_picture == 1 else f"{request.same_picture} shots"
+        parts.append(
+            f"{shots} showed the same picture as a shot already looked at and took its answer."
+        )
     if request.stills_only:
         clips = "1 clip" if request.stills_only == 1 else f"{request.stills_only} clips"
         parts.append(
@@ -313,6 +318,7 @@ class _Run:
     key: str
     budgets: schedule.Budgets
     stills: int
+    skip_same: bool
     new_tags: bool
     shown: list[tuple[str, int]]
     slugs: set[str]
@@ -364,6 +370,7 @@ async def _begin(
         key=store.key_for(model),
         budgets=(await load_local_ai_config(db)).budgets(),
         stills=config.stills_per_shot,
+        skip_same=config.skip_same_picture,
         new_tags=config.new_tags,
         shown=shown,
         slugs={slugify(name) for name, _count in shown},
@@ -495,6 +502,7 @@ async def _review(ctx: jobs.JobContext, db: AsyncSession, request: LookRequest) 
         "tags": ended.tags_suggested,
         "new_tags": ended.new_tags,
         "held": ended.held,
+        "same": ended.same_picture,
     }
 
 
@@ -668,9 +676,10 @@ async def _one(run: _Run, item: scope.Item, facts: str, *, judged_whole: bool) -
     """Ask about one item and record what came of it, committed at once."""
     await _before(run, item)
     db = run.db
-    shown = await pictures.for_item(
+    seen = await pictures.shown_for(
         db, item, stills=run.stills, data_dir=run.ctx.deps.settings.data_dir
     )
+    shown = seen.pictures
     if not facts and len(shown) > 1:
         # A shot with no measured facts is asked about as one picture: the
         # question's wording for three needs the sentence (build_prompt).
@@ -680,6 +689,11 @@ async def _one(run: _Run, item: scope.Item, facts: str, *, judged_whole: bool) -
         note = NO_SHOT_PICTURE if item.start_ms is not None else NO_PICTURE
         await _failed(run, item, note, streak=False)
         return
+    if run.skip_same and seen.middle_hash is not None:
+        source = await store.same_picture(db, item, seen.middle_hash, key=run.key)
+        if source is not None:
+            await _same(run, item, source, seen.middle_hash)
+            return
     try:
         answer = await ask(
             db,
@@ -715,7 +729,53 @@ async def _one(run: _Run, item: scope.Item, facts: str, *, judged_whole: bool) -
         raise jobs.Later()
     if answer.demo and run.in_demo:
         answer, look = _made_up(run, item, answer)
-    await _record(run, item, answer, look, judged_whole=judged_whole)
+    await _record(run, item, answer, look, judged_whole=judged_whole, still_hash=seen.middle_hash)
+
+
+async def _same(run: _Run, item: scope.Item, source: Look, still_hash: str) -> None:
+    """`item` shows the same picture as a shot of its clip this build has
+    looked at: that answer is its look, and the model is not asked. Counted
+    as looked at, and as one the model was spared."""
+    db = run.db
+    try:
+        stored = await store.record_same(
+            db, item, source, still_hash=still_hash, request_id=run.request_id
+        )
+        counted = stored.current
+        if not counted:
+            await store.record_failure(
+                db, item, model=run.model, note=NOT_AGAIN, request_id=run.request_id
+            )
+        await store.roll_up(db, item.asset_id)
+        if run.request_id is not None:
+            await _bump(
+                db,
+                run.request_id,
+                done=1 if counted else 0,
+                failed=0 if counted else 1,
+                same_picture=1 if counted else 0,
+            )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        log.info("looks.item_vanished", asset_id=str(item.asset_id))
+        raise jobs.Later() from None
+    if counted:
+        run.done += 1
+        run.answered.add((item.asset_id, item.span))
+    else:
+        run.failed += 1
+        run.refused.add((item.asset_id, item.span))
+    _add(
+        run,
+        looked=1 if counted else 0,
+        failed=0 if counted else 1,
+        same=1 if counted else 0,
+    )
+    await _keep_total(run)
+    await run.ctx.progress(
+        phase="looking", done=run.done + run.failed, total=run.total, message=item.filename
+    )
 
 
 def _made_up(run: _Run, item: scope.Item, answer: Answer) -> tuple[Answer, prompt.LookAnswer]:
@@ -731,13 +791,25 @@ def _made_up(run: _Run, item: scope.Item, answer: Answer) -> tuple[Answer, promp
 
 
 async def _record(
-    run: _Run, item: scope.Item, answer: Answer, look: prompt.LookAnswer, *, judged_whole: bool
+    run: _Run,
+    item: scope.Item,
+    answer: Answer,
+    look: prompt.LookAnswer,
+    *,
+    judged_whole: bool,
+    still_hash: str | None = None,
 ) -> None:
     db = run.db
     cleaned = prompt.clean(look, run.slugs, new_tags=run.new_tags)
     try:
         stored = await store.record(
-            db, item, answer, cleaned, request_id=run.request_id, model=run.model
+            db,
+            item,
+            answer,
+            cleaned,
+            request_id=run.request_id,
+            model=run.model,
+            still_hash=still_hash,
         )
         suggested = await store.suggest(
             db,

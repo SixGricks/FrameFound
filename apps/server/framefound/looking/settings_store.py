@@ -30,6 +30,10 @@ class LookingConfig:
     new_tags: bool = True
     # 3 = start, middle and end; 1 = the middle only.
     stills_per_shot: int = 3
+    # A shot whose middle picture is all but the same as a shot of the same
+    # clip already looked at takes that shot's answer: the model is not
+    # asked again (a locked-off interview is one question, not fifty).
+    skip_same_picture: bool = True
 
 
 async def load_config(db: AsyncSession) -> LookingConfig:
@@ -57,6 +61,8 @@ async def save_config(db: AsyncSession, config: LookingConfig) -> None:
         raise ValueError("Say yes or no to new tags.")
     if isinstance(config.stills_per_shot, bool) or config.stills_per_shot not in STILLS_CHOICES:
         raise ValueError("A shot is shown as 3 pictures (start, middle, end) or 1 (the middle).")
+    if not isinstance(config.skip_same_picture, bool):
+        raise ValueError("Say yes or no to skipping shots that show the same picture.")
     value = asdict(config)
     row = await db.get(AppSetting, CONFIG_KEY)
     if row is None:
@@ -70,6 +76,7 @@ def _read(stored: dict[str, Any]) -> LookingConfig:
     default = LookingConfig()
     new_tags = stored.get("new_tags", default.new_tags)
     stills = stored.get("stills_per_shot", default.stills_per_shot)
+    skip = stored.get("skip_same_picture", default.skip_same_picture)
     return LookingConfig(
         new_tags=new_tags if isinstance(new_tags, bool) else default.new_tags,
         stills_per_shot=(
@@ -77,4 +84,5 @@ def _read(stored: dict[str, Any]) -> LookingConfig:
             if isinstance(stills, int) and not isinstance(stills, bool) and stills in STILLS_CHOICES
             else default.stills_per_shot
         ),
+        skip_same_picture=skip if isinstance(skip, bool) else default.skip_same_picture,
     )

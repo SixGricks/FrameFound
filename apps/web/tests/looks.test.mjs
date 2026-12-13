@@ -33,6 +33,7 @@ import {
   librariesQuery,
   localWaitingText,
   lookSettingSaved,
+  sameAsText,
   lookedText,
   modelChoiceText,
   momentPicture,
@@ -834,5 +835,23 @@ test("saving a Looker setting says what changes, and that it is from now on", ()
     lookSettingSaved({ stills_per_shot: 3 }),
     "Saved. The Looker is shown 3 pictures of each shot from now on.",
   );
+  assert.equal(
+    lookSettingSaved({ skip_same_picture: true }),
+    "Saved. A shot that shows the same picture as one already looked at takes its answer from now on.",
+  );
+  assert.equal(
+    lookSettingSaved({ skip_same_picture: false }),
+    "Saved. The Looker is asked about every shot from now on.",
+  );
   assert.equal(lookSettingSaved({}), "Saved.");
+});
+
+test("a look taken from another shot says whose answer it is", () => {
+  assert.equal(
+    sameAsText({ same_as_ms: 72_000 }),
+    "Shows the same picture as the shot at 1:12, so this is that shot's answer; the model was not asked again.",
+  );
+  assert.equal(sameAsText({ same_as_ms: 0 }).includes("the shot at 0:00"), true);
+  assert.equal(sameAsText({}), "");
+  assert.equal(sameAsText({ same_as_ms: null }), "");
 });
