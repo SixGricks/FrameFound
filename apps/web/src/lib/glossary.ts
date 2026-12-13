@@ -14,18 +14,30 @@ function tidy(text: string): string {
 
 /**
  * The entries typed into the box: one term per line, and after an `=` the
- * wrong spellings it has been heard as, with commas between them. Empty
+ * wrong spellings it has been heard as, with commas between them. After a
+ * `|`, `say: …` is how the Speaker should say the name (ADR-0029). Empty
  * lines are left out; a line with nothing before the `=` is kept as typed
  * so the server's own sentence about it is what the person reads.
  */
 export function entriesFrom(text: string): GlossaryEntry[] {
   const entries: GlossaryEntry[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
+  for (const whole of text.split(/\r?\n/)) {
+    if (!whole.trim()) continue;
+    const bar = whole.indexOf("|");
+    const line = bar < 0 ? whole : whole.slice(0, bar);
     const cut = line.indexOf("=");
     const term = tidy(cut < 0 ? line : line.slice(0, cut));
     const heard = cut < 0 ? [] : line.slice(cut + 1).split(",").map(tidy).filter(Boolean);
-    entries.push({ term, heard_as: heard });
+    const entry: GlossaryEntry = { term, heard_as: heard };
+    if (bar >= 0) {
+      const after = whole.slice(bar + 1).trim();
+      const marked = /^say\s*:/i.test(after);
+      // Anything else after the bar is sent as it is, so the server's own
+      // sentence about it is what the person reads.
+      const said = marked ? tidy(after.replace(/^say\s*:/i, "")) : `| ${after}`;
+      if (said) entry.say_as = said;
+    }
+    entries.push(entry);
   }
   return entries;
 }
@@ -33,9 +45,12 @@ export function entriesFrom(text: string): GlossaryEntry[] {
 /** The box's text for a glossary as stored. */
 export function linesOf(entries: GlossaryEntry[] | null | undefined): string {
   return (entries ?? [])
-    .map((entry) =>
-      entry.heard_as?.length ? `${entry.term} = ${entry.heard_as.join(", ")}` : entry.term,
-    )
+    .map((entry) => {
+      const line = entry.heard_as?.length
+        ? `${entry.term} = ${entry.heard_as.join(", ")}`
+        : entry.term;
+      return entry.say_as ? `${line} | say: ${entry.say_as}` : line;
+    })
     .join("\n");
 }
 

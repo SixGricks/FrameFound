@@ -1276,3 +1276,14 @@ watch for while doing the rest.
     the index has taken it (the card's count rises). Press **Go back to
     the built-in model** and confirm the searches answer as before. Tag
     suggestions should be unchanged throughout.
+22. **Names said the way the glossary says (added 2026-12-13, phase 2).**
+    No real voice has read a respelling. On the GELCO library's page,
+    open **Glossary** and add `| say: Lay` to the Ley line (and one for
+    any other name the Speaker gets wrong); save, and confirm the line
+    comes back with its `say:` part. On **AI models → Speaker**, choose
+    that library and type a sentence with the name in it: the line under
+    the box should list "Ley → Lay". Read it aloud and listen. If the
+    name is still wrong, try other respellings and note which one works;
+    if none does, say so, because that means the list needs phonemes.
+    Re-transcribe one interview clip and confirm the transcript still
+    spells Ley, not Lay.

@@ -1,6 +1,6 @@
 # ADR-0029: A Speaker role for text-to-speech; generated audio is always marked synthetic; a cloned voice needs a stored consent note
 
-- Status: Accepted in part (the role, one local voice, the mark in the file and the record built 2026-12-13; timelines, the pronunciation list, cloud voices and the listening test are not)
+- Status: Accepted in part (the role, one local voice, the mark in the file and the record, and the pronunciation list shared with the glossary built 2026-12-13; timelines, cloud voices and the listening test are not)
 - Date: 2026-12-12
 
 ## Context

@@ -124,6 +124,8 @@ export interface GlossaryEntry {
   term: string;
   /** Wrong spellings it has been heard as. */
   heard_as?: string[];
+  /** How the Speaker should say it, when the spelling misleads. */
+  say_as?: string;
 }
 
 /** What a glossary changes in the transcripts a library already has:

@@ -673,3 +673,66 @@ async def test_a_speakers_model_is_never_offered_a_role(
     assert given.status_code in (400, 409), given.text
     overview = await site.overview()
     assert any(one["name"] == "kokoro-onnx" and one["speaks"] for one in overview["runtimes"])
+
+
+async def test_names_the_glossary_says_how_to_say_are_read_that_way(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One list for a library's names in both directions (ADR-0029): the
+    Speaker is given the respelling, and the record keeps the script as it
+    was written."""
+    model_id, program = await with_kokoro(site, monkeypatch)
+    library_id = await a_library(site)
+    await choose(site, model_id)
+    saved = await site.client.patch(
+        f"/api/v1/libraries/{library_id}",
+        json={
+            "glossary": [
+                {"term": "Ley", "heard_as": ["Lee"], "say_as": "Lay"},
+                {"term": "Brian Ley", "heard_as": [], "say_as": "Bryan Lay"},
+                {"term": "GELCO", "heard_as": ["Gelko"], "say_as": "JEL-koh"},
+                {"term": "Mallick", "heard_as": ["Malik"]},
+            ]
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["glossary"][0] == {"term": "Ley", "heard_as": ["Lee"], "say_as": "Lay"}
+    # An entry without one is stored as it always was.
+    assert saved.json()["glossary"][3] == {"term": "Mallick", "heard_as": ["Malik"]}
+
+    script = "Brian Ley runs gelco. The Ley family and Mallick built it; Leyland did not."
+    asked = await site.client.post(
+        f"{SPEAKER}/speak", json={"script": script, "library_id": library_id, "title": "Names"}
+    )
+    assert asked.status_code == 202, asked.text
+    await site.drain()
+
+    assert program.asked[-1]["text"] == (
+        "Bryan Lay runs JEL-koh. The Lay family and Mallick built it; Leyland did not."
+    )
+    async with site.factory() as db:
+        (row,) = (await db.scalars(select(SpokenAudio))).all()
+        job = (await db.scalars(select(LocalAiJob).where(LocalAiJob.kind == "speak"))).one()
+    assert job.state == "done", job.message
+    assert row.script == script
+    assert job.result["said_as"] == [
+        {"written": "Brian Ley", "said": "Bryan Lay"},
+        {"written": "gelco", "said": "JEL-koh"},
+        {"written": "Ley", "said": "Lay"},
+    ]
+
+
+async def test_a_script_with_no_glossary_names_is_read_as_written(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_id, program = await with_kokoro(site, monkeypatch)
+    library_id = await a_library(site)
+    await choose(site, model_id)
+    asked = await site.client.post(
+        f"{SPEAKER}/speak", json={"script": "Forty-two acres.", "library_id": library_id}
+    )
+    assert asked.status_code == 202, asked.text
+    await site.drain()
+    async with site.factory() as db:
+        job = (await db.scalars(select(LocalAiJob).where(LocalAiJob.kind == "speak"))).one()
+    assert program.asked[-1]["text"] == "Forty-two acres." and job.result["said_as"] == []

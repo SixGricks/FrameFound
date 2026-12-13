@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { testAnswer, testTitle, takesText } from "../src/lib/localModels.ts";
 import {
   readingText,
+  saidNames,
   scriptCount,
   speakProblem,
   speakerBusy,
@@ -112,4 +113,25 @@ test("a Speaker model's Test is titled and answered as a reading", () => {
   assert.equal(answer.form, "said");
   assert.match(answer.text, /7 s of sound/);
   assert.match(answer.text, /synthetic voice/);
+});
+
+test("names the glossary says how to say are listed before a script is sent", () => {
+  const glossary = [
+    { term: "Ley", heard_as: ["Lee"], say_as: "Lay" },
+    { term: "Brian Ley", say_as: "Bryan Lay" },
+    { term: "George E. Ley Co.", say_as: "George E Lay Company" },
+    { term: "Mallick", heard_as: ["Malik"] },
+  ];
+  assert.deepEqual(
+    saidNames("Brian  Ley and the LEY family; Leyland and Mallick. Then Ley again.", glossary),
+    ["Brian Ley → Bryan Lay", "LEY → Lay", "Ley → Lay"],
+  );
+  assert.deepEqual(saidNames("At George E Ley Co. today.", glossary), [
+    "George E Ley Co. → George E Lay Company",
+  ]);
+  assert.deepEqual(saidNames("Nothing here.", glossary), []);
+  assert.deepEqual(saidNames("Ley", undefined), []);
+  assert.deepEqual(saidNames("C++ (beta)", [{ term: "C++ (beta)", say_as: "see plus plus" }]), [
+    "C++ (beta) → see plus plus",
+  ]);
 });
