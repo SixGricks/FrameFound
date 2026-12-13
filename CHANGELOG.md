@@ -312,6 +312,44 @@ versioning: [Semantic Versioning](https://semver.org/).
   library's output folder is not yet shown as synthetic on a clip's own
   page if a scan catalogues it; that mark comes with the timeline part.
 
+### Added (2026-12-13) — December fixes, phase 2: search can read a second index, with a way back
+- **AI models → Search → Use this index for search** (ADR-0028, the third
+  of its three steps, for search). Once a second index has every frame,
+  search and "more like this" can be switched to read it: the query is put
+  into numbers by that index's own model and compared only with that
+  index's vectors. Vectors from two models are never compared.
+- **Go back to the built-in model** is at once. The built-in model's
+  vectors are still made for every new file, whatever search reads, so
+  they never fall behind. The index is kept and goes on taking new files.
+- **Only a complete index that is taking new files can be switched to.**
+  The page says why when it cannot: not complete, stopped, its model
+  removed or no longer approved, or its fast lookup not built. An index
+  search is reading cannot be stopped.
+- **If the chosen index stops being readable** (it or its model was
+  removed, the model's maker was blocked), search reads the built-in
+  vectors and the page says so in red, with the reason. Search never
+  answers "nothing found" because of a switch.
+- **Try it on a sample:** type a search of your own; the built-in model
+  and each index that has vectors answer it one after the other, with the
+  measured time to word the search, the time to find the nearest, the rise
+  in the server's memory, and the pictures found. It changes nothing, and
+  a model loaded only for the try is let go of after it.
+- **Fast lookup on PostgreSQL.** When a fill completes it builds a
+  nearest-neighbour index over that index's rows (HNSW, cosine, built
+  without blocking writes). The search query is written to match it.
+- **Not changed, on purpose:** tag suggestions, shot descriptions, rooms,
+  listings and slideshows keep reading the built-in vectors with the
+  built-in model. Their cut-offs were measured on that model's scores and
+  would be wrong on another's. Moving them is a separate decision.
+- **Removed:** `FRAMEFOUND_VISION_MODEL`, which nothing read. A line left
+  in `framefound.env` is ignored.
+- API: `POST /local-models/search/index/{id}/use`, `POST
+  /local-models/search/index/built-in/use`, `POST
+  /local-models/search/index/try`. The state answer gains `using`,
+  `using_built_in`, `using_problem`, and each index `in_use` and
+  `not_ready`. Audit log: `local_models.search_switched`. No migration:
+  the choice is one stored setting.
+
 ### Added (2026-12-13) — December fixes, phase 2: a second search index, filled in the background
 - **AI models → Search → A second search index** (ADR-0028, the second of
   its three steps). An installed search model makes a vector for every

@@ -12,8 +12,12 @@ import {
   indexSentence,
   longText,
   progressText,
+  secondsText,
   startable,
+  tryText,
+  tryable,
   unreadableText,
+  usingText,
   whenLabel,
 } from "../src/lib/searchIndex.ts";
 
@@ -126,4 +130,52 @@ test("when it would start is said beside the choice", () => {
   assert.equal(whenLabel("tonight", null), "Tonight (the overnight window is open now)");
   assert.equal(whenLabel("tonight", "2026-12-13T21:31:00"), "Tonight (starts 21:31)");
   assert.equal(whenLabel("tonight", "nonsense"), "Tonight");
+});
+
+test("which vectors search reads is said, and a fallback is an alert with its reason", () => {
+  assert.deepEqual(usingText({ using: "clip-onnx/b32", using_built_in: true, using_problem: null }), {
+    text: "Search is reading the built-in model's vectors (clip-onnx/b32).",
+    alert: false,
+  });
+  assert.deepEqual(usingText({ using: "maker/siglip2@5555555", using_built_in: false, using_problem: null }), {
+    text: "Search is reading the second index made by maker/siglip2@5555555.",
+    alert: false,
+  });
+  const fallen = usingText({
+    using: "clip-onnx/b32",
+    using_built_in: true,
+    using_problem: "The model of the index search was set to read has been removed.",
+  });
+  assert.equal(fallen.alert, true);
+  assert.match(fallen.text, /not the index it was switched to\. The model of the index/);
+});
+
+test("a try says its time and memory, and when the index is not complete", () => {
+  const tried = {
+    name: "maker/siglip2@5555555",
+    words: "red barn",
+    words_seconds: 1.234,
+    search_seconds: 0.0351,
+    memory_gb: 0.42,
+    made: 12400,
+    frames: 12400,
+    hits: [],
+  };
+  assert.equal(
+    tryText(tried),
+    "Wording the search took 1.23 s and finding the nearest took 35 ms. It raised the server's memory by 0.42 GB.",
+  );
+  assert.match(tryText({ ...tried, memory_gb: null }), /did not raise the server's peak memory\.$/);
+  assert.match(
+    tryText({ ...tried, made: 8120 }),
+    /Answered from 8,120 of 12,400 frames: this index is not complete\.$/,
+  );
+  assert.equal(secondsText(0.0002), "under 1 ms");
+  assert.equal(secondsText(Number.NaN), "an unknown time");
+});
+
+test("an index can be tried once it has a vector and its model is installed", () => {
+  assert.equal(tryable({ made: 0, model_installed: true }), false);
+  assert.equal(tryable({ made: 3, model_installed: false }), false);
+  assert.equal(tryable({ made: 3, model_installed: true }), true);
 });

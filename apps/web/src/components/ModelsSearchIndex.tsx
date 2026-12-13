@@ -1,14 +1,22 @@
 "use client";
 
 // A second search index. An installed search model makes a vector for
-// every frame search covers, in the background, beside the ones search
-// reads. Search is not changed: switching to a complete index is a later
-// release. The page says what it was estimated to take before it started
-// and how far it is.
+// every frame search covers, in the background, beside the built-in
+// model's. Once it has every frame, search can be switched to read it,
+// and switched back at once. "Try it on a sample" runs one search against
+// any of them and reports the measured time and memory. The page says
+// what a fill was estimated to take before it started and how far it is.
 
 import { useCallback, useEffect, useState } from "react";
 
-import { ApiError, api, type LocalModelsOverview, type SearchIndexState } from "@/lib/api";
+import {
+  ApiError,
+  api,
+  mediaUrl,
+  type LocalModelsOverview,
+  type SearchIndexState,
+  type SearchTry,
+} from "@/lib/api";
 import {
   SECOND_INDEX_NOTE,
   estimateText,
@@ -16,7 +24,10 @@ import {
   fillText,
   indexSentence,
   startable,
+  tryText,
+  tryable,
   unreadableText,
+  usingText,
   whenLabel,
 } from "@/lib/searchIndex";
 
@@ -30,6 +41,9 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
   const [working, setWorking] = useState(false);
   const [modelId, setModelId] = useState("");
   const [when, setWhen] = useState<When>("tonight");
+  const [words, setWords] = useState("");
+  const [trying, setTrying] = useState(false);
+  const [tried, setTried] = useState<(SearchTry | { name: string; problem: string })[]>([]);
   const manage = overview.can_manage;
   const active = (state?.indexes ?? []).some(fillActive);
   const choices = startable(state);
@@ -68,6 +82,34 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
     }
   }
 
+  // One search, answered by the built-in model and by every index that has
+  // vectors, one after the other: each is measured by itself.
+  async function tryThem() {
+    const asked = words.trim();
+    if (!asked || trying || !state) return;
+    setTrying(true);
+    setTried([]);
+    const targets: { id: string | null; name: string }[] = [
+      { id: null, name: "The built-in model" },
+      ...state.indexes.filter(tryable).map((index) => ({ id: index.id, name: index.name })),
+    ];
+    const answers: (SearchTry | { name: string; problem: string })[] = [];
+    for (const target of targets) {
+      try {
+        answers.push(await api.trySearchIndex(target.id, asked));
+      } catch (err) {
+        answers.push({
+          name: target.name,
+          problem: err instanceof ApiError ? err.message : "It could not be tried.",
+        });
+      }
+      setTried([...answers]);
+    }
+    setTrying(false);
+  }
+
+  const using = state ? usingText(state) : null;
+
   const whenChoice = (
     <label>
       <span>When</span>
@@ -89,6 +131,31 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
       <p className="faint" style={{ margin: "6px 0 0", fontSize: "0.84rem" }}>
         {SECOND_INDEX_NOTE}
       </p>
+      {using && (
+        <p
+          role={using.alert ? "alert" : "status"}
+          style={{ margin: "12px 0 0", color: using.alert ? "var(--ember)" : undefined }}
+        >
+          <strong>{using.text}</strong>
+        </p>
+      )}
+      {manage && state && !state.using_built_in && (
+        <div className="models-save">
+          <button
+            type="button"
+            className="btn"
+            disabled={working}
+            onClick={() =>
+              void doing(() => api.useBuiltInSearch(), "Search could not be switched back.")
+            }
+          >
+            Go back to the built-in model
+          </button>
+          <span className="models-save-note faint">
+            At once. The index is kept and goes on taking new files.
+          </span>
+        </div>
+      )}
       {state?.problem && (
         <p role="status" style={{ margin: "12px 0 0" }}>
           {state.problem}
@@ -131,6 +198,16 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
                 {said.text}
               </p>
             )}
+            {index.in_use && (
+              <p role="status" style={{ margin: "6px 0 0" }}>
+                Search and “more like this” read this index.
+              </p>
+            )}
+            {index.complete && !index.in_use && index.not_ready && (
+              <p className="faint" style={{ margin: "6px 0 0", fontSize: "0.84rem" }}>
+                Search cannot be switched to it yet: {index.not_ready}
+              </p>
+            )}
             {manage && (
               <div className="models-save">
                 {index.state === "filling" && (busy || !index.complete) && (
@@ -166,7 +243,22 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
                     </button>
                   </>
                 )}
-                {index.state === "filling" && index.complete && !busy && (
+                {index.complete && !index.in_use && !index.not_ready && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={working}
+                    onClick={() =>
+                      void doing(
+                        () => api.useSearchIndex(index.id),
+                        "Search could not be switched to this index.",
+                      )
+                    }
+                  >
+                    Use this index for search
+                  </button>
+                )}
+                {index.state === "filling" && index.complete && !busy && !index.in_use && (
                   <button
                     type="button"
                     className="btn"
@@ -230,6 +322,73 @@ export default function ModelsSearchIndex({ overview }: { overview: LocalModelsO
               of the time and size comes from its measurement of this model.
             </span>
           </div>
+        </div>
+      )}
+      {manage && state && state.frames > 0 && (
+        <div style={{ marginTop: 18 }}>
+          <h4 style={{ margin: 0 }}>Try it on a sample</h4>
+          <p className="faint" style={{ margin: "4px 0 0", fontSize: "0.84rem" }}>
+            One search of your own, answered by the built-in model and by each index that has
+            vectors, with the measured time and memory. Nothing is changed.
+          </p>
+          <form
+            className="models-save"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void tryThem();
+            }}
+          >
+            <input
+              type="text"
+              value={words}
+              maxLength={200}
+              placeholder="red barn at sunset"
+              aria-label="What to search for"
+              disabled={trying}
+              onChange={(event) => setWords(event.target.value)}
+              style={{ minWidth: 240 }}
+            />
+            <button type="submit" className="btn" disabled={trying || !words.trim()}>
+              {trying ? "Trying…" : "Try it on a sample"}
+            </button>
+          </form>
+          {tried.map((one) => (
+            <div key={one.name} style={{ marginTop: 12 }}>
+              <p style={{ margin: 0 }}>
+                <strong>{one.name}</strong>
+              </p>
+              {"problem" in one ? (
+                <p role="alert" style={{ margin: "4px 0 0", color: "var(--ember)" }}>
+                  {one.problem}
+                </p>
+              ) : (
+                <>
+                  <p className="faint" style={{ margin: "4px 0 0", fontSize: "0.84rem" }}>
+                    {tryText(one)}
+                  </p>
+                  {one.hits.length === 0 ? (
+                    <p role="status" style={{ margin: "4px 0 0" }}>
+                      Nothing was found.
+                    </p>
+                  ) : (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                      {one.hits.map((hit) => (
+                        <a key={hit.asset_id} href={`/assets/${hit.asset_id}`} title={hit.filename}>
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={mediaUrl(hit.asset_id, "thumbnail")}
+                            alt={hit.filename}
+                            loading="lazy"
+                            style={{ width: 112, height: 72, objectFit: "cover", borderRadius: 4 }}
+                          />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          ))}
         </div>
       )}
       {problem && (

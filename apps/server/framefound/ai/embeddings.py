@@ -220,6 +220,10 @@ class OnnxSearchProvider:
     def model_name(self) -> str:
         return self._name
 
+    @property
+    def folder(self) -> Path:
+        return self._folder
+
     def _read(self, filename: str) -> dict[str, Any]:
         import json
 

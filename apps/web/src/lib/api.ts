@@ -1862,7 +1862,8 @@ export interface SpeakAsk {
 }
 
 /** A second search index: an installed search model's vectors, made
- *  beside the ones search reads. Search does not read it yet. */
+ *  beside the built-in model's. Search reads one of them once it is
+ *  complete and has been switched to. */
 export interface SearchIndex {
   id: string;
   name: string;
@@ -1882,6 +1883,10 @@ export interface SearchIndex {
   bytes_now: number | null;
   model_installed: boolean;
   job: LocalModelJob | null;
+  /** Search and "more like this" read this index now. */
+  in_use: boolean;
+  /** Why search cannot be switched to it; null when it can (or already is). */
+  not_ready: string | null;
 }
 
 export interface SearchIndexState {
@@ -1891,6 +1896,24 @@ export interface SearchIndexState {
   problem: string | null;
   /** When "tonight" would start; null when that is now. */
   tonight: string | null;
+  /** The model whose vectors search reads now. */
+  using: string;
+  using_built_in: boolean;
+  /** Why that is the built-in one although an index was chosen; else null. */
+  using_problem: string | null;
+}
+
+/** One search answered from one index, with what it cost. */
+export interface SearchTry {
+  name: string;
+  words: string;
+  words_seconds: number;
+  search_seconds: number;
+  /** By how much it raised the server's peak memory; null when it did not. */
+  memory_gb: number | null;
+  made: number;
+  frames: number;
+  hits: { asset_id: string; filename: string; media_type: string; ts_ms: number; similarity: number }[];
 }
 
 export interface SearchCompare {
@@ -4186,6 +4209,16 @@ export const api = {
     request<SearchIndexState>(`/local-models/search/index/${id}/resume`, {
       method: "POST",
       body: JSON.stringify({ when }),
+    }),
+  useSearchIndex: (id: string) =>
+    request<SearchIndexState>(`/local-models/search/index/${id}/use`, { method: "POST" }),
+  useBuiltInSearch: () =>
+    request<SearchIndexState>("/local-models/search/index/built-in/use", { method: "POST" }),
+  /** `indexId` null: the built-in model. */
+  trySearchIndex: (indexId: string | null, words: string) =>
+    request<SearchTry>("/local-models/search/index/try", {
+      method: "POST",
+      body: JSON.stringify({ index_id: indexId, words }),
     }),
   searchCompare: () => request<SearchCompare>("/local-models/search/compare"),
   compareSearch: () =>

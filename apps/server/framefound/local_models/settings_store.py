@@ -68,6 +68,9 @@ class LocalModelsConfig:
     speaker_model_id: str = ""
     speaker_voice: str = ""
     speaker_speed: float = 1.0
+    # What search reads (ADR-0028): the id of a complete second search
+    # index, "" for the built-in model's vectors (ai/search_space.py).
+    search_index_id: str = ""
 
     def lists(self) -> policy.PublisherLists:
         return policy.lists_of(self.makers, self.converters, self.blocked_added)

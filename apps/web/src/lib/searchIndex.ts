@@ -1,13 +1,13 @@
 // "A second search index" on the AI models page, in words. An installed
-// search model's vectors are made beside the ones search reads, in the
-// background; search goes on using the model it uses until a complete
-// index is switched to, which is a later release. The figures are the
-// server's.
+// search model's vectors are made beside the built-in model's, in the
+// background. Search goes on reading the built-in ones until a complete
+// index is switched to, and can be switched back at once. The figures are
+// the server's.
 
-import type { SearchIndex, SearchIndexState } from "./api";
+import type { SearchIndex, SearchIndexState, SearchTry } from "./api";
 
 export const SECOND_INDEX_NOTE =
-  "Search is not changed by this: it goes on using the model it uses now. Switching to a complete index is a later release.";
+  "Filling an index does not change search. Search reads it only after you switch to it, which needs every frame to be in it, and you can switch back at once: the built-in model's vectors are always kept up to date. Tag suggestions, shot descriptions and rooms keep the built-in model either way.";
 
 /** "2 h 10 min", "4 min", "under a minute". */
 export function longText(seconds: number): string {
@@ -105,4 +105,46 @@ export function whenLabel(when: "now" | "tonight", tonight: string | null): stri
   const hh = String(at.getHours()).padStart(2, "0");
   const mm = String(at.getMinutes()).padStart(2, "0");
   return `Tonight (starts ${hh}:${mm})`;
+}
+
+/** Which model's vectors search reads now, as a sentence. */
+export function usingText(
+  state: Pick<SearchIndexState, "using" | "using_built_in" | "using_problem">,
+): { text: string; alert: boolean } {
+  if (state.using_problem) {
+    return {
+      text: `Search is reading the built-in model's vectors (${state.using}), not the index it was switched to. ${state.using_problem}`,
+      alert: true,
+    };
+  }
+  if (state.using_built_in) {
+    return { text: `Search is reading the built-in model's vectors (${state.using}).`, alert: false };
+  }
+  return { text: `Search is reading the second index made by ${state.using}.`, alert: false };
+}
+
+/** "0.84 s", "35 ms". */
+export function secondsText(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "an unknown time";
+  if (seconds < 0.001) return "under 1 ms";
+  if (seconds < 1) return `${Math.round(seconds * 1000)} ms`;
+  return `${Math.round(seconds * 100) / 100} s`;
+}
+
+/** What one try measured, as a sentence. */
+export function tryText(tried: SearchTry): string {
+  const memory =
+    typeof tried.memory_gb === "number" && tried.memory_gb > 0
+      ? `It raised the server's memory by ${tried.memory_gb} GB.`
+      : "It did not raise the server's peak memory.";
+  const partial =
+    tried.made < tried.frames
+      ? ` Answered from ${count(tried.made)} of ${count(tried.frames)} frames: this index is not complete.`
+      : "";
+  return `Wording the search took ${secondsText(tried.words_seconds)} and finding the nearest took ${secondsText(tried.search_seconds)}. ${memory}${partial}`;
+}
+
+/** Can this index be tried? It needs at least one vector. */
+export function tryable(index: Pick<SearchIndex, "made" | "model_installed">): boolean {
+  return index.made > 0 && index.model_installed;
 }
