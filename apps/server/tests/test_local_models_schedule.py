@@ -14,7 +14,25 @@ from framefound.local_models import schedule
 from framefound.local_models.schedule import Budgets
 
 # The plan's defaults: 8 GB by day, 20 GB overnight, 21:30 to 05:30.
-DEFAULT = Budgets()
+# The figures these tests were written with (conftest.py keeps them for the
+# whole suite). What an install really starts with is the test below.
+DEFAULT = Budgets(day_gb=8.0, night_gb=20.0)
+
+
+def test_an_install_starts_with_16_by_day_and_24_overnight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framefound.local_models.settings_store import LocalModelsConfig
+
+    # As the module is written, not as conftest.py set it for the suite.
+    source = Path(schedule.__file__).read_text(encoding="utf-8")
+    assert "DEFAULT_DAY_GB = 16.0" in source and "DEFAULT_NIGHT_GB = 24.0" in source
+    monkeypatch.setattr(schedule, "DEFAULT_DAY_GB", 16.0)
+    monkeypatch.setattr(schedule, "DEFAULT_NIGHT_GB", 24.0)
+    assert (Budgets().day_gb, Budgets().night_gb) == (16.0, 24.0)
+    stored = LocalModelsConfig()
+    assert (stored.day_budget_gb, stored.night_budget_gb) == (16.0, 24.0)
+    assert stored.budgets() == Budgets()
 
 
 def at(clock: str, day: int = 12) -> datetime:

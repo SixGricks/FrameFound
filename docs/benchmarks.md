@@ -137,6 +137,40 @@ framefound ops ingest_times --library GELCO --captured-on 2026-12-10
 
 It changes nothing. [mac.md](mac.md) has the options.
 
+**Before phase 2** (Mac mini, release `be4f073`, GELCO, shot 10 December
+2026: 72 videos, 1 h 27 min of footage, and 11 stills):
+
+| Stage (videos) | Median | 95th | Slowest | Total | Against footage |
+| --- | --- | --- | --- | --- | --- |
+| Reading file details | 1.7 s | 5.9 s | 12 s | 2 min 42 s | |
+| Making thumbnails | 2.7 s | 8.5 s | 9.8 s | 3 min 54 s | |
+| Making video proxies | 49 s | 2 min 57 s | 4 min 42 s | 1 h 22 min | 1.1x |
+| Sampling frames | 5.1 s | 21 s | 34 s | 8 min 57 s | |
+| Indexing for visual search | 0.4 s | 1.1 s | 2.3 s | 33 s | |
+| Transcribing speech (30 files) | 26 s | 3 min 37 s | 3 min 55 s | 27 min 30 s | 2.4x |
+| Analysing shot motion | 8.1 s | 45 s | 1 min 35 s | 16 min 51 s | 5.2x |
+| Describing shots | 0.0 s | 0.2 s | 0.4 s | 5.2 s | |
+| Catalogued to last stage done | 25 min 56 s | 1 h 07 min | | | |
+
+Stills: details 0.9 s median, thumbnails 4.3 s, frames 0.1 s, visual index
+0.3 s; catalogued to done 12 min 27 s median, 20 min 32 s at the 95th.
+
+**After phase 2:** not taken. Nothing in the web app re-ingests a shoot,
+so it waits for the next real one on the new release.
+
+## Speech to text: Try it on a sample
+
+Mac mini, 13 December 2026, release `cf6973a`. The sample was 31 seconds
+that are mostly music, and the processor's time includes loading its
+1.5 GB model, so read these as a first look only. Both are fixed in the
+release after (a spoken sample; the load timed apart).
+
+| Engine | Time | Against the clip | Memory |
+| --- | --- | --- | --- |
+| faster-whisper, built in (`base`) | 0.89 s | 34.8x | 0.63 GB (worker) |
+| faster-whisper 1.2.1, `deepdml/faster-whisper-large-v3-turbo-ct2` | 145.9 s with the load | 0.21x | 2.33 GB (worker) |
+| MLX Whisper 0.4.3, `mlx-community/whisper-large-v3-turbo-fp16` | failed to load | | |
+
 ## Speech to text on corrected clips
 
 Which speech-to-text model is most accurate on this footage, and what it
@@ -159,13 +193,21 @@ What it does:
 It changes no transcript. An engine that cannot run now is listed with the
 reason.
 
-Before comparing, read the first ten minutes of each of the three clips
-against the sound and correct what is wrong. A transcript counts as
+Before comparing, open each of the three clips, press **Correct** above
+the transcript, and read the first ten minutes against the sound,
+correcting what is wrong. A transcript counts as
 corrected once any word of it was, and the unchecked words are still the
 first engine's, which flatters that engine.
 
+A clip corrected once stays usable: when its transcript is made again
+(**Listen again** on its page, or a redo), the corrected words are kept as
+its reference. After a comparison, **Read what each engine wrote** shows
+each engine's words under yours, which is how a name ("George E. Ley
+Company", "Mallick", "Corey") is checked.
+
 "Copy the table" on the page gives the table below. None has been recorded
-yet: this has not been run on the Mac mini.
+yet: on the mini the comparison could not be run on 13 December (no screen
+to correct on, and no MLX build that loaded).
 
 | Engine | Word error rate | Words | Speed | Peak memory |
 | --- | --- | --- | --- | --- |

@@ -3,6 +3,7 @@
 
 import { StreamRefused, chatEvent, readEventStream } from "./chatStream";
 import { urlStatus } from "./probe";
+import { sent } from "./sent";
 
 export type MediaType = "image" | "video" | "audio";
 
@@ -226,11 +227,15 @@ export interface Page<T> {
 }
 
 export interface TranscriptSegment {
+  /** Absent on a server from before lines could be corrected. */
+  id?: string;
   start_ms: number;
   end_ms: number;
   text: string;
   speaker: string | null;
   confidence: number | null;
+  /** What the recogniser wrote, when the line has been changed since. */
+  heard?: string | null;
 }
 
 export interface Transcript {
@@ -240,6 +245,10 @@ export interface Transcript {
   processed_at: string;
   segment_count: number;
   segments: TranscriptSegment[];
+  /** When somebody last corrected the words by hand. */
+  corrected_at?: string | null;
+  /** Corrections from before the transcript was made again are kept. */
+  reference_kept?: boolean;
 }
 
 export interface DuplicateMember {
@@ -1783,6 +1792,14 @@ export interface SpeechCompareEngine {
   misses?: { wanted: string; written: string; count: number }[];
 }
 
+/** One clip of the newest comparison: your words, and each engine's. */
+export interface SpeechCompareHeard {
+  asset_id: string;
+  filename: string;
+  reference: string;
+  engines: { name: string; heard: string }[];
+}
+
 export interface SpeechCompareResult {
   listen_seconds?: number;
   clips?: SpeechCompareClip[];
@@ -3201,7 +3218,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`/api/v1${path}`, { ...init, credentials: "same-origin" });
+  const resp = await fetch(`/api/v1${path}`, sent(init));
   if (!resp.ok) throw await refusal(resp, path);
   return resp.status === 204 ? (undefined as T) : ((await resp.json()) as T);
 }
@@ -3428,6 +3445,18 @@ export const api = {
   asset: (id: string) => request<AssetDetail>(`/assets/${id}`),
   transcript: (id: string) => request<Transcript>(`/assets/${id}/transcript`),
   reprocess: (id: string) => request<unknown>(`/assets/${id}/reprocess`, { method: "POST" }),
+  rewriteLine: (id: string, segmentId: string, text: string) =>
+    request<TranscriptSegment>(`/assets/${id}/transcript/segments/${segmentId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }),
+  redoTranscript: (id: string, includeCorrected: boolean) =>
+    request<unknown>(`/assets/${id}/transcript/redo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ include_corrected: includeCorrected }),
+    }),
 
   search: (q: string, libraryId?: string, mediaType?: MediaType) =>
     request<SearchResponse>(
@@ -3975,8 +4004,12 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   /** Try speech to text on a sample; 409 while one is already waiting. */
-  tryLocalSpeech: () =>
-    request<LocalModelTest>("/local-models/speech/test", { method: "POST" }),
+  tryLocalSpeech: (assetId?: string | null) =>
+    request<LocalModelTest>("/local-models/speech/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(assetId ? { asset_id: assetId } : {}),
+    }),
   speechRedoReport: (ask: SpeechRedoAsk = {}) => {
     const query = new URLSearchParams();
     if (ask.library_id) query.set("library_id", ask.library_id);
@@ -3995,6 +4028,8 @@ export const api = {
       }),
     }),
   speechComparePreview: () => request<SpeechComparePreview>("/local-models/speech/compare"),
+  speechCompareHeard: () =>
+    request<SpeechCompareHeard[]>("/local-models/speech/compare/heard"),
   compareSpeech: () =>
     request<LocalModelJob>("/local-models/speech/compare", { method: "POST" }),
   setModelPublishers: (patch: LocalModelsPublishersPatch) =>

@@ -605,6 +605,12 @@ async def _transcribe(
     version = 1
     if existing is not None:
         version = existing.version + 1
+        # Words corrected by hand are what engines are compared against:
+        # they outlive the transcript they were typed into.
+        from framefound.media import transcript_fixes
+
+        if await transcript_fixes.keep_reference(db, existing):
+            log.info("transcript.reference_kept", asset_id=str(asset.id))
         await db.execute(
             delete(TranscriptSegment).where(TranscriptSegment.transcript_id == existing.id)
         )

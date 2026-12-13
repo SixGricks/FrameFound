@@ -1664,7 +1664,9 @@ async def _speech_out(db: AsyncSession, deps: Deps, *, admin: bool, now: datetim
             None if compare is None else _job_out(compare, admin=admin, now=now, emails=emails)
         ),
         compare_result=(
-            compare.result if compare is not None and isinstance(compare.result, dict) else None
+            speech_benchmark.without_words(compare.result)
+            if compare is not None and isinstance(compare.result, dict)
+            else None
         ),
     )
 
@@ -2143,7 +2145,12 @@ async def add_model(
     except registry.Refusal as err:
         raise HTTPException(409, str(err)) from None
     job = await jobs.create(
-        db, "download", subject=subject_of(model), model_id=model.id, user_id=user.id
+        db,
+        "download",
+        subject=subject_of(model),
+        model_id=model.id,
+        priority=jobs.PRIORITY_ASKED,
+        user_id=user.id,
     )
     model_id, job_id = model.id, job.id
     await db.commit()
@@ -2210,7 +2217,12 @@ async def resume_download(
     await _model_state(db, model.id, registry.DOWNLOADING, None)
     try:
         job = await jobs.create(
-            db, "download", subject=subject_of(model), model_id=model.id, user_id=user.id
+            db,
+            "download",
+            subject=subject_of(model),
+            model_id=model.id,
+            priority=jobs.PRIORITY_ASKED,
+            user_id=user.id,
         )
     except jobs.JobRefused:
         raise HTTPException(409, ALREADY_DOWNLOADING) from None
@@ -2453,6 +2465,7 @@ async def _queue_copy(
         model_id=model.id,
         role=role,
         payload={"role": role},
+        priority=jobs.PRIORITY_ASKED,
         user_id=user.id,
         # Both roles may wait for the same model. A second copy for the same
         # role is refused by `give_role` itself, in its own words.
@@ -2718,14 +2731,32 @@ async def test_model(
     return shown_test(shown, admin=True, now=deps.now())
 
 
+class SpeechTryIn(BaseModel):
+    # The clip to listen to. None: the newest clip somebody speaks in.
+    asset_id: uuid.UUID | None = None
+
+
 @router.post("/speech/test", response_model=TestOut, status_code=202, dependencies=[require_admin])
-async def try_speech(request: Request, user: CurrentUser, db: DbDep, deps: Changing) -> TestOut:
+async def try_speech(
+    request: Request,
+    user: CurrentUser,
+    db: DbDep,
+    deps: Changing,
+    body: SpeechTryIn | None = None,
+) -> TestOut:
     """Try speech to text on a sample: the engine the settings would give the
-    next file listens to the first minute of the newest clip with sound, and
-    the time and memory it took are reported. Nothing is saved."""
+    next file listens to the first minute of a clip (the one named, or the
+    newest somebody speaks in), and the time and memory it took are
+    reported. Nothing is saved."""
+    chosen = body.asset_id if body is not None else None
     try:
         job = await jobs.create(
-            db, "speech_test", subject=SPEECH_SUBJECT, priority=0, user_id=user.id
+            db,
+            "speech_test",
+            subject=SPEECH_SUBJECT,
+            priority=0,
+            user_id=user.id,
+            payload={"asset_id": str(chosen)} if chosen is not None else None,
         )
     except jobs.JobRefused:
         raise HTTPException(409, SPEECH_TRY_WAITING) from None
@@ -2780,6 +2811,36 @@ async def compare_preview(_user: CurrentUser, db: DbDep, deps: DepsDep) -> Compa
     return await _compare_preview(db, deps)
 
 
+class HeardBy(BaseModel):
+    name: str
+    heard: str
+
+
+class HeardClip(BaseModel):
+    asset_id: uuid.UUID
+    filename: str
+    # The corrected words the engines were scored against.
+    reference: str
+    engines: list[HeardBy]
+
+
+@router.get("/speech/compare/heard", response_model=list[HeardClip])
+async def compare_heard(_user: CurrentUser, db: DbDep) -> list[HeardClip]:
+    """What each engine wrote on each clip of the newest finished
+    comparison, beside the corrected words: how a name was heard, read
+    straight off. Empty when no comparison has finished (or the newest is
+    from before the words were kept)."""
+    newest = await db.scalar(
+        select(LocalAiJob)
+        .where(LocalAiJob.kind == speech_benchmark.KIND, LocalAiJob.state == "done")
+        .order_by(LocalAiJob.created_at.desc())
+        .limit(1)
+    )
+    if newest is None or not isinstance(newest.result, dict):
+        return []
+    return [HeardClip(**row) for row in speech_benchmark.words_heard(newest.result)]
+
+
 @router.post(
     "/speech/compare", response_model=JobOut, status_code=202, dependencies=[require_admin]
 )
@@ -2793,7 +2854,11 @@ async def compare_speech(request: Request, user: CurrentUser, db: DbDep, deps: C
         raise HTTPException(409, preview.problem)
     try:
         job = await jobs.create(
-            db, speech_benchmark.KIND, subject=speech_benchmark.SUBJECT, priority=5, user_id=user.id
+            db,
+            speech_benchmark.KIND,
+            subject=speech_benchmark.SUBJECT,
+            priority=jobs.PRIORITY_ASKED,
+            user_id=user.id,
         )
     except jobs.JobRefused:
         raise HTTPException(409, COMPARE_WAITING) from None
@@ -3021,6 +3086,7 @@ async def install_runtime(
             "runtime_install",
             subject=f"{kind.label} {version}",
             payload={"name": name, "version": version},
+            priority=jobs.PRIORITY_ASKED,
             user_id=user.id,
         )
     except jobs.JobRefused:

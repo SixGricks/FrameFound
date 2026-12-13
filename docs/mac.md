@@ -939,7 +939,7 @@ to bottom:
 | **Compare on your footage** | **Compare models** opens Compare: installed models asked the same question about the same fixed sample of your footage, their answers side by side, and how far each agrees with the tags you decided and the shots your finished cuts used — as counts, never a score. You record which model should look, or that none is good enough yet. How to read it: [local-models.md](local-models.md#comparing-models) |
 | **Add a model** | Paste a model's name from Hugging Face and press **Check**. Before anything downloads it says who published it and who made the model it was built from, whether that is allowed, the licence, the size, whether it fits the memory budgets and what will run it. **Download** shows a bar you can leave and come back to; **Cancel** and **Resume** keep what has arrived |
 | **Software that runs models** | One row per program: MLX-VLM, which runs MLX models, and llama.cpp, which runs GGUF builds and is needed only for a model that has no MLX build. Each shows the version in use, the newest one, **Install**, **Update**, **Roll back** to the version before and **Install a particular version**. An update is installed beside the old one and checked before it is switched to, so a failed one changes nothing |
-| **Sharing this Mac** | How much memory a model may use by day (8 GB) and overnight (20 GB, 21:30–05:30), and how long an idle model stays loaded (5 minutes). A model too big for the daytime budget waits for 21:30, and its Test says so before you press it |
+| **Sharing this Mac** | How much memory a model may use by day (16 GB) and overnight (24 GB, 21:30–05:30; an install that saved these before December 2026 keeps what it saved), and how long an idle model stays loaded (5 minutes). A model too big for the daytime budget waits for 21:30, and its Test says so before you press it |
 | **Approved publishers** | The three lists that decide which models may be added: **makers** (who trained a model: `google`, `allenai`, `nvidia`, `apple` to start with), **converters** (who packaged it for the Mac: `mlx-community`) and **blocked**, which wins over both. Also the Hugging Face token, for a model whose maker asks you to accept their terms first; it is stored sealed and never shown again |
 
 **The first time,** on the page:
@@ -952,8 +952,8 @@ to bottom:
 4. **Test** it.
 
 The Editor's first model is `mlx-community/gemma-4-12B-it-OptiQ-4bit`. It
-needs about 10 GB, so under the 8 GB daytime budget it runs only overnight;
-raise the daytime budget to 11 GB on the page if it should run by day.
+needs about 10 GB, which fits the 16 GB daytime budget. On an install
+still set to 8 GB by day it runs only overnight.
 
 **Where things are kept.** The model library — every model added — is in
 the store, `models/library/` (on the NAS), and appears on the Storage page as
@@ -1045,15 +1045,20 @@ here. To move them to the graphics chip, on **Manage → AI models**:
    OpenAI's (MIT); `mlx-community` is already a converter.
 2. **Software that runs models:** install **MLX Whisper**. It is a large
    download, because it brings PyTorch with it.
-3. **Add a model:** `mlx-community/whisper-large-v3-turbo`. If the page
-   refuses it for having no safetensors weights, that conversion is an old
-   one; try another build of the same model.
+3. **Add a model:** `mlx-community/whisper-large-v3-turbo`. Its page does
+   not say what it was made from; FrameFound knows it by name as a build
+   of `openai/whisper-large-v3-turbo`. A build the page refuses for having
+   no `weights.safetensors` (the `-fp16` one, for example) is packaged for
+   another program and cannot be loaded.
 4. **Speech to text:** choose the model, leave "Run speech to text on" at
    Automatic, and Save. The line under it says which engine the next file
    gets and why.
 5. **Try it on a sample.** It listens to the first minute of the newest
-   clip that has sound and reports the time, the speed against the clip's
-   length, and the memory. Compare the memory with Activity Monitor once.
+   clip somebody speaks in (a transcript of eight lines or more; failing
+   that, the newest clip with sound) and reports the time, the speed
+   against the clip's length, and the memory. For the processor the
+   model's load is timed apart. To hear a particular clip, paste the
+   address of its page into "Clip to try it on" first. Compare the memory with Activity Monitor once.
 
 **Automatic** uses the graphics chip when local AI is not paused and the
 speech model, together with whatever the model server has loaded, fits the
@@ -1087,7 +1092,14 @@ changes nothing. **Redo them overnight** starts the run, which works only
 inside the overnight window, a few clips at a time, and carries on the
 next night. Transcripts corrected by hand are left unless the box is
 ticked; **Cancel the run** stops it and keeps what was already redone.
-For one clip, Reprocess on the clip's page is quicker.
+For one clip, **Listen again** above the transcript on the clip's page.
+
+**Correcting a transcript.** On a clip's page, **Correct** above the
+transcript turns each line into a box. Press a line's time to hear it,
+type what was said, and move on: the line is saved when you leave it, and
+what the engine wrote stays beside it. A corrected transcript is not
+replaced at the next transcription unless you say so, and when it is, the
+corrected words are kept as that clip's reference for the comparison.
 
 ## Known limits
 

@@ -497,6 +497,30 @@ class TranscriptSegment(Base):
     transcript: Mapped[Transcript] = relationship(back_populates="segments")
 
 
+class TranscriptReference(Base):
+    """The words of a clip as somebody corrected them by hand, kept when
+    that transcript is made again by another model.
+
+    A hand-corrected transcript is what speech-to-text engines are compared
+    against (ai/speech_benchmark.py). Listening to the clip again replaces
+    the transcript, and without this the corrections would be gone with it.
+    One per asset; a later corrected transcript that is redone replaces it.
+    """
+
+    __tablename__ = "transcript_references"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("assets.id", ondelete="CASCADE"), unique=True
+    )
+    # When the words were last corrected, and the engine they began as.
+    corrected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    written_by: Mapped[str] = mapped_column(String(100))
+    # Each line as [start_ms, end_ms, text], in order.
+    lines: Mapped[list[list[Any]]] = mapped_column(JSON)
+    kept_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Frame(Base):
     """A sampled video frame (scene change or interval tick).
 

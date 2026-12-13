@@ -16,7 +16,7 @@ GB is 1024**3 bytes, here and everywhere in the model manager.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from typing import Literal
 
@@ -24,10 +24,18 @@ PAUSED = "Local AI is paused."
 BAD_CLOCK = "Give the time as hours and minutes, like 21:30."
 
 
+# The budgets an install starts with: the operator's choice for a 32 GB Mac
+# that is also edited on (2026-12-13; 8 and 20 before). Read when a value is
+# needed, not when the classes are made, so the tests can keep the figures
+# they were written with (tests/conftest.py).
+DEFAULT_DAY_GB = 16.0
+DEFAULT_NIGHT_GB = 24.0
+
+
 @dataclass(frozen=True)
 class Budgets:
-    day_gb: float = 8.0
-    night_gb: float = 20.0
+    day_gb: float = field(default_factory=lambda: DEFAULT_DAY_GB)
+    night_gb: float = field(default_factory=lambda: DEFAULT_NIGHT_GB)
     # The overnight window: start inclusive, end exclusive, and it may wrap
     # midnight (it usually does). Equal times mean there is no window.
     night_start: time = time(21, 30)

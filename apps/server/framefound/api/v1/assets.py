@@ -650,11 +650,14 @@ async def _transcript_state(db: DbDep, asset: Asset) -> str:
 
 
 class TranscriptSegmentOut(BaseModel):
+    id: uuid.UUID
     start_ms: int
     end_ms: int
     text: str
     speaker: str | None
     confidence: float | None
+    # What the recogniser wrote, when the line has been changed since.
+    heard: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -666,6 +669,11 @@ class TranscriptOut(BaseModel):
     processed_at: datetime
     segment_count: int
     segments: list[TranscriptSegmentOut]
+    # When somebody last corrected the words by hand; None: never.
+    corrected_at: datetime | None = None
+    # Corrections from before this transcript was made again are kept, and
+    # "Compare on your corrected clips" still reads them.
+    reference_kept: bool = False
 
 
 @router.get("/{asset_id}/transcript", response_model=TranscriptOut)
@@ -683,7 +691,14 @@ async def get_transcript(asset_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> 
     ).scalar_one_or_none()
     if transcript is None:
         raise HTTPException(404, "No transcript is available for this item")
+    from framefound.db.models import TranscriptReference
+
+    kept = await db.scalar(
+        select(TranscriptReference.id).where(TranscriptReference.asset_id == asset_id)
+    )
     return TranscriptOut(
+        corrected_at=transcript.corrected_at,
+        reference_kept=kept is not None,
         language=transcript.language,
         language_confidence=transcript.language_confidence,
         model_name=transcript.model_name,
@@ -751,6 +766,69 @@ async def correct_transcript(
         ],
         added_to_glossary=report.added_to_glossary,
     )
+
+
+class LineIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+@router.put("/{asset_id}/transcript/segments/{segment_id}", response_model=TranscriptSegmentOut)
+async def rewrite_transcript_line(
+    asset_id: uuid.UUID, segment_id: uuid.UUID, body: LineIn, _user: CurrentUser, db: DbDep
+) -> TranscriptSegmentOut:
+    """Put one line of the transcript as it was said, typed by somebody who
+    listened. What was heard is kept, and a corrected transcript is not
+    replaced by listening again unless that is asked for."""
+    from framefound.media import transcript_fixes
+
+    asset = await db.get(Asset, asset_id)
+    if asset is None:
+        raise HTTPException(404, "Item not found")
+    try:
+        segment = await transcript_fixes.rewrite_line(db, asset, segment_id, body.text)
+    except transcript_fixes.CannotCorrect as err:
+        raise HTTPException(422, str(err)) from err
+    return TranscriptSegmentOut.model_validate(segment)
+
+
+class RedoIn(BaseModel):
+    # The transcript was corrected by hand: make it again all the same. The
+    # corrected words are kept as the clip's reference.
+    include_corrected: bool = False
+
+
+CORRECTED_BY_HAND = (
+    "This transcript was corrected by hand. Listening again replaces it; the corrected "
+    "words are kept as this clip's reference for comparing engines. Confirm to go on."
+)
+
+
+@router.post("/{asset_id}/transcript/redo", status_code=202, dependencies=[require_admin])
+async def redo_transcript(
+    asset_id: uuid.UUID, body: RedoIn, db: DbDep, _user: CurrentUser
+) -> dict[str, str]:
+    """Listen to one clip again with whatever speech to text is set to now
+    (admin). Nothing else about the clip is made again."""
+    from framefound.ai import speech_redo
+    from framefound.db.models import Transcript
+
+    asset = await db.get(Asset, asset_id)
+    if asset is None:
+        raise HTTPException(404, "Item not found")
+    if asset.media_type != "audio" and asset.audio_codec is None:
+        raise HTTPException(409, "This file has no sound to listen to")
+    corrected = await db.scalar(
+        select(Transcript.corrected_at).where(Transcript.asset_id == asset_id)
+    )
+    if corrected is not None and not body.include_corrected:
+        raise HTTPException(409, CORRECTED_BY_HAND)
+    try:
+        # No model is named: the clip is written by whichever engine has
+        # the turn when the worker reaches it, as a new file would be.
+        speech_redo.hand_over(asset_id, "", include_corrected=True)
+    except Exception as err:
+        raise HTTPException(503, "The work queue could not be reached") from err
+    return {"status": "queued"}
 
 
 @router.get("/{asset_id}/subtitles")

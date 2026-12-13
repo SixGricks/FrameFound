@@ -482,8 +482,41 @@ processor's model is a model like any other.
   real file. If a real build is refused as "not a CTranslate2 Whisper
   model", that check is the place to look.
 
-**Still to build in Phase 2:** the phase report, which needs the
-measurements from the Mac.
+### 2026-12-13 — Built: fixes from the first measurements on the mini (phase 2, part 12)
+
+Parts 1 to 11 were merged and the mini updated on 13 December. The first
+measurements there finished one of four: Try it on a sample. The hand-back
+named seven problems; this part is those.
+
+| Found on the mini | What changed |
+| --- | --- |
+| `mlx-community/whisper-large-v3-turbo` and every `Systran/faster-whisper-*` refused: no `base_model` on the page | The two converters' plain Whisper conversions are known by name and judged by the OpenAI model they are made from. No converter became a maker |
+| The one MLX build with a `base_model` downloaded and would not load | A build without `weights.safetensors` is refused at Check |
+| Installs, downloads and Try it waited behind folder reviews | Work asked for on the page is priority 3; reviews are 5 |
+| Try it listened to 31 seconds of music | It prefers the newest clip whose transcript has eight lines or more |
+| The processor's 146 seconds included loading 1.5 GB | The load is timed apart |
+| No screen to correct a transcript against the sound | **Correct**, on the clip's page |
+| Redo could not be aimed at a clip, and skipped corrected ones | **Listen again**, on the clip's page; the corrected words are kept as the clip's reference |
+| The comparison kept counts, not words | It keeps what each engine wrote; "Read what each engine wrote" |
+
+Also in this part: the built-in budgets are 16 GB by day and 24 GB
+overnight, as DJ chose.
+
+- Not tried on a Mac, on PostgreSQL or with a real model. The known build
+  names were not checked against Hugging Face, which cannot be reached
+  from here: Mac check 17 is to press Check on each.
+- Existing tests changed: the suite pins the old 8 and 20 GB figures in
+  `tests/conftest.py`, because some forty tests place models between
+  them; one new test reads the real defaults. One assertion in
+  `test_speech_engine.py` follows the new refusal wording.
+- Not done, from the same hand-back: the "Making thumbnails is failing"
+  alert counting 137 empty files in `_src_failed_copy`; the eleven
+  transcribe failures "Invalid argument" before the update (not seen
+  since); GELCO has no time zone set (a setting).
+
+**Still to build in Phase 2:** the new search model and text to speech
+(DJ, 13 December: both belong to Phase 2), then the phase report, which
+needs the measurements from the Mac.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

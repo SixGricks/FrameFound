@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +19,13 @@ from sqlalchemy.orm import selectinload
 
 from framefound.ai.transcription import SpeechSegment
 from framefound.config import get_settings
-from framefound.db.models import Asset, Library, Transcript, TranscriptSegment
+from framefound.db.models import (
+    Asset,
+    Library,
+    Transcript,
+    TranscriptReference,
+    TranscriptSegment,
+)
 from framefound.media import glossary
 from framefound.media.subtitles import build_vtt
 from framefound.processing import derivatives as deriv
@@ -77,14 +84,34 @@ async def _save(db: AsyncSession, transcript: Transcript) -> None:
     await deriv._finish(db, subtitle, path)
 
 
-async def _transcript(db: AsyncSession, asset_id: uuid.UUID) -> Transcript | None:
+def _for_change(asset_id: uuid.UUID) -> Any:
+    """A file's transcript with its lines, held for a change.
+
+    The row is locked until the change is committed, and the lines are read
+    after the lock is had. Two corrections saved at once each used to read
+    the lines before the other's was committed, and whichever finished last
+    rebuilt the full text and the subtitles without the other's words.
+    """
     return (
-        await db.execute(
-            select(Transcript)
-            .where(Transcript.asset_id == asset_id)
-            .options(selectinload(Transcript.segments))
-        )
-    ).scalar_one_or_none()
+        select(Transcript)
+        .where(Transcript.asset_id == asset_id)
+        .options(selectinload(Transcript.segments))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def _transcript(
+    db: AsyncSession, asset_id: uuid.UUID, *, change: bool = False
+) -> Transcript | None:
+    query = (
+        _for_change(asset_id)
+        if change
+        else select(Transcript)
+        .where(Transcript.asset_id == asset_id)
+        .options(selectinload(Transcript.segments))
+    )
+    return (await db.execute(query)).scalar_one_or_none()
 
 
 async def correct(
@@ -111,7 +138,7 @@ async def correct(
         raise CannotCorrect(f"A correction is at most {MAX_FIND} characters each way")
     if find == replace_with:
         raise CannotCorrect("The words to find and their replacement are the same")
-    transcript = await _transcript(db, asset.id)
+    transcript = await _transcript(db, asset.id, change=apply)
     if transcript is None or not transcript.segments:
         raise CannotCorrect("This file has no transcript to correct")
 
@@ -152,6 +179,71 @@ async def correct(
             await _save(db, transcript)
         await db.commit()
     return report
+
+
+MAX_LINE = 2000
+
+
+async def rewrite_line(
+    db: AsyncSession, asset: Asset, segment_id: uuid.UUID, text: str
+) -> TranscriptSegment:
+    """Put one line of a transcript as somebody typed it, having listened.
+
+    What the recogniser wrote is kept in the line's `heard` the first time.
+    The line's times and its word timings stay as they were heard, as they
+    do for `correct`. Commits.
+    """
+    text = " ".join(text.split())
+    if not text:
+        raise CannotCorrect("A line cannot be left empty")
+    if len(text) > MAX_LINE:
+        raise CannotCorrect(f"A line is at most {MAX_LINE} characters")
+    transcript = await _transcript(db, asset.id, change=True)
+    if transcript is None:
+        raise CannotCorrect("This file has no transcript to correct")
+    segment = next((s for s in transcript.segments if s.id == segment_id), None)
+    if segment is None:
+        raise CannotCorrect(
+            "That line is not in this file's transcript now. Load the page again: the "
+            "transcript may have been made again since."
+        )
+    if text != segment.text:
+        _rewrite(segment, text)
+        transcript.corrected_at = datetime.now(UTC)
+        await _save(db, transcript)
+        await db.commit()
+    return segment
+
+
+async def keep_reference(db: AsyncSession, transcript: Transcript) -> bool:
+    """Before a hand-corrected transcript is replaced: keep its lines as the
+    clip's reference. False (and nothing kept) when it was never corrected
+    or has no words. The caller commits."""
+    if transcript.corrected_at is None:
+        return False
+    segments = (
+        await db.scalars(
+            select(TranscriptSegment)
+            .where(TranscriptSegment.transcript_id == transcript.id)
+            .order_by(TranscriptSegment.start_ms, TranscriptSegment.id)
+        )
+    ).all()
+    lines = [[s.start_ms, s.end_ms, s.text] for s in segments if s.text.strip()]
+    if not lines:
+        return False
+    kept = (
+        await db.execute(
+            select(TranscriptReference).where(TranscriptReference.asset_id == transcript.asset_id)
+        )
+    ).scalar_one_or_none()
+    if kept is None:
+        kept = TranscriptReference(asset_id=transcript.asset_id)
+        db.add(kept)
+    kept.corrected_at = transcript.corrected_at
+    kept.written_by = transcript.model_name
+    kept.lines = lines
+    kept.kept_at = datetime.now(UTC)
+    return True
 
 
 async def apply_glossary(

@@ -26,6 +26,7 @@ import {
 } from "@/lib/localModels";
 
 import { modelText } from "@/lib/speechRedo";
+import { SAMPLE_CLIP_HELP, SAMPLE_CLIP_UNREADABLE, clipIdFrom } from "@/lib/transcriptCorrect";
 
 type Note = { tone: "alert" | "status"; text: string };
 
@@ -47,6 +48,7 @@ export default function ModelsSpeech({
     processorId?: string;
   }>({});
   const [note, setNote] = useState<Note | null>(null);
+  const [sampleClip, setSampleClip] = useState("");
   const models = speechModels(overview);
   const processorModels = speechModels(overview, "processor");
   const processorId = drafts.processorId ?? settings.speech_processor_model_id ?? "";
@@ -84,7 +86,26 @@ export default function ModelsSpeech({
 
   function tryIt() {
     if (busy || trying) return;
-    act("speech", () => api.tryLocalSpeech(), "Listening to a sample…");
+    const pasted = sampleClip.trim();
+    const clip = pasted ? clipIdFrom(pasted) : null;
+    if (pasted && !clip) {
+      setNote({ tone: "alert", text: SAMPLE_CLIP_UNREADABLE });
+      return;
+    }
+    setNote(null);
+    act(
+      "speech",
+      async () => {
+        try {
+          return await api.tryLocalSpeech(clip);
+        } catch (err) {
+          if (!(err instanceof ApiError)) throw err;
+          setNote({ tone: "alert", text: err.message });
+          return null;
+        }
+      },
+      "Listening to a sample…",
+    );
   }
 
   const answer = test ? testAnswer(test) : null;
@@ -182,6 +203,22 @@ export default function ModelsSpeech({
         <p role="alert" style={{ margin: "6px 0 0", color: "var(--ember)" }}>
           {speech.processor_problem}
         </p>
+      )}
+      {overview.can_manage && (
+        <label style={{ display: "block", marginTop: 10 }}>
+          <span style={{ display: "block" }}>Clip to try it on</span>
+          <input
+            type="text"
+            value={sampleClip}
+            onChange={(event) => setSampleClip(event.target.value)}
+            placeholder="The newest clip somebody speaks in"
+            style={{ width: "100%", maxWidth: 520 }}
+            aria-describedby="speech-sample-help"
+          />
+          <small id="speech-sample-help" style={{ display: "block", color: "var(--paper-dim)" }}>
+            {SAMPLE_CLIP_HELP}
+          </small>
+        </label>
       )}
       {overview.can_manage && (
         <div className="models-save">
