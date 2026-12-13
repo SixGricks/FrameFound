@@ -1861,6 +1861,38 @@ export interface SpeakAsk {
   speed?: number;
 }
 
+/** A second search index: an installed search model's vectors, made
+ *  beside the ones search reads. Search does not read it yet. */
+export interface SearchIndex {
+  id: string;
+  name: string;
+  state: "filling" | "stopped";
+  /** Every frame search covers has been tried. Counted now by the server. */
+  complete: boolean;
+  complete_at: string | null;
+  dimensions: number | null;
+  frames: number;
+  made: number;
+  unreadable: number;
+  behind: number;
+  estimate_seconds: number | null;
+  estimate_bytes: number | null;
+  seconds_spent: number;
+  remaining_seconds: number | null;
+  bytes_now: number | null;
+  model_installed: boolean;
+  job: LocalModelJob | null;
+}
+
+export interface SearchIndexState {
+  frames: number;
+  models: { id: string; name: string; left_out: string | null; has_index: boolean }[];
+  indexes: SearchIndex[];
+  problem: string | null;
+  /** When "tonight" would start; null when that is now. */
+  tonight: string | null;
+}
+
 export interface SearchCompare {
   pictures: number;
   typed_tags: number;
@@ -4141,6 +4173,19 @@ export const api = {
     request<LocalModelJob>("/local-models/speaker/speak", {
       method: "POST",
       body: JSON.stringify(ask),
+    }),
+  searchIndexes: () => request<SearchIndexState>("/local-models/search/index"),
+  startSearchIndex: (modelId: string, when: "now" | "tonight") =>
+    request<SearchIndexState>("/local-models/search/index", {
+      method: "POST",
+      body: JSON.stringify({ model_id: modelId, when }),
+    }),
+  stopSearchIndex: (id: string) =>
+    request<SearchIndexState>(`/local-models/search/index/${id}/stop`, { method: "POST" }),
+  resumeSearchIndex: (id: string, when: "now" | "tonight") =>
+    request<SearchIndexState>(`/local-models/search/index/${id}/resume`, {
+      method: "POST",
+      body: JSON.stringify({ when }),
     }),
   searchCompare: () => request<SearchCompare>("/local-models/search/compare"),
   compareSearch: () =>

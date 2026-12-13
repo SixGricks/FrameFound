@@ -1,6 +1,6 @@
 # ADR-0028: A new search model is filled in beside the old one and switched to when complete, with a way back
 
-- Status: Proposed
+- Status: Accepted in part (the test and the background fill built 2026-12-13; the switch is not). The vectors are kept in a table of their own, `frame_vectors`, where this text says "column"
 - Date: 2026-12-12
 
 ## Context

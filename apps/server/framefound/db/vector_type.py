@@ -22,7 +22,10 @@ class Embedding(TypeDecorator[list[float]]):
     impl = JSON(none_as_null=True)
     cache_ok = True
 
-    def __init__(self, dimensions: int = EMBEDDING_DIMENSIONS) -> None:
+    def __init__(self, dimensions: int | None = EMBEDDING_DIMENSIONS) -> None:
+        # None: a column that holds vectors of any length (pgvector allows a
+        # `vector` with no size). The second search index uses it: its
+        # length is its model's, not known when the table is made.
         super().__init__()
         self.dimensions = dimensions
 

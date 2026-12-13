@@ -1,0 +1,129 @@
+// Run with `npm test` (Node's own test runner; nothing to install).
+//
+// "A second search index" on the AI models page, in words.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  estimateText,
+  fillActive,
+  fillText,
+  indexSentence,
+  longText,
+  progressText,
+  startable,
+  unreadableText,
+  whenLabel,
+} from "../src/lib/searchIndex.ts";
+
+const index = (over = {}) => ({
+  id: "i1",
+  name: "onnx-community/siglip2@5555555",
+  state: "filling",
+  complete: false,
+  complete_at: null,
+  dimensions: 768,
+  frames: 12400,
+  made: 8117,
+  unreadable: 3,
+  behind: 4280,
+  estimate_seconds: 7800,
+  estimate_bytes: 38092800,
+  seconds_spent: 5100,
+  remaining_seconds: 2700,
+  bytes_now: 24935424,
+  model_installed: true,
+  job: null,
+  ...over,
+});
+
+test("a length of work is said in hours and minutes", () => {
+  assert.equal(longText(20), "under a minute");
+  assert.equal(longText(240), "4 min");
+  assert.equal(longText(7800), "2 h 10 min");
+  assert.equal(longText(7200), "2 h");
+  assert.equal(longText(Number.NaN), "an unknown time");
+});
+
+test("the estimate is what was said before it started, or that none was", () => {
+  assert.equal(
+    estimateText(index()),
+    "Estimated before it started: about 2 h 10 min of work and about 38 MB.",
+  );
+  assert.equal(
+    estimateText(index({ estimate_bytes: null })),
+    "Estimated before it started: about 2 h 10 min of work.",
+  );
+  assert.match(estimateText(index({ estimate_seconds: null, estimate_bytes: null })), /No estimate/);
+});
+
+test("progress counts every frame tried and never rounds up to done", () => {
+  assert.equal(progressText(index()), "8,120 of 12,400 frames (65%)");
+  assert.equal(progressText(index({ made: 12399, unreadable: 0 })), "12,399 of 12,400 frames (99%)");
+  assert.equal(progressText(index({ frames: 0, made: 0, unreadable: 0 })), "0 of 0 frames (0%)");
+});
+
+test("an index says where it stands", () => {
+  assert.equal(
+    indexSentence(index()),
+    "Filling: 8,120 of 12,400 frames (65%). About 45 min of work is left.",
+  );
+  assert.equal(
+    indexSentence(index({ remaining_seconds: null })),
+    "Filling: 8,120 of 12,400 frames (65%).",
+  );
+  assert.match(indexSentence(index({ state: "stopped" })), /^Stopped at 8,120 of 12,400.*kept/);
+  assert.match(
+    indexSentence(index({ complete: true, state: "filling" })),
+    /^Complete: every frame.*\(25 MB\)\. New frames are added/,
+  );
+});
+
+test("frames that could not be read are said, and none is not", () => {
+  assert.equal(unreadableText(index({ unreadable: 0 })), null);
+  assert.match(unreadableText(index({ unreadable: 1 })), /^1 frame's picture/);
+  assert.match(unreadableText(index()), /^3 frames' pictures/);
+});
+
+test("a fill waiting, running or failed is told apart", () => {
+  const job = (state, message = "") => ({ id: "j", state, message });
+  assert.equal(fillActive(index()), false);
+  assert.equal(fillActive(index({ job: job("waiting") })), true);
+  assert.equal(fillActive(index({ job: job("failed") })), false);
+  assert.equal(fillText(index()), null);
+  assert.equal(fillText(index({ job: job("running", "x") })), null);
+  assert.deepEqual(fillText(index({ job: job("failed", "The model would not load.") })), {
+    text: "The last fill stopped: The model would not load.",
+    alert: true,
+  });
+  assert.deepEqual(fillText(index({ job: job("waiting", "Waiting for the overnight window.") })), {
+    text: "Waiting for the overnight window.",
+    alert: false,
+  });
+});
+
+test("only a model with no index yet can start one", () => {
+  const state = {
+    frames: 1,
+    models: [
+      { id: "a", name: "a", left_out: null, has_index: true },
+      { id: "b", name: "b", left_out: null, has_index: false },
+    ],
+    indexes: [],
+    problem: null,
+    tonight: null,
+  };
+  assert.deepEqual(
+    startable(state).map((model) => model.id),
+    ["b"],
+  );
+  assert.deepEqual(startable(null), []);
+});
+
+test("when it would start is said beside the choice", () => {
+  assert.equal(whenLabel("now", "2026-12-13T21:31:00"), "Now");
+  assert.equal(whenLabel("tonight", null), "Tonight (the overnight window is open now)");
+  assert.equal(whenLabel("tonight", "2026-12-13T21:31:00"), "Tonight (starts 21:31)");
+  assert.equal(whenLabel("tonight", "nonsense"), "Tonight");
+});

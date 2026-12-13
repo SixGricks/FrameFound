@@ -1120,7 +1120,14 @@ pictures, on **Manage → AI models**:
    changes nothing. [benchmarks.md](benchmarks.md#search-models-on-your-catalogue)
    says how to read the table.
 
-Search itself still uses the 2021 model. Switching it is a later release.
+6. **Search › A second search index.** When the comparison favours the
+   new model, press **Start a second index**, tonight or now. The new
+   model prepares every frame search covers, in the background; the page
+   shows the estimate it gave and how far it is. It can be stopped and
+   gone on with, and new files are added as they arrive.
+
+Search itself still uses the 2021 model, also while a second index is
+being filled and after it is complete. Switching it is a later release.
 
 **The Speaker (text to speech).** A script goes in and a sound file in a
 generated voice comes out, made on this Mac. On **Manage → AI models**:

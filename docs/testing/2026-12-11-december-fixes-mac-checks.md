@@ -1253,3 +1253,13 @@ watch for while doing the rest.
     imports it, and that Get Info (or `ffprobe`) shows "Synthetic voice"
     in its comment. Read the same name again: there should be a second
     file ending ` (2)`, and the first untouched.
+20. **A second search index (added 2026-12-13, phase 2).** Never run on
+    PostgreSQL or with a real model. After updating, confirm the update
+    finished without an error (it runs migration `0044`). Run
+    Search → Compare them first, then **Start a second index** with the
+    SigLIP 2 build, choosing Now. Note the estimate it shows. Watch that
+    the count rises, that Stop filling stops it within a minute and keeps
+    the count, and that Go on filling continues from that count. Edit in
+    Premiere while it runs by day and say if anything stutters. When it
+    says Complete, note the real time against the estimate. Search results
+    should be exactly as before throughout.
