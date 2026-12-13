@@ -449,6 +449,21 @@ async def build_rough_cut(
         title.strip() or DEFAULT_TITLE, built, fps=sequence_fps, narration=under
     )
     total = sum(c.out_s - c.in_s for c in built)
+    # What the answer says of the reading, taken now: a failed history
+    # write rolls the session back, which forgets every row it had loaded,
+    # and reading one again here would need the database.
+    said: dict[str, Any] | None = None
+    reading_id = reading.id if reading is not None else None
+    if reading is not None and under is not None:
+        said = {
+            "id": str(reading.id),
+            "title": reading.title,
+            "file": under.name,
+            "seconds": round(reading.audio_seconds, 2),
+            "model": reading.model,
+            "voice": reading.voice,
+            "synthetic": True,
+        }
     recorded = False
     cut_id: str | None = None
     version: int | None = None
@@ -471,7 +486,7 @@ async def build_rough_cut(
                 gains=gains,
                 parent=revises,
                 provenance=provenance,
-                narration_id=reading.id if reading is not None else None,
+                narration_id=reading_id,
             )
             # The identity survives the commit without a reload, which an
             # async session cannot do lazily; the version is read back by
@@ -501,22 +516,12 @@ async def build_rough_cut(
         note += levels.summary(gains, targets)
     elif any(gain is not None for gain in gains):
         note += " Dialogue levels are as they were when the cut was built."
-    said: dict[str, Any] | None = None
-    if reading is not None and under is not None:
+    if said is not None and under is not None:
         note += (
-            f" Narration {under.name!r} ({reading.audio_seconds:.1f}s) lies whole on its own "
+            f" Narration {under.name!r} ({said['seconds']:.1f}s) lies whole on its own "
             "audio track from the start, marked as a synthetic voice; it is not fitted to "
             "the picture."
         )
-        said = {
-            "id": str(reading.id),
-            "title": reading.title,
-            "file": under.name,
-            "seconds": round(reading.audio_seconds, 2),
-            "model": reading.model,
-            "voice": reading.voice,
-            "synthetic": True,
-        }
     if unmapped:
         note += (
             f" {len(unmapped)} file(s) have no path for "

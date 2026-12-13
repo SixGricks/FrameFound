@@ -189,3 +189,33 @@ def test_a_reading_with_no_length_writes_no_track() -> None:
         narration=fcp7.Narration(name="n.wav", path="/v/n.wav", duration_s=0.0),
     )
     assert len(_tracks(xml)) == 2
+
+
+async def test_a_narrated_timeline_still_comes_back_when_history_cannot_be_written(
+    env: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed history write rolls the session back, which forgets every
+    row it had loaded, the reading among them. The answer must not need to
+    read the reading again."""
+    from framefound.db.models import CutPiece
+    from framefound.nle import shotlist
+
+    spoken = await _reading(env)
+
+    async def broken(db: Any, *_args: object, **_kwargs: object) -> Cut:
+        db.add(Cut(title="half"))
+        await db.flush()
+        db.add(CutPiece(cut_id=None, filename="x"))
+        await db.flush()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(shotlist, "record_cut", broken)
+    async with env["factory"]() as db:
+        kept = await roughcut.build_rough_cut(
+            db, "Brookside 30", _cuts(env), profile="Mac Mini", narration=str(spoken)
+        )
+    assert kept.recorded is False
+    assert kept.narration is not None and kept.narration["seconds"] == 12.5
+    assert "Narration 'Brookside intro.wav' (12.5s)" in kept.note
+    assert len(_tracks(kept.xml)) == 3

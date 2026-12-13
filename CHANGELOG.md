@@ -331,6 +331,8 @@ versioning: [Semantic Versioning](https://semver.org/).
 - A reading that was kept on the FrameFound server because the library's
   folder could not be written, and a "Try it on a sample" reading, are
   refused in words: no editing computer could open them.
+- A narrated timeline still comes back, unrecorded, when cut history
+  cannot be written; before, that failure lost the whole export.
 - Not built yet: a reading under selects or a local draft; choosing where
   on the timeline it starts; the mark on a clip's own page when a scan
   catalogues a reading's file. Not verified: Premiere and Resolve have
