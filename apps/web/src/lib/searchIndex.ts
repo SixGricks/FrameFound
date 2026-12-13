@@ -123,6 +123,30 @@ export function usingText(
   return { text: `Search is reading the second index made by ${state.using}.`, alert: false };
 }
 
+/**
+ * Whether the way back is offered: while search reads an index, and also
+ * while an index is still the stored choice though search fell back to the
+ * built-in model (its model was removed, say). Without the second, the
+ * choice could not be cleared and would come back with the model.
+ */
+export function wayBack(
+  state: Pick<SearchIndexState, "using_built_in" | "using_problem">,
+): { label: string; note: string } | null {
+  if (!state.using_built_in) {
+    return {
+      label: "Go back to the built-in model",
+      note: "At once. The index is kept and goes on taking new files.",
+    };
+  }
+  if (state.using_problem) {
+    return {
+      label: "Stay with the built-in model",
+      note: "Forgets the switch, so search does not go back to that index by itself. The index is kept.",
+    };
+  }
+  return null;
+}
+
 /** "0.84 s", "35 ms". */
 export function secondsText(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "an unknown time";

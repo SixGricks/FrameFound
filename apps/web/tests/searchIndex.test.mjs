@@ -18,6 +18,7 @@ import {
   tryable,
   unreadableText,
   usingText,
+  wayBack,
   whenLabel,
 } from "../src/lib/searchIndex.ts";
 
@@ -178,4 +179,19 @@ test("an index can be tried once it has a vector and its model is installed", ()
   assert.equal(tryable({ made: 0, model_installed: true }), false);
   assert.equal(tryable({ made: 3, model_installed: false }), false);
   assert.equal(tryable({ made: 3, model_installed: true }), true);
+});
+
+test("the way back is offered while an index is the stored choice, in use or not", () => {
+  // Search reads the index.
+  assert.equal(
+    wayBack({ using_built_in: false, using_problem: null })?.label,
+    "Go back to the built-in model",
+  );
+  // The index's model is gone and search fell back: the choice can still be
+  // cleared, so it does not come back by itself with the model.
+  const fallen = wayBack({ using_built_in: true, using_problem: "Its model was removed." });
+  assert.equal(fallen?.label, "Stay with the built-in model");
+  assert.match(fallen?.note ?? "", /does not go back to that index by itself/);
+  // Nothing was ever switched.
+  assert.equal(wayBack({ using_built_in: true, using_problem: null }), null);
 });
