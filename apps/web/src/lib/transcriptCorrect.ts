@@ -55,3 +55,18 @@ export const SAMPLE_CLIP_HELP =
   "Leave empty for the newest clip somebody speaks in, or paste the address of a clip's page.";
 export const SAMPLE_CLIP_UNREADABLE =
   "That is not the address of a clip's page. Open the clip and copy the address from the browser.";
+
+/**
+ * Saves made one after another. Two lines left in quick succession used to
+ * be sent together; the server rebuilds the whole transcript's text and
+ * subtitles on each save, and the second could be built without the first.
+ * Each call waits for the one before it, whether that one worked or not.
+ */
+export function inTurn(): <T>(save: () => Promise<T>) => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return <T>(save: () => Promise<T>) => {
+    const mine = last.then(save, save);
+    last = mine.catch(() => undefined);
+    return mine;
+  };
+}

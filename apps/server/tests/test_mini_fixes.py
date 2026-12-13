@@ -318,6 +318,45 @@ async def test_a_line_that_cannot_be_saved_says_why(
     assert (await _stored(env)).corrected_at is None
 
 
+async def test_two_corrections_saved_at_once_are_made_one_after_the_other(
+    env: dict,  # noqa: F811
+    listener: Listener,
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The transcript's row is locked before its lines are read, so the
+    second save reads the first one's words before it rebuilds the full
+    text and the subtitles. SQLite has no row locks, so what is held to
+    here is the statement, as PostgreSQL is sent it, and that both ways of
+    correcting use it."""
+    from sqlalchemy.dialects import postgresql
+
+    from framefound.media import transcript_fixes
+
+    asked = str(transcript_fixes._for_change(uuid.uuid4()).compile(dialect=postgresql.dialect()))
+    assert asked.rstrip().endswith("FOR UPDATE")
+
+    held: list[uuid.UUID] = []
+    real = transcript_fixes._for_change
+    monkeypatch.setattr(
+        transcript_fixes, "_for_change", lambda asset_id: (held.append(asset_id), real(asset_id))[1]
+    )
+    await _transcribe(env)
+    base = f"/api/v1/assets/{env['asset_id']}/transcript"
+    lines = (await client.get(base)).json()["segments"]
+    await client.put(f"{base}/segments/{lines[1]['id']}", json={"text": "Andrew Mallick."})
+    await client.put(f"{base}/segments/{lines[3]['id']}", json={"text": "Mallick and Corey."})
+    assert len(held) == 2
+    full = (await _stored(env)).full_text
+    assert "Andrew Mallick." in full and "Mallick and Corey." in full
+    # A correction by find and replace: locked when it changes, not to report.
+    body = {"find": "Mallick", "replace": "Malick"}
+    await client.post(f"{base}/corrections", json=body)
+    assert len(held) == 2
+    await client.post(f"{base}/corrections", json={**body, "apply": True})
+    assert len(held) == 3
+
+
 # --- one clip is listened to again, and its corrections are kept -----------------------
 
 
