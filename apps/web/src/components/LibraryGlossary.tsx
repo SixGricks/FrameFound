@@ -100,7 +100,7 @@ export default function LibraryGlossary({
           spellCheck={false}
           style={{ width: "100%" }}
           value={text}
-          placeholder={"George E. Ley Company = George Eli Company\nMallick = Malik, Mallik\nGELCO"}
+          placeholder={"George E. Ley Company = George Eli Company\nMallick = Malik, Mallik\nLey = Lee | say: Lay\nGELCO"}
           onChange={(event) => {
             setText(event.target.value);
             setNote("");
@@ -109,7 +109,9 @@ export default function LibraryGlossary({
         <small className="faint">
           Write a name the way it should be spelled. After an = you can list wrong spellings it
           has been heard as, with commas between them. Speech recognition is given the names
-          before it listens, and the wrong spellings are replaced in what it writes.
+          before it listens, and the wrong spellings are replaced in what it writes. After a |
+          you can write say: and how the name sounds, for a script the Speaker reads aloud; it
+          changes nothing in a transcript.
         </small>
       </label>
 

@@ -491,13 +491,22 @@ async def _spoke(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
             speed = speaker.clean_speed(payload.get("speed") or config.speaker_speed)
         except speaker.SpeakerFailed as err:
             raise Failed(str(err)) from None
+        # Names the library's glossary says how to say are read that way
+        # (media/glossary.py). The record keeps the script as it was written.
+        from framefound.db.models import Library
+        from framefound.media import glossary
+
+        library = await db.get(Library, library_id)
+        to_read, said_as = glossary.spoken(
+            script, glossary.entries(library.glossary) if library is not None else []
+        )
         await ctx.progress(phase="speaking", message=f"Reading the script in {voice.label}")
         try:
             spoken = await asyncio.to_thread(
                 speaker.speak,
                 found,
                 voice,
-                script,
+                to_read,
                 speed,
                 scratch=settings.data_dir / "speaker" / "work",
             )
@@ -541,6 +550,13 @@ async def _spoke(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
             "library": written.library,
             "fallback": written.fallback,
             "note": written.note,
+            # Each name read from the glossary's "say": once, in reading order.
+            "said_as": [
+                {"written": written_as, "said": said}
+                for written_as, said in dict.fromkeys(
+                    (change.heard, change.term) for change in said_as
+                )
+            ],
         }
 
 

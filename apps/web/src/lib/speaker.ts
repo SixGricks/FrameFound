@@ -88,3 +88,47 @@ export function voiceText(spoken: Pick<SpokenAudio, "voice_label" | "speed">): s
     spoken.speed === 1 ? "normal speed" : `${Math.round(spoken.speed * 100) / 100} times normal speed`;
   return `${spoken.voice_label}, at ${speed}`;
 }
+
+/** A name as the glossary has it, to be found as whole words whatever the
+ *  capitals; the same rule as the server's (media/glossary.py). */
+function namePattern(term: string): RegExp | null {
+  const words = term.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return null;
+  const parts = words.map((word, index) => {
+    const last = index === words.length - 1;
+    const plain = word.replace(/\.+$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return plain + (word.endsWith(".") || !last ? "\\.?" : "");
+  });
+  try {
+    return new RegExp(`(?<![\\p{L}\\p{N}_])${parts.join("\\s+")}(?![\\p{L}\\p{N}_])`, "giu");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The names in a script that the library's glossary says how to say, as
+ * "Ley → Lay", each once and in reading order. It is what the page shows
+ * before a script is sent; the server decides again when it reads.
+ */
+export function saidNames(
+  script: string,
+  glossary: { term: string; say_as?: string }[] | null | undefined,
+): string[] {
+  const sayings = (glossary ?? [])
+    .filter((entry) => entry.say_as)
+    .sort((a, b) => b.term.length - a.term.length);
+  const taken: { start: number; end: number; line: string }[] = [];
+  for (const entry of sayings) {
+    const pattern = namePattern(entry.term);
+    if (!pattern) continue;
+    for (const match of script.matchAll(pattern)) {
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      if (taken.some((other) => start < other.end && other.start < end)) continue;
+      taken.push({ start, end, line: `${match[0].split(/\s+/).join(" ")} → ${entry.say_as}` });
+    }
+  }
+  taken.sort((a, b) => a.start - b.start);
+  return [...new Set(taken.map((found) => found.line))];
+}

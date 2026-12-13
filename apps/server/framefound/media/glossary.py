@@ -6,8 +6,13 @@ spelling and, optionally, the wrong ones it has been heard as. It is used
 twice: the terms are given to the recogniser as hints before it listens, and
 the known mis-hearings are put right in what it wrote afterwards.
 
-Stored on the library as a list of `{"term": ..., "heard_as": [...]}`. The
-web page edits it as lines of `Term = heard as, heard as`.
+The same list serves speech in the other direction (ADR-0029): an entry may
+also say how the name is to be *said*, as a respelling ("Ley" said "Lay"),
+and the Speaker reads that in place of the name.
+
+Stored on the library as a list of `{"term": ..., "heard_as": [...]}`, with
+`"say_as"` when the entry has one. The web page edits it as lines of
+`Term = heard as, heard as | say: respelling`.
 """
 
 import re
@@ -21,6 +26,9 @@ MAX_HEARD_AS = 12
 # Whisper keeps roughly the last 224 tokens of a prompt; past that the hints
 # start pushing each other out. About four characters to a token.
 HINT_CHARS = 800
+# What a respelling may not contain: the marks the page's line is cut on.
+SAY_NOT = ("=", "|", ",")
+SAY_MARK = "say:"
 
 
 class BadGlossary(ValueError):
@@ -31,9 +39,14 @@ class BadGlossary(ValueError):
 class Entry:
     term: str
     heard_as: tuple[str, ...] = ()
+    # How the Speaker says it, as a respelling; "" to read it as written.
+    say_as: str = ""
 
     def stored(self) -> dict[str, Any]:
-        return {"term": self.term, "heard_as": list(self.heard_as)}
+        kept: dict[str, Any] = {"term": self.term, "heard_as": list(self.heard_as)}
+        if self.say_as:
+            kept["say_as"] = self.say_as
+        return kept
 
 
 @dataclass(frozen=True)
@@ -65,7 +78,10 @@ def entries(raw: Any) -> list[Entry]:
             continue
         heard = item.get("heard_as")
         variants = tuple(_tidy(v) for v in heard if _tidy(v)) if isinstance(heard, list) else ()
-        found.append(Entry(term=term, heard_as=variants))
+        said = item.get("say_as")
+        found.append(
+            Entry(term=term, heard_as=variants, say_as=_tidy(said) if isinstance(said, str) else "")
+        )
     return found
 
 
@@ -75,10 +91,12 @@ def checked(raw: Iterable[Any]) -> list[Entry]:
     term only, because otherwise the fix would depend on the order."""
     merged: dict[str, Entry] = {}
     for item in raw:
+        said: Any = ""
         if isinstance(item, Entry):
-            term, heard = item.term, list(item.heard_as)
+            term, heard, said = item.term, list(item.heard_as), item.say_as
         elif isinstance(item, dict):
             term, heard = item.get("term") or "", item.get("heard_as") or []
+            said = item.get("say_as") or ""
         else:
             raise BadGlossary("Each glossary entry needs a term")
         term = _tidy(term)
@@ -96,13 +114,23 @@ def checked(raw: Iterable[Any]) -> list[Entry]:
             if len(clean) > MAX_TERM:
                 raise BadGlossary(f"'{clean[:30]}…' is too long (at most {MAX_TERM} characters)")
             variants.append(clean)
+        if not isinstance(said, str):
+            raise BadGlossary(f"'{term}': how it is said must be text")
+        said = _tidy(said)
+        if len(said) > MAX_TERM:
+            raise BadGlossary(f"'{said[:30]}…' is too long (at most {MAX_TERM} characters)")
+        if any(mark in said for mark in SAY_NOT):
+            raise BadGlossary(
+                f"'{term}': how it is said is written as it sounds, in letters, without = | or ,"
+            )
         before = merged.get(_key(term))
         if before is not None:
             variants = [*before.heard_as, *(v for v in variants if v not in before.heard_as)]
             term = before.term
+            said = said or before.say_as
         if len(variants) > MAX_HEARD_AS:
             raise BadGlossary(f"'{term}' has more than {MAX_HEARD_AS} heard-as spellings")
-        merged[_key(term)] = Entry(term=term, heard_as=tuple(variants))
+        merged[_key(term)] = Entry(term=term, heard_as=tuple(variants), say_as=said)
     if len(merged) > MAX_ENTRIES:
         raise BadGlossary(f"A glossary holds at most {MAX_ENTRIES} terms")
     owner: dict[str, str] = {}
@@ -122,13 +150,25 @@ def checked(raw: Iterable[Any]) -> list[Entry]:
 
 
 def from_lines(text: str) -> list[Entry]:
-    """The page's form: one term a line, `Term = heard as, heard as`."""
+    """The page's form: one term a line, `Term = heard as, heard as`, and
+    after a `|` how it is said: `Ley = Lee, Lay | say: Lay`."""
     raw: list[dict[str, Any]] = []
     for line in text.splitlines():
         if not line.strip():
             continue
+        line, bar, after = line.partition("|")
+        said = ""
+        if bar:
+            after = after.strip()
+            if not after.casefold().startswith(SAY_MARK):
+                raise BadGlossary(
+                    f"'{_tidy(line)[:30]}': after the | write say: and how the name is said"
+                )
+            said = after[len(SAY_MARK) :]
         term, _, heard = line.partition("=")
-        raw.append({"term": term, "heard_as": [v for v in heard.split(",") if v.strip()]})
+        raw.append(
+            {"term": term, "heard_as": [v for v in heard.split(",") if v.strip()], "say_as": said}
+        )
     return checked(raw)
 
 
@@ -201,5 +241,38 @@ def fix(text: str, glossary: list[Entry]) -> tuple[str, list[Change]]:
 
 def as_lines(glossary: list[Entry]) -> str:
     return "\n".join(
-        f"{e.term} = {', '.join(e.heard_as)}" if e.heard_as else e.term for e in glossary
+        (f"{e.term} = {', '.join(e.heard_as)}" if e.heard_as else e.term)
+        + (f" | {SAY_MARK} {e.say_as}" if e.say_as else "")
+        for e in glossary
     )
+
+
+def spoken(text: str, glossary: list[Entry]) -> tuple[str, list[Change]]:
+    """`text` as the Speaker is to read it: every term that has a way of
+    saying it replaced by that respelling. Whole words only, whatever their
+    capitals, and longer terms first, so "Brian Ley" is taken before "Ley"
+    could be. Mis-hearings are not looked for: a script is written, not
+    heard. Returns the text and what was replaced, in reading order."""
+    sayings = sorted(
+        ((entry.term, entry.say_as) for entry in glossary if entry.say_as),
+        key=lambda pair: len(pair[0]),
+        reverse=True,
+    )
+    taken: list[tuple[int, int, str]] = []
+    for term, said in sayings:
+        for match in _pattern(term).finditer(text):
+            start, end = match.span()
+            if any(start < other_end and other_start < end for other_start, other_end, _ in taken):
+                continue
+            taken.append((start, end, said))
+    taken.sort()
+    out: list[str] = []
+    changes: list[Change] = []
+    at = 0
+    for start, end, said in taken:
+        out.append(text[at:start])
+        out.append(said)
+        changes.append(Change(heard=text[start:end], term=said))
+        at = end
+    out.append(text[at:])
+    return "".join(out), changes

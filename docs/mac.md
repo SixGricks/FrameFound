@@ -1156,6 +1156,12 @@ generated voice comes out, made on this Mac. On **Manage → AI models**:
    output folder (`_framefound` at the top of the library unless you
    changed it). Nothing is replaced: the same name again gives
    `<name> (2).wav`.
+6. A name the voice gets wrong: on the library's page, open **Glossary**
+   and end that name's line with `| say:` and how it sounds, for example
+   `Ley = Lee | say: Lay`. The Speaker reads the respelling wherever the
+   name is in a script for that library, and the line under the script
+   box lists what will be said differently. Transcripts are not changed
+   by it.
 
 Every file made this way says "Synthetic voice" in its own metadata and
 in FrameFound, and that cannot be turned off. When a published video uses

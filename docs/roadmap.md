@@ -592,6 +592,34 @@ timelines, exports and the clip's page; the pronunciation list shared
 with the glossary; cloud voices under a budget; the listening test.
 Cloning only if a candidate passes the publisher rule.
 
+### 2026-12-13 — Built: names said the way the glossary says (phase 2, part 17)
+
+ADR-0029's pronunciation list, shared with the glossary. A glossary entry
+may carry `say_as`, written on the library page as
+`Ley = Lee | say: Lay`. Hearing is unchanged: the spelling primes
+transcription and the heard-as spellings are replaced in what it writes.
+Speaking is new: before the Speaker reads a script for a library, every
+whole-word appearance of a name that has a `say_as` is replaced by it,
+longer names first. The record keeps the script as written; the job's
+result lists each replacement. The Speaker section shows the same list
+before the script is sent. A "Try it on a sample" reading has no library
+and is read as written.
+
+**Checked here:** server tests for the line syntax both ways, merging,
+refusals, the replacement rule, and a Speaker run whose engine received
+the respelling while the record kept the script; web tests that a save
+from the page keeps `say:` and that the preview follows the server's
+rule. Full suites as in the pull request.
+
+**Not verified:** nothing ran on the Mac, and no real voice has read a
+respelling. Whether a respelling in plain letters is enough for Kokoro,
+or whether it needs phonemes, is Mac check 22.
+
+**Still to build for text to speech:** timeline placement and the mark
+on timelines, exports and the clip's page; cloud voices under a budget;
+the listening test. Cloning only if a candidate passes the publisher
+rule.
+
 ### 2026-12-13 — Built: search can read a second index, with a way back (phase 2, part 16)
 
 The third step of ADR-0028, for search and "more like this" only.

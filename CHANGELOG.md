@@ -312,6 +312,26 @@ versioning: [Semantic Versioning](https://semver.org/).
   library's output folder is not yet shown as synthetic on a clip's own
   page if a scan catalogues it; that mark comes with the timeline part.
 
+### Added (2026-12-13) — December fixes, phase 2: names said the way the glossary says
+- **One list for a library's names, in both directions** (ADR-0029). A
+  glossary line can end with `| say: …`, how the name sounds:
+  `Ley = Lee | say: Lay`. Transcription goes on using the spelling and
+  the heard-as spellings exactly as before; the Speaker reads the
+  respelling wherever the name appears in a script, as whole words,
+  whatever the capitals, longer names first ("Brian Ley" before "Ley").
+  The script is kept as written in the record; the job's result lists
+  what was said differently.
+- **AI models → Speaker** lists, before a script is sent, the names the
+  chosen library's glossary will have said differently. The library
+  page's Glossary box explains the `| say:` part and keeps it through a
+  save.
+- The glossary API's entries gain an optional `say_as`; entries without
+  one are stored and returned as they were, so existing callers and the
+  MCP tools are unchanged. No migration.
+- Not built yet: phoneme spellings (a respelling in letters is all a
+  line holds), and a per-voice list. Whether "Lay" makes Kokoro say Ley
+  right is for the ear on the Mac (Mac check 22).
+
 ### Added (2026-12-13) — December fixes, phase 2: search can read a second index, with a way back
 - **AI models → Search → Use this index for search** (ADR-0028, the third
   of its three steps, for search). Once a second index has every frame,

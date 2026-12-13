@@ -21,6 +21,7 @@ import {
   NOTHING_SPOKEN,
   SYNTHETIC_NOTE,
   readingText,
+  saidNames,
   scriptCount,
   speakProblem,
   speakerBusy,
@@ -53,6 +54,7 @@ export default function ModelsSpeaker({
   const manage = overview.can_manage;
   const active = speakerBusy(state?.jobs);
   const cannot = speakProblem(state, script, libraryId);
+  const said = saidNames(script, libraries.find((library) => library.id === libraryId)?.glossary);
   const failure = active ? null : speakerFailure(state?.jobs);
   // The chosen model's last sample: the page keeps it with the model.
   const sampled = overview.models.find((model) => model.id === state?.model_id)?.test ?? null;
@@ -281,6 +283,11 @@ export default function ModelsSpeaker({
               </select>
             </label>
           </div>
+          <p className="faint" style={{ margin: "8px 0 0", fontSize: "0.84rem" }}>
+            {said.length > 0
+              ? `Said the way the library's glossary says: ${said.join(", ")}. The script is kept as written.`
+              : "A name the Speaker gets wrong can be given a way to say it in the library's glossary (Ley = Lee | say: Lay)."}
+          </p>
           <div className="models-save">
             <button
               type="button"
