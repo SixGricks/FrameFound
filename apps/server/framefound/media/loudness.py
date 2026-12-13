@@ -112,11 +112,14 @@ def of_span(meter: Sequence[Reading], start_s: float, end_s: float) -> float | N
 
 @dataclass(frozen=True)
 class Heard:
-    """One transcript segment and how loud it is (None: not measured)."""
+    """One transcript segment, how loud it is (None: not measured) and
+    where to cut into and out of it (None: not worked out; media/cutpoints.py)."""
 
     start_s: float
     end_s: float
     lufs: float | None
+    in_s: float | None = None
+    out_s: float | None = None
 
 
 def of_piece(segments: Sequence[Heard], in_s: float, out_s: float) -> float | None:

@@ -360,9 +360,45 @@ async def _segments(
     out: dict[uuid.UUID, list[nle.Segment]] = {}
     for asset_id, seg in rows:
         out.setdefault(asset_id, []).append(
-            nle.Segment(seg.start_ms / 1000, seg.end_ms / 1000, seg.text)
+            nle.Segment(
+                seg.start_ms / 1000,
+                seg.end_ms / 1000,
+                seg.text,
+                None if seg.cut_in_ms is None else seg.cut_in_ms / 1000,
+                None if seg.cut_out_ms is None else seg.cut_out_ms / 1000,
+                _word_times(seg.words),
+            )
         )
     return out
+
+
+def _word_times(words: list[list[Any]] | None) -> list[tuple[float, float]] | None:
+    """A segment's stored words as (start, end) in seconds; None where it
+    has none or they are not as the transcriber writes them."""
+    try:
+        return [(float(w[0]) / 1000, float(w[1]) / 1000) for w in words or []] or None
+    except (IndexError, TypeError, ValueError):
+        return None
+
+
+# How far either side of an asked-for moment the sound is read to find the
+# gaps between its words, the first time that stretch of a clip is used.
+AROUND_MOMENT_S = 60.0
+
+
+async def _cut_points_near(db: AsyncSession, usable: list[tuple[int, MomentIn, Asset]]) -> None:
+    """Work out, and keep, the cut points of the speech around each moment
+    asked for in a video, where nobody has yet (nle/levels.py)."""
+    spans: dict[uuid.UUID, tuple[float, float]] = {}
+    for _, moment, asset in usable:
+        if asset.media_type != "video":
+            continue
+        times = [t for t in (moment.in_s, moment.at_s, moment.out_s) if t is not None] or [0.0]
+        first, last = spans.get(asset.id, (min(times), max(times)))
+        spans[asset.id] = (min(first, *times), max(last, *times))
+    await levels.heard(
+        db, {aid: (a - AROUND_MOMENT_S, b + AROUND_MOMENT_S) for aid, (a, b) in spans.items()}
+    )
 
 
 async def _scenes(
@@ -481,6 +517,7 @@ async def assemble(db: AsyncSession, request: SelectsRequest) -> SelectsResult:
         )
 
     videos = {asset.id: asset for _, _, asset in usable if asset.media_type == "video"}
+    await _cut_points_near(db, usable)
     heard = await _segments(db, set(videos))
     spoken: dict[uuid.UUID, _Spoken] = {}
     for asset_id, lines in heard.items():

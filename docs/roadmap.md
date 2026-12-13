@@ -337,11 +337,38 @@ by hand.
 - The level is one number for the piece. Nothing is compressed or limited,
   and no file is changed.
 
+### 2026-12-13 — Built: cut points in the gaps between words (phase 2, part 8)
+
+The other half of the brief's part 4.3: "in/out points snapped to word gaps
+with natural pre/post-roll. On Dec 10, silencedetect failed against outdoor
+wind and traffic; RMS envelopes worked."
+
+- Each transcript segment keeps a cut-in and a cut-out: 0.12 s before its
+  first sound and 0.2 s after its last, or half the gap where the next line
+  is closer than that.
+- Where the sound starts is read from the proxy's RMS level every 20 ms,
+  against the quietest tenth of the three seconds either side. So it is
+  relative to the background, whatever the background is. Within 0.3 s of
+  the transcript's word time; where the sound cannot say (a wall of noise,
+  a word nowhere near), the transcript's time stands.
+- `build_selects` uses them for the ends of a spoken select, and uses word
+  times to split two sentences that share a segment.
+- `build_rough_cut(snap_to_speech=true)` moves a given in or out point into
+  the gap when it is within 0.6 s of a line's start or end. It is off unless
+  asked for: the times a caller gives are the times it gets.
+
+- Tested on synthetic sound only (a tone over pink noise). Not tried on the
+  10 December interviews, on wind, or on a Mac. Mac check 13 is the test.
+- The pre-roll, post-roll and thresholds are constants in
+  `media/cutpoints.py`, not settings. If the bites come out tight or loose
+  on real footage, those are the numbers to change.
+- The transcript tools do not show the cut points yet; Phase 4's
+  `find_quotes` and `get_transcripts` are where they belong.
+
 **Still to build in Phase 2:** the benchmark on the operator's own clips
 (word error rate against three hand-corrected transcripts, in
-`docs/benchmarks.md`), the processor's model as a setting on the page,
-selects trimmed to the gaps between words, and fewer Looker calls for
-near-identical frames.
+`docs/benchmarks.md`), the processor's model as a setting on the page, and
+fewer Looker calls for near-identical frames.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

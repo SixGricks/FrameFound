@@ -1177,3 +1177,11 @@ watch for while doing the rest.
     Premiere shows 0 dB on the bites, or refuses the file, say so: the
     filter's spelling is the thing to fix. Then play the bites against the
     Loudness Radar or the audio meters: they should sit near -22 LUFS.
+13. **Cut points (added 2026-12-13, phase 2).** Tested on a tone over
+    noise, never on a voice. On the mini: ask Claude for a rough cut of
+    three bites from the 10 December interviews with `snap_to_speech`, and
+    open it in Premiere. Each bite should start a few frames before the
+    first word and end just after the last, with no clipped word and no
+    word from the line beside it. Try one bite recorded in wind. If bites
+    start late or end early, or run into the next line, say which and by
+    roughly how many frames: the pre-roll and post-roll are two numbers.

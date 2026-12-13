@@ -535,3 +535,32 @@ def loudness_meter(src: Path, start_s: float | None = None, length_s: float | No
         log.warning("ffmpeg.loudness_failed", returncode=completed.returncode, stderr_tail=tail)
         raise FfmpegError("The sound could not be measured")
     return completed.stdout.decode("utf-8", errors="replace")
+
+
+def level_envelope(src: Path, start_s: float | None = None, length_s: float | None = None) -> str:
+    """The RMS level of `src`'s first audio stream every 20 ms, as ffmpeg
+    prints it (media/cutpoints.py reads the text): where a voice starts and
+    stops, which a silence detector cannot say under wind or traffic.
+    `start_s` and `length_s` as for loudness_meter."""
+    if shutil.which("ffmpeg") is None:
+        raise FfmpegError("ffmpeg is not installed")
+    argv = ["ffmpeg", "-nostdin", "-nostats", "-v", "error"]
+    if start_s is not None and start_s > 0:
+        argv += ["-ss", f"{start_s:.3f}"]
+    if length_s is not None:
+        argv += ["-t", f"{length_s:.3f}"]
+    argv += ["-i", str(src), "-vn", "-map", "0:a:0"]
+    graph = "aresample=16000,asetnsamples=n=320:p=0,astats=metadata=1:reset=1,"
+    graph += "ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-"
+    argv += ["-af", graph, "-f", "null", "-"]
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed binary, argv form, no shell
+            argv, capture_output=True, timeout=LOUDNESS_TIMEOUT_S, check=False
+        )
+    except subprocess.TimeoutExpired as err:
+        raise FfmpegError("Measuring the sound took too long and was stopped") from err
+    if completed.returncode != 0:
+        tail = completed.stderr.decode("utf-8", errors="replace")[-400:]
+        log.warning("ffmpeg.envelope_failed", returncode=completed.returncode, stderr_tail=tail)
+        raise FfmpegError("The sound could not be measured")
+    return completed.stdout.decode("utf-8", errors="replace")

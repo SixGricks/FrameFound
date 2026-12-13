@@ -10,14 +10,16 @@ with nothing to run beforehand.
 import asyncio
 import uuid
 from collections.abc import Mapping
+from pathlib import Path
 
 import structlog
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from framefound.config import get_settings
 from framefound.db.models import Transcript, TranscriptSegment
-from framefound.media import loudness
+from framefound.media import cutpoints, loudness
 
 log = structlog.get_logger()
 
@@ -27,13 +29,20 @@ MARGIN_S = 0.5
 WHOLE = (0.0, float("inf"))
 
 
+def _proxy(asset_id: uuid.UUID) -> Path | None:
+    from framefound.processing import shots
+
+    proxy = shots.proxy_path(get_settings().data_dir, asset_id)
+    return proxy if proxy.is_file() else None
+
+
 def _meter(asset_id: uuid.UUID, start_s: float, end_s: float) -> list[loudness.Reading] | None:
     """The meter's readings over that stretch of the asset's proxy; None when
     there is no proxy on this machine or its sound cannot be read."""
-    from framefound.processing import ffmpeg, shots
+    from framefound.processing import ffmpeg
 
-    proxy = shots.proxy_path(get_settings().data_dir, asset_id)
-    if not proxy.is_file():
+    proxy = _proxy(asset_id)
+    if proxy is None:
         return None
     try:
         printed = ffmpeg.loudness_meter(proxy, start_s, end_s - start_s)
@@ -42,20 +51,46 @@ def _meter(asset_id: uuid.UUID, start_s: float, end_s: float) -> list[loudness.R
     return loudness.readings(printed, start_s)
 
 
+def _envelope(asset_id: uuid.UUID, start_s: float, end_s: float) -> cutpoints.Envelope | None:
+    """The level of the proxy's sound every 20 ms over that stretch; None
+    as for `_meter`."""
+    from framefound.processing import ffmpeg
+
+    proxy = _proxy(asset_id)
+    if proxy is None:
+        return None
+    try:
+        printed = ffmpeg.level_envelope(proxy, start_s, end_s - start_s)
+    except ffmpeg.FfmpegError:
+        return None
+    return cutpoints.envelope(printed, start_s)
+
+
+def _spoken(seg: TranscriptSegment) -> tuple[float, float]:
+    """When the segment's first word starts and its last ends: its word
+    times where it has them, its own start and end where it does not."""
+    words = seg.words or []
+    try:
+        return float(words[0][0]) / 1000, float(words[-1][1]) / 1000
+    except (IndexError, TypeError, ValueError):
+        return seg.start_ms / 1000, seg.end_ms / 1000
+
+
 async def heard(
     db: AsyncSession,
     spans: Mapping[uuid.UUID, tuple[float, float]],
     *,
     measure: bool = True,
 ) -> dict[uuid.UUID, list[loudness.Heard]]:
-    """Each asset's transcript segments with their loudness.
+    """Each asset's transcript segments with their loudness and cut points.
 
     `spans` gives, per asset, the stretch (seconds) that is about to be
-    used; segments in it that have no loudness are measured and kept, in
-    one pass over the proxy's sound per asset. A failure to measure is
-    logged and the segments come back unmeasured: a timeline is still
-    built, at the levels the clips were recorded at. A failure to keep a
-    measurement loses only the keeping.
+    used; segments in it that lack either are measured and kept, in two
+    passes over the proxy's sound per asset (the loudness meter, then the
+    level every 20 ms). A failure to measure is logged and the segments
+    come back unmeasured: a timeline is still built, at the levels the
+    clips were recorded at and the times the transcript gives. A failure
+    to keep a measurement loses only the keeping.
     """
     if not spans:
         return {}
@@ -71,47 +106,70 @@ async def heard(
     for asset_id, seg in rows:
         by_asset.setdefault(asset_id, []).append(seg)
 
-    measured: dict[uuid.UUID, float] = {}  # segment id -> its loudness
+    measured: dict[uuid.UUID, dict[str, float | int]] = {}  # segment id -> what to keep
     for asset_id, segments in by_asset.items():
         if not measure:
             break
         first_s, last_s = spans[asset_id]
         missing = [
-            seg
-            for seg in segments
-            if seg.loudness_lufs is None
+            (index, seg)
+            for index, seg in enumerate(segments)
+            if (seg.loudness_lufs is None or seg.cut_in_ms is None)
             and seg.end_ms / 1000 > first_s
             and seg.start_ms / 1000 < last_s
             and seg.end_ms > seg.start_ms
         ]
         if not missing:
             continue
-        start_s = max(0.0, missing[0].start_ms / 1000 - MARGIN_S)
-        end_s = max(seg.end_ms for seg in missing) / 1000 + MARGIN_S
-        meter = await asyncio.to_thread(_meter, asset_id, start_s, end_s)
-        if not meter:
-            log.info("loudness.not_measured", asset_id=str(asset_id))
-            continue
-        for seg in missing:
-            level = loudness.of_span(meter, seg.start_ms / 1000, seg.end_ms / 1000)
-            if level is not None:
-                measured[seg.id] = level
+        start_s = max(0.0, missing[0][1].start_ms / 1000 - MARGIN_S)
+        end_s = max(seg.end_ms for _, seg in missing) / 1000 + MARGIN_S
+        if any(seg.loudness_lufs is None for _, seg in missing):
+            meter = await asyncio.to_thread(_meter, asset_id, start_s, end_s)
+            for _, seg in missing:
+                if meter and seg.loudness_lufs is None:
+                    level = loudness.of_span(meter, seg.start_ms / 1000, seg.end_ms / 1000)
+                    if level is not None:
+                        measured.setdefault(seg.id, {})["loudness_lufs"] = level
+        if any(seg.cut_in_ms is None for _, seg in missing):
+            # Far enough either side for the background to be judged.
+            around = cutpoints.AROUND_S
+            envelope = await asyncio.to_thread(
+                _envelope, asset_id, max(0.0, start_s - around), end_s + around
+            )
+            for index, seg in missing:
+                if envelope is None or seg.cut_in_ms is not None:
+                    continue
+                first, last = _spoken(seg)
+                before = _spoken(segments[index - 1])[1] if index else None
+                after = _spoken(segments[index + 1])[0] if index + 1 < len(segments) else None
+                in_s, out_s = cutpoints.cut_points(first, last, before, after, envelope)
+                kept = measured.setdefault(seg.id, {})
+                kept["cut_in_ms"], kept["cut_out_ms"] = round(in_s * 1000), round(out_s * 1000)
         log.info("loudness.measured", asset_id=str(asset_id), segments=len(missing))
-    found = {
+    if measured:
+        await _keep(db, measured)
+        # The caller's own rows say the same, without being marked changed:
+        # what it reads next in this session is what was just measured.
+        for segments in by_asset.values():
+            for seg in segments:
+                for name, value in measured.get(seg.id, {}).items():
+                    set_committed_value(seg, name, value)
+    return {
         asset_id: [
             loudness.Heard(
-                seg.start_ms / 1000, seg.end_ms / 1000, measured.get(seg.id, seg.loudness_lufs)
+                seg.start_ms / 1000,
+                seg.end_ms / 1000,
+                seg.loudness_lufs,
+                None if seg.cut_in_ms is None else seg.cut_in_ms / 1000,
+                None if seg.cut_out_ms is None else seg.cut_out_ms / 1000,
             )
             for seg in segments
         ]
         for asset_id, segments in by_asset.items()
     }
-    if measured:
-        await _keep(db, measured)
-    return found
 
 
-async def _keep(db: AsyncSession, measured: Mapping[uuid.UUID, float]) -> None:
+async def _keep(db: AsyncSession, measured: Mapping[uuid.UUID, Mapping[str, float | int]]) -> None:
     """Write the measurements in a session of their own, on the caller's
     database. The caller's session is left exactly as it was: nothing of
     its own is committed early, and a write that fails (a lock, a full
@@ -119,11 +177,11 @@ async def _keep(db: AsyncSession, measured: Mapping[uuid.UUID, float]) -> None:
     expire every row it holds and stop the timeline being built."""
     try:
         async with AsyncSession(db.bind, expire_on_commit=False) as own:
-            for segment_id, level in measured.items():
+            for segment_id, values in measured.items():
                 await own.execute(
                     update(TranscriptSegment)
                     .where(TranscriptSegment.id == segment_id)
-                    .values(loudness_lufs=level)
+                    .values(**values)
                 )
             await own.commit()
     except Exception:

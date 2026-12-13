@@ -24,13 +24,17 @@ from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.db.models import Asset, Cut, CutPiece, Library, PathMapping
-from framefound.media import loudness
+from framefound.media import cutpoints, loudness
 from framefound.nle import fcp7, levels, shotlist
 
 log = structlog.get_logger()
 
 MAX_CUTS = 200
 DEFAULT_STILL_S = 4.0
+# How far `snap_to_speech` moves an in or out point to reach the gap beside
+# a line of speech. Further than this and the point was not meant for that
+# line, so it stays where it was asked for.
+SNAP_WITHIN_S = 0.6
 DEFAULT_TITLE = "FrameFound rough cut"
 
 
@@ -218,6 +222,7 @@ async def build_rough_cut(
     sequence_fps: float | None = None,
     must_record: bool = False,
     levels_given: Sequence[float | None] | None = None,
+    snap_to_speech: bool = False,
 ) -> RoughCut:
     """Lay `cuts` end to end into an FCP7 XML sequence and, with `record`,
     write it into cut history in the session given (which this commits).
@@ -269,11 +274,14 @@ async def build_rough_cut(
     for cut in cuts:
         asset = assets[cut.id]
         library = libraries.get(asset.library_id)
-        if asset.media_type != "video" or library is None or library.dialogue_lufs is None:
+        levelled = library is not None and library.dialogue_lufs is not None
+        if asset.media_type != "video" or not (levelled or snap_to_speech):
             continue
-        last = cut.out_s if cut.out_s is not None else float("inf")
-        first, end = spans.get(asset.id, (cut.in_s, last))
-        spans[asset.id] = (min(first, cut.in_s), max(end, last))
+        # A little either side, for the line a snapped end may belong to.
+        start = cut.in_s - SNAP_WITHIN_S
+        last = cut.out_s + SNAP_WITHIN_S if cut.out_s is not None else float("inf")
+        first, end = spans.get(asset.id, (start, last))
+        spans[asset.id] = (min(first, start), max(end, last))
     if levels_given is not None and len(levels_given) != len(cuts):
         raise ValueError(f"{len(levels_given)} levels for {len(cuts)} cuts")
     # A cut out of history comes with the levels it was built with: nothing
@@ -281,6 +289,7 @@ async def build_rough_cut(
     heard = await levels.heard(db, spans) if levels_given is None else {}
     gains: list[float | None] = []
     targets: set[float] = set()
+    snapped = 0
 
     built: list[fcp7.Cut] = []
     unmapped: list[str] = []
@@ -322,17 +331,30 @@ async def build_rough_cut(
                 f"{asset.filename}: out_s ({out_s:g}) must be after in_s ({cut.in_s:g})"
                 + (f"; the clip is {end_s:g}s long" if end_s else "")
             )
+        in_s = cut.in_s
+        if snap_to_speech:
+            lines = heard.get(asset.id, [])
+            near_in = cutpoints.nearest(
+                [h.in_s for h in lines if h.in_s is not None], in_s, SNAP_WITHIN_S
+            )
+            near_out = cutpoints.nearest(
+                [h.out_s for h in lines if h.out_s is not None], out_s, SNAP_WITHIN_S
+            )
+            moved_in = near_in if near_in is not None else in_s
+            moved_out = min(near_out, end_s) if near_out is not None and end_s else near_out
+            moved_out = moved_out if moved_out is not None else out_s
+            if moved_in < moved_out:
+                snapped += (moved_in != in_s) + (moved_out != out_s)
+                in_s, out_s = moved_in, moved_out
         target = getattr(libraries.get(asset.library_id), "dialogue_lufs", None)
         if levels_given is not None:
             gain = levels_given[number] if has_audio(asset) else None
         else:
-            gain = loudness.gain_db(
-                loudness.of_piece(heard.get(asset.id, []), cut.in_s, out_s), target
-            )
+            gain = loudness.gain_db(loudness.of_piece(heard.get(asset.id, []), in_s, out_s), target)
         if gain is not None and target is not None:
             targets.add(target)
         gains.append(gain)
-        built.append(fcp7.Cut(clip, cut.in_s, out_s, note=note, gain_db=gain))
+        built.append(fcp7.Cut(clip, in_s, out_s, note=note, gain_db=gain))
 
     # None (the connector's case) leaves the rate to the first video piece.
     xml = fcp7.build_sequence(title.strip() or DEFAULT_TITLE, built, fps=sequence_fps)
@@ -379,6 +401,11 @@ async def build_rough_cut(
             log.warning("mcp.cut_not_recorded", exc_info=True)
     safe = "".join(ch if ch.isalnum() or ch in " -_" else "-" for ch in title).strip()
     note = f"{len(built)} cuts, {total:.1f}s."
+    if snapped:
+        note += (
+            f" {snapped} in or out point{'s' if snapped != 1 else ''} moved to the gap between "
+            f"words (at most {SNAP_WITHIN_S:g}s)."
+        )
     if levels_given is None:
         note += levels.summary(gains, targets)
     elif any(gain is not None for gain in gains):

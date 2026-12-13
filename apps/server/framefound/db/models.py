@@ -488,6 +488,11 @@ class TranscriptSegment(Base):
     # from the proxy's sound (media/loudness.py). None: not measured yet, or
     # nothing in it rises above the meter's floor.
     loudness_lufs: Mapped[float | None] = mapped_column(Float, default=None)
+    # Where to cut into and out of this line: in the gap before its first
+    # sound and after its last, never into a neighbouring line
+    # (media/cutpoints.py). None: not worked out yet.
+    cut_in_ms: Mapped[int | None] = mapped_column(default=None)
+    cut_out_ms: Mapped[int | None] = mapped_column(default=None)
 
     transcript: Mapped[Transcript] = relationship(back_populates="segments")
 

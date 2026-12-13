@@ -24,6 +24,18 @@ versioning: [Semantic Versioning](https://semver.org/).
   before a worker is free. Each queue is now several Redis lists, one per
   priority step; the System page, the scanner's "is this queue busy" guard
   and the Looker's wait for copies count all of them.
+- **Cut points in the gaps between words.** Each transcript segment now
+  keeps an in and an out point: a few frames before its first sound and a
+  little after its last, never into the line beside it. They come from the
+  word times and from the level of the proxy's sound every 20 ms, so a
+  voice is found over wind or traffic where a silence detector finds no
+  silence. They are worked out when a clip is transcribed, or the first
+  time a timeline uses it. `build_selects` starts and ends a spoken select
+  on them, and splits two sentences in one segment at the gap between
+  their words. `build_rough_cut` has a new `snap_to_speech` (off unless
+  asked for) that moves an in or out point within 0.6 s of a line's start
+  or end into that gap and says how many it moved. Migration 0040 adds
+  `transcript_segments.cut_in_ms` and `cut_out_ms`.
 - **Dialogue at one loudness in built timelines.** Each transcript segment
   now keeps how loud it is (BS.1770 integrated loudness, in LUFS), measured
   from the clip's proxy when it is transcribed, or the first time a cut
