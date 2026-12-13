@@ -34,6 +34,11 @@ class FfmpegError(RuntimeError):
     pass
 
 
+# What `_run` says when ffmpeg failed and no better verdict (damaged file,
+# out of memory, too slow) applies: the one failure worth a second encoder.
+COULD_NOT_PROCESS = "The file could not be processed"
+
+
 def _with_thread_cap(argv: list[str]) -> list[str]:
     """Cap threads for both the decoder and the encoder.
 
@@ -87,7 +92,7 @@ def _run(argv: list[str], timeout_s: int) -> None:
         damage = damage_verdict(tail)
         if damage:
             raise FfmpegError(damage)
-        raise FfmpegError("The file could not be processed")
+        raise FfmpegError(COULD_NOT_PROCESS)
 
 
 # Signatures that are a verdict about the *file*, not about our processing of
@@ -174,18 +179,21 @@ def videotoolbox_available() -> bool:
 def videotoolbox_proxy_args(height: int) -> list[str] | None:
     """FFmpeg video-codec arguments for a proxy made on Apple's media engine.
 
-    Return the argv slice that replaces libx264's
+    The argv slice that replaces libx264's
     `["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]`, or None to
     keep using libx264 on this machine.
 
-    The trade-off: h264_videotoolbox has no CRF. It takes either a
-    constant quality (`-q:v 1..100`, higher is better; Apple silicon only)
-    or a target bitrate (`-b:v`). Constant quality tracks the footage —
-    a static interior gets a small file, a drone pass over trees a big one —
-    which is what CRF 23 did. A bitrate is predictable on disk but either
-    starves busy shots (blocky foliage, which the motion analysis reads as
-    texture) or wastes space on still ones. `height` is the proxy's
-    target height (1080 by default) if you want the answer to scale.
+    h264_videotoolbox has no CRF. It takes either a constant quality
+    (`-q:v 1..100`, Apple silicon only) or a target bitrate (`-b:v`).
+    Constant quality tracks the footage like CRF did — a static interior
+    gets a small file, a drone pass over trees a big one — where a bitrate
+    either starves busy shots (blocky foliage, which the motion analysis
+    reads as texture) or wastes space on still ones. So constant quality,
+    with no bitrate, at the `proxy_videotoolbox_quality` setting for every
+    `height`.
+    `-allow_sw 0`: the media engine or nothing, never Apple's own software
+    encoder, which is slower than libx264; a file the engine refuses is
+    made with libx264 instead (`transcode_proxy`).
 
     Proxies feed the browser player, contact sheets and the shot motion
     pass; Premiere's own proxies are separate files and unaffected.
@@ -197,7 +205,7 @@ def videotoolbox_proxy_args(height: int) -> list[str] | None:
     quality = get_settings().proxy_videotoolbox_quality
     if quality <= 0:
         return None
-    return ["-c:v", "h264_videotoolbox", "-q:v", str(min(quality, 100))]
+    return ["-c:v", "h264_videotoolbox", "-q:v", str(min(quality, 100)), "-allow_sw", "0"]
 
 
 def extract_poster(src: Path, dst: Path, at_seconds: float, max_width: int = 1920) -> None:
@@ -318,8 +326,16 @@ def downscale_still(src: Path, dst: Path, max_edge: int) -> None:
         raise FfmpegError("The image could not be decoded")
 
 
+X264_PROXY_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
+
+
 def proxy_args(
-    src: Path, dst: Path, height: int = 1080, speech: Path | None = None, streams: int = 0
+    src: Path,
+    dst: Path,
+    height: int = 1080,
+    speech: Path | None = None,
+    streams: int = 0,
+    cpu: bool = False,
 ) -> tuple[list[str], str]:
     """ffmpeg argv for a proxy, and the codec it uses.
 
@@ -327,17 +343,21 @@ def proxy_args(
     the 16 kHz mono track transcription listens to (as speech_mix_args
     makes it). An original on a network share is then read once for both,
     where it used to be read through a second time for the transcript.
+    `cpu`: libx264 whatever this machine has (see transcode_proxy).
     """
     scale = f"scale=-2:'min({height},ih)'"
     apple = videotoolbox_proxy_args(height) if videotoolbox_available() else None
-    if nvenc_available():
+    if cpu:
+        codec_args = X264_PROXY_ARGS
+        codec = "libx264"
+    elif nvenc_available():
         codec_args = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "26"]
         codec = "h264_nvenc"
     elif apple is not None:
         codec_args = apple
         codec = "h264_videotoolbox"
     else:
-        codec_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
+        codec_args = X264_PROXY_ARGS
         codec = "libx264"
     argv = ["ffmpeg", "-y", "-v", "error", "-i", str(src)]
     also_speech = speech is not None and streams >= 1
@@ -364,7 +384,17 @@ def transcode_proxy(
     """1080p (default) H.264+AAC faststart MP4 proxy. Returns the codec used.
     `speech` and `streams`: see proxy_args."""
     argv, codec = proxy_args(src, dst, height, speech, streams)
-    _run(argv, PROXY_TIMEOUT_S)
+    try:
+        _run(argv, PROXY_TIMEOUT_S)
+    except FfmpegError as err:
+        # The media engine refuses a few sources (odd sizes, some 4:2:2 and
+        # 10-bit footage); the CPU makes those, slower. A damaged file, one
+        # out of memory or one too slow would fail the same way again.
+        if codec != "h264_videotoolbox" or str(err) != COULD_NOT_PROCESS:
+            raise
+        log.warning("proxy.videotoolbox_refused", src=str(src), error=str(err)[:300])
+        argv, codec = proxy_args(src, dst, height, speech, streams, cpu=True)
+        _run(argv, PROXY_TIMEOUT_S)
     return codec
 
 
