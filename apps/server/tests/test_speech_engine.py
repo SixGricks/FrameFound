@@ -604,6 +604,8 @@ async def test_the_sentence_says_why_the_graphics_chip_is_not_used(site: Site) -
         "test": None,
         "redo": None,
         "redo_result": None,
+        "compare": None,
+        "compare_result": None,
     }
     runtimes.install(MlxWhisper(), WHISPER_VERSION, site.runtimes, run=installer())
     runtimes.activate(site.runtimes, "mlx-whisper", WHISPER_VERSION)

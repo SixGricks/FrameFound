@@ -107,21 +107,35 @@ def _listen(
                 ffmpeg.speech_sample(proxy, wav, SAMPLE_S)
         except ffmpeg.FfmpegError as err:
             raise SampleFailed(f"The sample could not be cut: {err}") from None
-        provider: transcription.TranscriptionProvider
-        if choice.engine == "mlx" and choice.model is not None:
-            # Without the processor behind it: a try that quietly fell back
-            # would report the wrong engine's figures.
-            provider = transcription.MlxWhisperProvider(
-                choice.model.python, choice.model.folder, choice.model.name, scratch=scratch
-            )
-        else:
-            provider = speech_engine.provider_for(choice, settings)
-        started = time.monotonic()
-        try:
-            heard = provider.transcribe(wav, None)
-        except Exception as err:
-            raise SampleFailed(f"It could not listen to the sample: {err}") from err
-        wall = time.monotonic() - started
+        measured = listen_to(choice, settings, wav, scratch)
+    heard = str(measured.pop("text"))
+    return {"heard": heard[:HEARD_LENGTH], **measured}
+
+
+def listen_to(
+    choice: speech_engine.Choice,
+    settings: Settings,
+    wav: Path,
+    scratch: Path,
+    hints: str | None = None,
+) -> dict[str, Any]:
+    """Run the engine once over `wav` and measure it: everything it heard
+    (`text`), its word count, and the time and memory it took. Blocking."""
+    provider: transcription.TranscriptionProvider
+    if choice.engine == "mlx" and choice.model is not None:
+        # Without the processor behind it: a try that quietly fell back
+        # would report the wrong engine's figures.
+        provider = transcription.MlxWhisperProvider(
+            choice.model.python, choice.model.folder, choice.model.name, scratch=scratch
+        )
+    else:
+        provider = speech_engine.provider_for(choice, settings)
+    started = time.monotonic()
+    try:
+        heard = provider.transcribe(wav, hints)
+    except Exception as err:
+        raise SampleFailed(f"It could not listen to the sample: {err}") from err
+    wall = time.monotonic() - started
     run = getattr(provider, "last_run", None)
     text = " ".join(seg.text for seg in heard.segments).strip()
     if isinstance(run, transcription.MlxRun):
@@ -133,10 +147,12 @@ def _listen(
         seconds, load = wall, None
         memory, source = _peak_rss_gb(), "process"
     return {
-        "heard": text[:HEARD_LENGTH],
+        "text": text,
         "words": sum(len(seg.words) for seg in heard.segments),
         "audio_seconds": heard.duration_s or None,
         "seconds": seconds if seconds is not None else wall,
+        # Start to finish, whatever the engine: loading included when it loaded.
+        "wall_seconds": wall,
         "load_seconds": load,
         "memory_gb": memory,
         "memory_source": source if memory is not None else None,

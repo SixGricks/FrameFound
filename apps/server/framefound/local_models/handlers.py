@@ -382,6 +382,46 @@ async def _speech_tried(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
     return result
 
 
+async def _speech_compared(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
+    """Compare speech-to-text engines on the hand-corrected clips
+    (ai/speech_benchmark.py): each engine this install can run now listens
+    to each clip in turn. Nothing is written to the catalogue."""
+    from framefound.ai import speech_benchmark, speech_sample
+
+    settings = ctx.deps.settings
+    async with ctx.factory() as db:
+        found = await speech_benchmark.clips(db, settings)
+        who = await speech_benchmark.entrants(
+            db,
+            settings,
+            now=ctx.deps.now(),
+            known=ctx.deps.kinds,
+            system=ctx.deps.system or None,
+            machine=ctx.deps.machine or None,
+        )
+
+    async def said(done: int, total: int, message: str) -> None:
+        await ctx.progress(phase="listening", done=done, total=total, message=message)
+
+    async def stopped(entrant: speech_benchmark.Entrant) -> str | None:
+        # A long listen can outlast the overnight window, or a pause can
+        # arrive during it: ask again before every model is loaded.
+        async with ctx.factory() as db:
+            return await speech_benchmark.no_longer(db, entrant, now=ctx.deps.now())
+
+    try:
+        result = await speech_benchmark.run(found, who, settings, said=said, stopped=stopped)
+    except speech_sample.SampleFailed as err:
+        raise Failed(str(err)) from None
+    async with ctx.factory() as db:
+        for one, row in zip(who, result["engines"], strict=True):
+            seen = row.get("memory_gb")
+            if one.model_id is not None and row.get("memory_source") == "runtime" and seen:
+                await registry.note_memory(db, one.model_id, float(seen))
+        await db.commit()
+    return result
+
+
 REDO_WAITS_FOR_TONIGHT = "Waiting for the overnight window."
 REDO_QUEUE_BUSY = "the transcription queue is busy with other clips"
 
@@ -858,6 +898,14 @@ register(
     _speech_redone,
     needs_model=False,
     title=lambda job: "Redoing transcripts overnight",
+)
+
+# Not `needs_model`: it runs every engine the install has, one at a time.
+register(
+    "speech_compare",
+    _speech_compared,
+    needs_model=False,
+    title=lambda job: "Comparing speech to text on your corrected clips",
 )
 
 # Later phases' kinds that live in this package are imported here (13.2).
