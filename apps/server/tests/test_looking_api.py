@@ -286,7 +286,11 @@ async def test_a_folder_is_reviewed_through_the_routes_and_every_page_reads_the_
         "night_end": "05:30",
         "paused": False,
     }
-    assert status["settings"] == {"new_tags": True, "stills_per_shot": 3}
+    assert status["settings"] == {
+        "new_tags": True,
+        "stills_per_shot": 3,
+        "skip_same_picture": True,
+    }
     assert status["pending_suggestions"] == 0
 
     preview = await env.preview()
