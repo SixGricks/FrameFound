@@ -29,6 +29,7 @@ import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -39,7 +40,14 @@ from framefound.config import Settings
 # first (see gguf.py's top). llama_release imports nothing of FrameFound's
 # but `native.proc`.
 from framefound.local_models import availability, gguf, llama_release
-from framefound.local_models.files import NEEDS_CODE, FilePlan, read_manifest
+from framefound.local_models.files import (
+    CT2_SUFFIX,
+    CT2_WEIGHTS,
+    NEEDS_CODE,
+    TEXT_NAMES,
+    FilePlan,
+    read_manifest,
+)
 from framefound.local_models.hub import FetchJson, HubError, RepoFile, RepoInfo
 
 # Which memory budget a build fits (schedule.fits).
@@ -846,6 +854,157 @@ class MlxWhisper(MlxVlm):
         return "mlx_whisper_child" in command_line and str(folder) in command_line
 
 
+FASTER_WHISPER_PACKAGE = "faster-whisper"
+# What faster-whisper reads of a repository, beside the licence and readme
+# (its own downloader's list): the weights, their settings, the tokenizer
+# and the vocabulary under either of its two names.
+_CT2_SETTINGS = ("config.json", "tokenizer.json")
+_CT2_VOCABULARY = ("vocabulary.json", "vocabulary.txt")
+_CT2_OPTIONAL = ("preprocessor_config.json",)
+
+
+def _own_version(package: str) -> str | None:
+    """The version of a package in FrameFound's own environment; None when absent."""
+    try:
+        return metadata.version(package)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+class FasterWhisper(MlxWhisper):
+    """faster-whisper: speech to text on the processor (or an NVIDIA card).
+
+    The program is the one FrameFound has always transcribed with, in its
+    own environment: nothing is downloaded to "install" it. Installing
+    records which version that is, so the page says what would run and
+    notices when a FrameFound update changed it. What this kind adds is the
+    model: a CTranslate2 build of Whisper passes the same makers, converters
+    and blocked check as every other model, and is downloaded here instead
+    of by faster-whisper itself on first use.
+    """
+
+    name = "faster-whisper"
+    label = "faster-whisper"
+    summary = (
+        "Writes down speech on the processor (CTranslate2 builds of Whisper). It is part "
+        "of FrameFound. Chosen under Speech to text."
+    )
+    weights: tuple[str, ...] = (CT2_SUFFIX,)
+    needs_uv = False
+    update_note = (
+        "It is the version FrameFound itself runs: only that version can be installed, and "
+        "it changes when FrameFound is updated."
+    )
+    version_hint = "1.2.1"
+    package = FASTER_WHISPER_PACKAGE
+    imports = "faster_whisper"
+    # FrameFound's own Python, and the version of the package in it. Class
+    # attributes so a test can stand in for both.
+    interpreter: str = sys.executable
+
+    def own_version(self) -> str | None:
+        return _own_version(self.package)
+
+    def supported_here(self, system: str, machine: str) -> str | None:
+        return None
+
+    def supports(self, info: RepoInfo, plan: FilePlan) -> Support:
+        takes = ("audio",)
+        variants = self._variants(plan)
+        if info.custom_code:
+            return Support(False, NEEDS_CODE, takes, variants)
+        if not is_speech(info):
+            return Support(False, f"{self.label} runs speech-to-text models only.", takes, ())
+        if not any(file.path == CT2_WEIGHTS for file in plan.weights):
+            return Support(
+                False,
+                f"It has no CTranslate2 weights ({CT2_WEIGHTS}), which is the only kind "
+                f"{self.label} is given.",
+                takes,
+                (),
+            )
+        if info.library != "ctranslate2" and "ctranslate2" not in info.tags:
+            return Support(
+                False,
+                f"Its page does not say it is a CTranslate2 build, so its {CT2_WEIGHTS} is "
+                "not taken to be one.",
+                takes,
+                (),
+            )
+        if not variants:
+            return Support(
+                False,
+                f"It is missing a file {self.label} reads (its settings, its tokenizer or "
+                "its vocabulary). Look for a complete build of the same model.",
+                takes,
+                (),
+            )
+        return Support(
+            True,
+            f"It is a speech-to-text model built for CTranslate2; {self.label} runs those "
+            "on the processor.",
+            takes,
+            variants,
+        )
+
+    def _variants(self, plan: FilePlan) -> tuple[Variant, ...]:
+        """The one build: the weights and exactly the files faster-whisper reads."""
+        kept = {file.path: file for file in plan.keep}
+        weights = kept.get(CT2_WEIGHTS)
+        vocabulary = [kept[name] for name in _CT2_VOCABULARY if name in kept]
+        if weights is None or not vocabulary or any(name not in kept for name in _CT2_SETTINGS):
+            return ()
+        wanted = {CT2_WEIGHTS, *_CT2_SETTINGS, *_CT2_OPTIONAL, *_CT2_VOCABULARY, *TEXT_NAMES}
+        return (
+            Variant(
+                id="",
+                label="The only build",
+                files=tuple(file for file in plan.keep if file.path in wanted),
+                weights_bytes=weights.size,
+            ),
+        )
+
+    def latest(self, fetch: FetchJson) -> str:
+        # Not the package index's newest: the only version that can be used
+        # is the one in FrameFound's own environment.
+        version = self.own_version()
+        try:
+            if version is None:
+                raise ValueError(NOT_A_VERSION)
+            return self.clean_version(version)
+        except ValueError:
+            raise HubError(
+                "bad_answer",
+                f"{self.label} is not part of this install, so speech is not written down "
+                "on the processor here.",
+            ) from None
+
+    def install_steps(self, folder: Path, version: str, uv: str) -> list[list[str]]:
+        # Nothing is fetched. One step so that the check after it runs: it
+        # must print the version asked for, which is how any other version
+        # than FrameFound's own is refused.
+        return [[self.interpreter, "-c", f"import {self.imports}"]]
+
+    def check_step(self, folder: Path) -> list[str]:
+        return [
+            self.interpreter,
+            "-c",
+            f"import {self.imports}; from importlib.metadata import version; "
+            f"print(version('{self.package}'))",
+        ]
+
+    def freeze_step(self, folder: Path, uv: str) -> list[str] | None:
+        return None
+
+    def program(self, folder: Path) -> Path | None:
+        python = Path(self.interpreter)
+        return python if python.is_file() else None
+
+    def owns(self, command_line: str, folder: Path) -> bool:
+        # It runs inside the transcription worker, never as a program of its own.
+        return False
+
+
 # The names of the demo's stand-ins (`fake.DemoKind`, `fake.DemoGgufKind`),
 # which only `kinds()` in demo mode builds. A model row on one of them was
 # made by the demo: its files are a few kilobytes against the gigabytes
@@ -862,8 +1021,8 @@ def kinds(settings: Settings | None = None) -> dict[str, RuntimeKind]:
     """The kinds this install has, in the order they are asked.
 
     The real ones on an install that can run models (MLX-VLM first, so a
-    repository either could run goes to it; MLX Whisper last, for the speech
-    models the other two refuse); the two stand-ins in the demo
+    repository either could run goes to it; then MLX Whisper and
+    faster-whisper, for the speech models the other two refuse); the two stand-ins in the demo
     (one for MLX builds, one for GGUF), and only there; none where models
     cannot run.
     """
@@ -873,6 +1032,7 @@ def kinds(settings: Settings | None = None) -> dict[str, RuntimeKind]:
             MlxVlm.name: MlxVlm(),
             LlamaCpp.name: LlamaCpp(),
             MlxWhisper.name: MlxWhisper(),
+            FasterWhisper.name: FasterWhisper(),
         }
     if mode == "demo":
         # Imported here, and built nowhere else: the stand-ins must not be

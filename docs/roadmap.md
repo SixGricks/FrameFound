@@ -445,8 +445,45 @@ Two things to read the table with:
   MVI_5249, MVI_5248 and MVI_5219, press the button, and copy the table
   into `docs/benchmarks.md`.
 
-**Still to build in Phase 2:** the processor's model as a setting on the
-page, then the phase report.
+### 2026-12-13 — Built: the processor's speech model on the page (phase 2, part 11)
+
+The processor's Whisper size was only in `framefound.env`
+(`FRAMEFOUND_WHISPER_MODEL`), and faster-whisper fetched it itself on
+first use, past the publisher lists. DJ chose the full route: the
+processor's model is a model like any other.
+
+- A new kind, **faster-whisper**, beside MLX-VLM, llama.cpp and MLX
+  Whisper (`local_models/kinds.py`). It takes CTranslate2 builds of
+  Whisper and exactly the files faster-whisper reads.
+- Its program is the faster-whisper in FrameFound's own environment.
+  Installing it under Software fetches nothing: it records the version,
+  and any other version than FrameFound's own is refused.
+- **Model for the processor** under Speech to text. "Built in" is the
+  size in `framefound.env`. The chosen model is given to the processor,
+  to an NVIDIA card, and to the processor when it stands behind the
+  graphics chip. One chosen model is loaded at a time.
+- It is not held to the memory budgets. Those are for the graphics chip,
+  and the processor is what runs when they say no; a model that had to
+  wait for a budget could not be that. Its memory is reported by "Try it
+  on a sample" and by the comparison, as the whole worker's.
+- The comparison lists every installed processor model once, beside the
+  graphics chip's.
+- The format rule changed, narrowly: see the changelog entry "One `.bin`
+  is now downloaded" and `local_models/files.py`.
+- Containers have no AI models page, so there the setting stays in the
+  environment, as every local-model setting does.
+
+- Tested with stand-ins: no real CTranslate2 model was downloaded or
+  loaded, here or on the Mac. Mac check 16: allow `Systran` as a
+  converter, add `Systran/faster-whisper-large-v3`, install faster-whisper
+  under Software, choose it, Try it on a sample, then run the comparison.
+- The header check was written from CTranslate2's own source for the
+  format (version, then the model kind "WhisperSpec"), not tried on a
+  real file. If a real build is refused as "not a CTranslate2 Whisper
+  model", that check is the place to look.
+
+**Still to build in Phase 2:** the phase report, which needs the
+measurements from the Mac.
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

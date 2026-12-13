@@ -47,6 +47,10 @@ test("a model is named as people know it", () => {
     modelText("mlx-whisper/0.4.3/mlx-community/whisper-large-v3-turbo@5555555"),
     "mlx-community/whisper-large-v3-turbo on the graphics chip",
   );
+  assert.equal(
+    modelText("faster-whisper/1.2.1/Systran/faster-whisper-large-v3@7777777"),
+    "Systran/faster-whisper-large-v3 on the processor",
+  );
   assert.equal(modelText("sidecar/srt"), "sidecar/srt");
 });
 

@@ -1404,10 +1404,19 @@ export function speechFacts(test: LocalModelTest, nowMs: number = Date.now()): A
 /** The installed models a speech program runs: what Speech to text may be given. */
 export function speechModels(
   overview: Pick<LocalModelsOverview, "models" | "runtimes">,
+  where: "graphics" | "processor" = "graphics",
 ): LocalModel[] {
   const speech = new Set(overview.runtimes.filter((runtime) => runtime.speech).map((r) => r.name));
-  return overview.models.filter((model) => speech.has(model.runtime) && model.state === "installed");
+  return overview.models.filter(
+    (model) =>
+      speech.has(model.runtime) &&
+      model.state === "installed" &&
+      (model.runtime === PROCESSOR_SPEECH_RUNTIME) === (where === "processor"),
+  );
 }
+
+/** The speech program that runs on the processor; every other runs on the graphics chip. */
+export const PROCESSOR_SPEECH_RUNTIME = "faster-whisper";
 
 /** Is this model run by a speech program (never given a role)? */
 export function isSpeechModel(
@@ -1425,8 +1434,11 @@ export const SPEECH_ON_LABELS: Record<LocalSpeechOn, string> = {
 
 /** What Save would send for Speech to text: only what differs from the server's. */
 export function speechPatch(
-  drafts: { on?: LocalSpeechOn; modelId?: string },
-  settings: Pick<LocalModelsSettings, "speech_on" | "speech_model_id">,
+  drafts: { on?: LocalSpeechOn; modelId?: string; processorId?: string },
+  settings: Pick<
+    LocalModelsSettings,
+    "speech_on" | "speech_model_id" | "speech_processor_model_id"
+  >,
 ): LocalModelsSettingsPatch {
   const patch: LocalModelsSettingsPatch = {};
   if (drafts.on !== undefined && drafts.on !== (settings.speech_on ?? "automatic")) {
@@ -1434,6 +1446,12 @@ export function speechPatch(
   }
   if (drafts.modelId !== undefined && drafts.modelId !== (settings.speech_model_id ?? "")) {
     patch.speech_model_id = drafts.modelId;
+  }
+  if (
+    drafts.processorId !== undefined &&
+    drafts.processorId !== (settings.speech_processor_model_id ?? "")
+  ) {
+    patch.speech_processor_model_id = drafts.processorId;
   }
   return patch;
 }

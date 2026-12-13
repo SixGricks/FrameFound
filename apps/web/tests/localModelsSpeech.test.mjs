@@ -35,6 +35,33 @@ test("only installed models of a speech program are offered", () => {
   assert.equal(isSpeechModel(models[0], runtimes), false);
 });
 
+test("the processor's models and the graphics chip's are offered apart", () => {
+  const both = [...runtimes, { name: "faster-whisper", speech: true }];
+  const models = [
+    { id: "b", runtime: "mlx-whisper", state: "installed" },
+    { id: "d", runtime: "faster-whisper", state: "installed" },
+    { id: "e", runtime: "faster-whisper", state: "downloading" },
+  ];
+  assert.deepEqual(
+    speechModels({ models, runtimes: both }).map((model) => model.id),
+    ["b"],
+  );
+  assert.deepEqual(
+    speechModels({ models, runtimes: both }, "processor").map((model) => model.id),
+    ["d"],
+  );
+  assert.equal(isSpeechModel(models[1], both), true);
+});
+
+test("the processor's model is saved on its own", () => {
+  const settings = { speech_on: "automatic", speech_model_id: "", speech_processor_model_id: "d" };
+  assert.deepEqual(speechPatch({ processorId: "d" }, settings), {});
+  assert.deepEqual(speechPatch({ processorId: "" }, settings), { speech_processor_model_id: "" });
+  assert.deepEqual(speechPatch({ processorId: "f", modelId: "" }, settings), {
+    speech_processor_model_id: "f",
+  });
+});
+
 test("Save sends only what differs from the server's", () => {
   const settings = { speech_on: "automatic", speech_model_id: "" };
   assert.deepEqual(speechPatch({}, settings), {});

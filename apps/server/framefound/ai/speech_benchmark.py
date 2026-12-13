@@ -43,7 +43,7 @@ from framefound.ai import speech_engine, speech_sample
 from framefound.config import Settings
 from framefound.db.models import Asset, Library, LocalModel, Transcript, TranscriptSegment
 from framefound.local_models import availability, registry, schedule
-from framefound.local_models.kinds import MlxWhisper, RuntimeKind
+from framefound.local_models.kinds import FasterWhisper, MlxWhisper, RuntimeKind
 from framefound.local_models.settings_store import load_config
 from framefound.media import glossary
 from framefound.processing import ffmpeg, shots
@@ -258,23 +258,64 @@ async def entrants(
     system: str | None = None,
     machine: str | None = None,
 ) -> list[Entrant]:
-    """Every engine this install can run now: the processor (or, in a
-    container, whatever the install runs), then each installed speech model.
-    One that cannot run now is listed with the reason, not dropped."""
+    """Every engine this install can run now: the processor as it is set
+    (or, in a container, whatever the install runs), then each other
+    installed speech model, on the processor or the graphics chip as its
+    kind has it. One that cannot run now is listed with the reason, not
+    dropped."""
     if availability(settings).mode != "ready":
         choice = await speech_engine.decide(db, settings, now=now)
         return [Entrant(speech_engine.written_by(choice, settings), choice)]
-    processor = speech_engine.Choice("processor", speech_engine.ASKED_PROCESSOR)
-    found = [Entrant(speech_engine.written_by(processor, settings), processor)]
     config = await load_config(db)
+    own, _problem = await speech_engine.processor_model(
+        db, config, settings, known=known, system=system, machine=machine
+    )
+    processor = speech_engine.Choice("processor", speech_engine.ASKED_PROCESSOR, processor=own)
+    found = [
+        Entrant(
+            speech_engine.written_by(processor, settings),
+            processor,
+            model_id=None if own is None else own.id,
+        )
+    ]
     models: Sequence[LocalModel] = (
         await db.scalars(
             select(LocalModel)
-            .where(LocalModel.runtime == MlxWhisper.name, LocalModel.state == registry.INSTALLED)
-            .order_by(LocalModel.repo_id, LocalModel.revision)
+            .where(
+                LocalModel.runtime.in_((MlxWhisper.name, FasterWhisper.name)),
+                LocalModel.state == registry.INSTALLED,
+            )
+            .order_by(LocalModel.runtime.desc(), LocalModel.repo_id, LocalModel.revision)
         )
     ).all()
     for model in models:
+        if model.runtime == FasterWhisper.name:
+            if own is not None and model.id == own.id:
+                continue  # already first in the list, as the processor's own
+            other, why = await speech_engine.processor_model(
+                db,
+                replace(config, speech_processor_model_id=str(model.id)),
+                settings,
+                known=known,
+                system=system,
+                machine=machine,
+            )
+            if other is None:
+                # Only the reason: "until then the processor uses…" is about
+                # ingest, not about a comparison.
+                reason = (why or speech_engine.MODEL_GONE).split(" Until then ")[0]
+                found.append(Entrant(model.repo_id, None, reason, model.id))
+            else:
+                found.append(
+                    Entrant(
+                        other.name,
+                        speech_engine.Choice(
+                            "processor", f"{other.name} on the processor.", processor=other
+                        ),
+                        model_id=model.id,
+                    )
+                )
+            continue
         ready, problem = await speech_engine.chosen_model(
             db,
             replace(config, speech_model_id=str(model.id)),

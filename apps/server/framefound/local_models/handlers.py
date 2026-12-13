@@ -56,7 +56,7 @@ from framefound.local_models.jobs import (
     in_use,
     register,
 )
-from framefound.local_models.kinds import is_demo_runtime
+from framefound.local_models.kinds import FasterWhisper, is_demo_runtime
 from framefound.local_models.settings_store import load_config
 from framefound.storage import stores
 
@@ -315,30 +315,50 @@ async def _speech_tested(
 
     settings = ctx.deps.settings
     config = await load_config(db)
-    found, problem = await speech_engine.chosen_model(
-        db,
-        replace(config, speech_model_id=str(model.id)),
-        settings,
-        known=ctx.deps.kinds,
-        system=ctx.deps.system or None,
-        machine=ctx.deps.machine or None,
-    )
-    if found is None:
-        raise Failed(problem or speech_engine.MODEL_GONE)
-    # The memory budget for the hour, as for any other model's Test: one
-    # that fits only overnight waits for the window.
-    decision = schedule.decide(registry.memory_gb(model), ctx.deps.now(), config.budgets())
-    if decision.why == "window":
-        raise NotNow("window", decision.message, decision.not_before)
-    if not decision.run:
-        raise NotNow("never_fits", decision.message)
-    choice = speech_engine.Choice("mlx", f"A test of {_name(job)} on the graphics chip.", found)
+    known = ctx.deps.kinds
+    system, machine = ctx.deps.system or None, ctx.deps.machine or None
+    if model.runtime == FasterWhisper.name:
+        # The processor's kind of model: no graphics chip, so no budget to
+        # wait for. What it held is the whole worker's memory, which says
+        # nothing about the model alone and is not recorded as its own.
+        found, problem = await speech_engine.processor_model(
+            db,
+            replace(config, speech_processor_model_id=str(model.id)),
+            settings,
+            known=known,
+            system=system,
+            machine=machine,
+        )
+        if found is None:
+            raise Failed((problem or speech_engine.MODEL_GONE).split(" Until then ")[0])
+        choice = speech_engine.Choice(
+            "processor", f"A test of {_name(job)} on the processor.", processor=found
+        )
+    else:
+        found, problem = await speech_engine.chosen_model(
+            db,
+            replace(config, speech_model_id=str(model.id)),
+            settings,
+            known=known,
+            system=system,
+            machine=machine,
+        )
+        if found is None:
+            raise Failed(problem or speech_engine.MODEL_GONE)
+        # The memory budget for the hour, as for any other model's Test: one
+        # that fits only overnight waits for the window.
+        decision = schedule.decide(registry.memory_gb(model), ctx.deps.now(), config.budgets())
+        if decision.why == "window":
+            raise NotNow("window", decision.message, decision.not_before)
+        if not decision.run:
+            raise NotNow("never_fits", decision.message)
+        choice = speech_engine.Choice("mlx", f"A test of {_name(job)} on the graphics chip.", found)
     try:
         result = await speech_sample.run(db, settings, choice, _asset_id(job.payload))
     except speech_sample.SampleFailed as err:
         raise Failed(str(err)) from None
     seen = result.get("memory_gb")
-    if isinstance(seen, float) and seen > 0:
+    if isinstance(seen, float) and seen > 0 and result.get("memory_source") == "runtime":
         await registry.note_memory(db, model.id, seen)
     await registry.note_loaded(db, model.id, model.runtime, found.runtime_version)
     await db.execute(

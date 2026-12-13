@@ -141,8 +141,18 @@ class FasterWhisperProvider:
     """Local CTranslate2-based Whisper. Model weights download on first use
     into the models volume; int8 on CPU, float16 on CUDA."""
 
-    def __init__(self, model_size: str, device: str, download_root: str | None = None) -> None:
+    def __init__(
+        self,
+        model_size: str,
+        device: str,
+        download_root: str | None = None,
+        name: str | None = None,
+    ) -> None:
+        # A size faster-whisper knows by name ("small"), which it downloads
+        # itself on first use; or the folder of a model downloaded through
+        # the AI models page, with `name` as what a transcript records.
         self._model_size = model_size
+        self._name = name or f"faster-whisper/{model_size}"
         self._device = device
         self._download_root = download_root or models_dir()
         self._model: object | None = None
@@ -219,7 +229,7 @@ class FasterWhisperProvider:
             language=info.language,
             language_probability=float(info.language_probability),
             duration_s=float(info.duration),
-            model_name=f"faster-whisper/{self._model_size}",
+            model_name=self._name,
             segments=segments,
         )
 
@@ -427,6 +437,22 @@ def processor_provider() -> TranscriptionProvider:
     if _processor is None:
         _processor = FasterWhisperProvider(get_settings().whisper_model, "cpu")
     return _processor
+
+
+# The model chosen on the AI models page for the processor, as loaded: one
+# at a time. Choosing another lets go of this one, so two sets of weights
+# are never held for the same job.
+_chosen: tuple[tuple[str, str, str], TranscriptionProvider] | None = None
+
+
+def chosen_provider(folder: Path, name: str, device: str = "cpu") -> TranscriptionProvider:
+    """faster-whisper on the model in `folder` (downloaded through the AI
+    models page), recording `name` on what it writes. Cached, one at a time."""
+    global _chosen
+    key = (str(folder), name, device)
+    if _chosen is None or _chosen[0] != key:
+        _chosen = (key, FasterWhisperProvider(str(folder), device, name=name))
+    return _chosen[1]
 
 
 def get_transcription_provider() -> TranscriptionProvider:

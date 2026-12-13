@@ -44,6 +44,17 @@ from framefound.local_models.hub import RepoFile
 
 # Formats that hold numbers and nothing else.
 WEIGHTS = (".safetensors", ".gguf")
+# CTranslate2's weights: the one file `model.bin` at a repository's top,
+# which is what faster-whisper reads. The format is CTranslate2's own (a
+# version, the model's kind, then named arrays of numbers), not a pickle,
+# and is read by CTranslate2's own reader. Every other `.bin` stays refused:
+# the name alone proves nothing, so the file that arrives is also checked by
+# how it begins (`looks_like_ct2_whisper`).
+CT2_WEIGHTS = "model.bin"
+CT2_SUFFIX = ".bin"
+_CT2_KIND = b"WhisperSpec\x00"
+# The format's version has gone from 1 to 6 in its whole life.
+_CT2_NEWEST = 64
 # Formats that can carry program code (most are Python pickles underneath),
 # or that no runtime here reads. Never downloaded.
 PICKLE_ERA = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt", ".npz", ".h5", ".msgpack", ".onnx")
@@ -166,7 +177,7 @@ def plan_files(files: Sequence[RepoFile]) -> FilePlan:
 
     for file in files:
         suffix = _suffix(file.path)
-        is_weights = suffix in WEIGHTS
+        is_weights = suffix in WEIGHTS or file.path == CT2_WEIGHTS
         saw_weights = saw_weights or is_weights
         wanted = is_weights or suffix in DATA_SUFFIXES or file.path in TEXT_NAMES
 
@@ -202,7 +213,7 @@ def plan_files(files: Sequence[RepoFile]) -> FilePlan:
             keep.append(file)
 
     keep.sort(key=lambda file: (file.size, file.path))
-    weights = [file for file in keep if _suffix(file.path) in WEIGHTS]
+    weights = [file for file in keep if _suffix(file.path) in WEIGHTS or file.path == CT2_WEIGHTS]
 
     if not saw_weights:
         if older:
@@ -252,7 +263,9 @@ def plan_files(files: Sequence[RepoFile]) -> FilePlan:
         weights_bytes=sum(file.size for file in weights),
         total_bytes=sum(file.size for file in keep),
         suffixes=tuple(
-            suffix for suffix in WEIGHTS if any(_suffix(file.path) == suffix for file in weights)
+            suffix
+            for suffix in (*WEIGHTS, CT2_SUFFIX)
+            if any(_suffix(file.path) == suffix for file in weights)
         ),
     )
 
@@ -340,6 +353,10 @@ def check_file(path: Path, file: RepoFile) -> str | None:
         # and llama.cpp would only fail on it at the first Test.
         if not gguf.looks_like_gguf(path):
             return f"{file.path} is not a GGUF file, so it was thrown away."
+    if file.path == CT2_WEIGHTS and not looks_like_ct2_whisper(path):
+        # The only `.bin` ever kept. One that is not CTranslate2's format is
+        # whatever else goes by that name, which is usually a pickle.
+        return f"{file.path} is not a CTranslate2 Whisper model, so it was thrown away."
     if file.sha256 is not None:
         matches = sha256_of(path) == file.sha256
     elif file.blob_id is not None:
@@ -352,6 +369,22 @@ def check_file(path: Path, file: RepoFile) -> str | None:
             "so it was thrown away."
         )
     return None
+
+
+def looks_like_ct2_whisper(path: Path) -> bool:
+    """Does the file begin as CTranslate2 writes a Whisper model?
+
+    Four bytes of format version, two of length, then the model's kind
+    ("WhisperSpec") and a zero. A pickle begins 0x80, a zip archive "PK":
+    neither can pass. Reads eighteen bytes; `OSError` is left to rise.
+    """
+    with path.open("rb") as handle:
+        head = handle.read(6 + len(_CT2_KIND))
+    if len(head) != 6 + len(_CT2_KIND):
+        return False
+    version = int.from_bytes(head[:4], "little")
+    length = int.from_bytes(head[4:6], "little")
+    return 1 <= version <= _CT2_NEWEST and length == len(_CT2_KIND) and head[6:] == _CT2_KIND
 
 
 def read_manifest(folder: Path) -> Manifest | None:

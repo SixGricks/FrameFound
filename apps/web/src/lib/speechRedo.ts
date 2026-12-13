@@ -21,7 +21,13 @@ export function lengthText(seconds: number): string {
 export function modelText(writtenBy: string): string {
   const [engine, ...rest] = writtenBy.split("/");
   const name = rest.join("/").replace(/@[0-9a-f]+$/, "");
-  if (engine === "faster-whisper") return `Whisper ${name} on the processor`;
+  if (engine === "faster-whisper") {
+    // faster-whisper/<size> for the model FrameFound came with;
+    // faster-whisper/<version>/<publisher>/<model> for one from the page.
+    const parts = name.split("/");
+    if (parts.length >= 3) return `${parts.slice(1).join("/")} on the processor`;
+    return `Whisper ${name} on the processor`;
+  }
   if (engine === "mlx-whisper") {
     // mlx-whisper/<version>/<publisher>/<model>
     return `${name.split("/").slice(1).join("/")} on the graphics chip`;

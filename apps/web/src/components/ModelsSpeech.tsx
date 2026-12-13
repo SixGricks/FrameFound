@@ -1,7 +1,7 @@
 "use client";
 
-// Speech to text: where it runs and, on a Mac, which model the graphics chip
-// is given. Two settings and one button. The sentence under them is the
+// Speech to text: where it runs, which model the graphics chip is given and
+// which the processor is. Three settings and one button. The sentence under them is the
 // server's: which engine the next file would get, and why — a model too big
 // for the daytime budget, local AI paused, no model chosen. "Try it on a
 // sample" has that engine listen to the first minute of the newest clip
@@ -25,6 +25,8 @@ import {
   type ModelsAct,
 } from "@/lib/localModels";
 
+import { modelText } from "@/lib/speechRedo";
+
 type Note = { tone: "alert" | "status"; text: string };
 
 const ON: LocalSpeechOn[] = ["automatic", "processor", "graphics"];
@@ -39,9 +41,15 @@ export default function ModelsSpeech({
   busy: boolean;
 }) {
   const { settings, speech } = overview;
-  const [drafts, setDrafts] = useState<{ on?: LocalSpeechOn; modelId?: string }>({});
+  const [drafts, setDrafts] = useState<{
+    on?: LocalSpeechOn;
+    modelId?: string;
+    processorId?: string;
+  }>({});
   const [note, setNote] = useState<Note | null>(null);
   const models = speechModels(overview);
+  const processorModels = speechModels(overview, "processor");
+  const processorId = drafts.processorId ?? settings.speech_processor_model_id ?? "";
   const on = drafts.on ?? settings.speech_on ?? "automatic";
   const modelId = drafts.modelId ?? settings.speech_model_id ?? "";
   const patch = speechPatch(drafts, settings);
@@ -127,16 +135,52 @@ export default function ModelsSpeech({
             ))}
           </select>
         </label>
+        <label className="field">
+          Model for the processor
+          <select
+            className="input"
+            value={processorId}
+            disabled={!overview.can_manage}
+            onChange={(event) => {
+              setDrafts((before) => ({ ...before, processorId: event.target.value }));
+              setNote(null);
+            }}
+          >
+            <option value="">Built in</option>
+            {processorModels.map((model) => (
+              <option key={model.id} value={model.id}>
+                {rowName(model)}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
       {models.length === 0 && (
         <p className="faint" style={{ margin: "8px 0 0", fontSize: "0.84rem" }}>
-          No speech-to-text model is installed yet. Add one under Add a model (an MLX build of
-          Whisper) and install MLX Whisper under Software.
+          No speech-to-text model for the graphics chip is installed yet. Add one under Add a
+          model (an MLX build of Whisper) and install MLX Whisper under Software.
+        </p>
+      )}
+      {processorModels.length === 0 && (
+        <p className="faint" style={{ margin: "8px 0 0", fontSize: "0.84rem" }}>
+          The processor uses the model FrameFound came with. To give it another, add a
+          CTranslate2 build of Whisper under Add a model and install faster-whisper under
+          Software.
         </p>
       )}
       {speech && (
         <p style={{ margin: "12px 0 0" }}>
           <strong>Now:</strong> {speech.reason}
+        </p>
+      )}
+      {speech?.processor && (
+        <p className="faint" style={{ margin: "6px 0 0", fontSize: "0.84rem" }}>
+          On the processor: {modelText(speech.processor)}.
+        </p>
+      )}
+      {speech?.processor_problem && (
+        <p role="alert" style={{ margin: "6px 0 0", color: "var(--ember)" }}>
+          {speech.processor_problem}
         </p>
       )}
       {overview.can_manage && (

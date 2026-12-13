@@ -1724,6 +1724,8 @@ export interface LocalModelsSettings {
   speech_on?: LocalSpeechOn;
   /** The MLX Whisper model the graphics chip is given; null for none. */
   speech_model_id?: string | null;
+  /** The faster-whisper model the processor is given; null for the built-in size. */
+  speech_processor_model_id?: string | null;
 }
 
 export type LocalSpeechOn = "automatic" | "processor" | "graphics";
@@ -1732,6 +1734,10 @@ export type LocalSpeechOn = "automatic" | "processor" | "graphics";
 export interface LocalSpeechStatus {
   engine: "processor" | "cuda" | "mlx";
   reason: string;
+  /** What the processor would write with: its chosen model, or the built-in size. */
+  processor?: string;
+  /** Why the model chosen for the processor is not the one in use. */
+  processor_problem?: string | null;
   /** The newest "Try it on a sample". */
   test: LocalModelTest | null;
   /** The newest "Redo transcripts" run, and what it ended with. */
@@ -1959,6 +1965,7 @@ export interface LocalModelsSettingsPatch {
   speech_on?: LocalSpeechOn | null;
   /** A model's id; "" for none. */
   speech_model_id?: string | null;
+  speech_processor_model_id?: string | null;
 }
 
 export interface LocalModelsSettingsSaved {
