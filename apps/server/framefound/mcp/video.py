@@ -896,6 +896,7 @@ def register(server: MCPServer) -> None:
         parent: str | None = None,
         output_path: str | None = None,
         return_xml: bool = False,
+        snap_to_speech: bool = False,
     ) -> CallToolResult:
         """Lay clips end to end into an FCP7 XML sequence that Premiere Pro
         and DaVinci Resolve open as a timeline (Final Cut Pro 10/11 cannot:
@@ -933,6 +934,13 @@ def register(server: MCPServer) -> None:
         otherwise); the answer says how many pieces and by how much. It is
         an ordinary clip volume the editor can change.
 
+        `snap_to_speech: true` moves each in or out point that is within
+        0.6 s of the start or end of a line of speech into the gap beside
+        that line (a few frames before its first sound, a little after its
+        last), so a bite cut at a transcript's times does not clip a word.
+        Points further from any line stay as given; the answer counts the
+        ones moved. Off unless asked for.
+
         `parent` is the id of a cut this one revises: the new cut is kept
         beside it as the next version and neither is replaced. A local
         draft's id is in the review request about it (recent_cuts does not
@@ -962,6 +970,7 @@ def register(server: MCPServer) -> None:
                     created_by=who.user_id,
                     by=who.token_name,
                     parent=parent,
+                    snap_to_speech=snap_to_speech,
                 )
             except roughcut.CutError as exc:
                 raise ToolError(str(exc)) from exc

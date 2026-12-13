@@ -29,6 +29,7 @@ from itertools import pairwise
 from pathlib import PurePosixPath
 from typing import Literal
 
+from framefound.media.cutpoints import cut_points
 from framefound.nle.fcp7 import Clip, Cut, Marker, build_project, picture_end_s
 
 Order = Literal["rank", "captured"]
@@ -79,6 +80,12 @@ class Segment:
     start_s: float
     end_s: float
     text: str
+    # Where to cut into and out of the line, in the gaps either side of it
+    # (media/cutpoints.py); None where that has not been worked out.
+    cut_in_s: float | None = None
+    cut_out_s: float | None = None
+    # Each word's (start, end) in seconds, when the transcript kept them.
+    words: Sequence[tuple[float, float]] | None = None
 
 
 @dataclass
@@ -173,12 +180,15 @@ def sentences(segments: list[Segment]) -> list[Segment]:
     Your crew kept on going."). A moment in the second sentence was given
     the whole segment, and so started with the first.
 
-    Segments carry no word times yet, so a sentence is given the share of
-    its segment's time that its share of the characters comes to. At
-    speaking pace that is right to a few tenths of a second, which the
-    handles cover. When transcripts keep word timestamps this is the one
-    place to use them: give each sentence its first word's start and its
-    last word's end, and nothing else in this module changes.
+    Where the segment kept its word times, and has as many as its text
+    has words, a sentence runs from the gap before its first word to the
+    gap after its last (`cut_points`). Where it did not (an older
+    transcript, a subtitle file, a text the glossary changed the word
+    count of), a sentence is given the share of its segment's time that
+    its share of the characters comes to. At speaking pace that is right
+    to a few tenths of a second, which the handles cover.
+
+    The segment's own cut points stay with its first and last sentence.
     """
     pieces: list[Segment] = []
     for segment in segments:
@@ -188,13 +198,43 @@ def sentences(segments: list[Segment]) -> list[Segment]:
             pieces.append(segment)
             continue
         length_s = segment.end_s - segment.start_s
+        offsets = [*starts, len(text)]
+        said = [text[offsets[n] : offsets[n + 1]].strip() for n in range(len(starts))]
+        timed = segment.words or ()
+        counts = [len(words.split()) for words in said]
+        last = len(said) - 1
+        if timed and sum(counts) == len(timed) and all(counts):
+            at = 0
+            for position, (words, count) in enumerate(zip(said, counts, strict=True)):
+                mine = timed[at : at + count]
+                before = timed[at - 1][1] if at else None
+                after = timed[at + count][0] if at + count < len(timed) else None
+                in_s, out_s = cut_points(mine[0][0], mine[-1][1], before, after)
+                pieces.append(
+                    Segment(
+                        segment.start_s if position == 0 else in_s,
+                        segment.end_s if position == last else out_s,
+                        words,
+                        segment.cut_in_s if position == 0 else None,
+                        segment.cut_out_s if position == last else None,
+                        mine,
+                    )
+                )
+                at += count
+            continue
         # To the millisecond, which is as fine as the transcript itself is.
         edges = [round(segment.start_s + length_s * at / len(text), 3) for at in starts]
         edges.append(segment.end_s)
-        offsets = [*starts, len(text)]
-        for position in range(len(starts)):
-            words = text[offsets[position] : offsets[position + 1]].strip()
-            pieces.append(Segment(edges[position], edges[position + 1], words))
+        for position, words in enumerate(said):
+            pieces.append(
+                Segment(
+                    edges[position],
+                    edges[position + 1],
+                    words,
+                    segment.cut_in_s if position == 0 else None,
+                    segment.cut_out_s if position == last else None,
+                )
+            )
     return pieces
 
 
@@ -351,6 +391,14 @@ def speech_span(
             # it was chosen for.
             start = min(max(at_s - max_s / 2, start), end - max_s)
         end = start + max_s
+    # An end that is still a line's own end moves to that line's cut point:
+    # into the gap beside it, not onto the first or last sound. An end the
+    # cap made is in the middle of a breath and stays where the cap put it.
+    opening, closing = segments[first], segments[last]
+    if start == opening.start_s and opening.cut_in_s is not None and opening.cut_in_s < end:
+        start = opening.cut_in_s
+    if end == closing.end_s and closing.cut_out_s is not None and closing.cut_out_s > start:
+        end = closing.cut_out_s
     text = " ".join(s.text.strip() for s in segments[first : last + 1] if s.text.strip())
     return start, end, text
 

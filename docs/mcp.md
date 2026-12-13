@@ -213,7 +213,10 @@ put a clip level on each piece that is mostly speech, bringing it to the
 library's dialogue level (-22 LUFS unless the library says otherwise, off
 when it has none), and say so in the answer: "Dialogue levelled to -22 LUFS
 on 5 of 9 pieces (-4.5 to +3 dB)". It is a clip volume the editor can
-change; b-roll and photos get none.
+change; b-roll and photos get none. `build_rough_cut` takes
+`snap_to_speech: true` to move in and out points that are within 0.6 s of
+a line of speech into the gap beside it (the answer counts the ones
+moved); `build_selects` cuts spoken selects there already.
 [How big the answers are](#how-big-the-answers-are) has the sizes. The web
 UI and the panels are unchanged — they use the REST API.
 
