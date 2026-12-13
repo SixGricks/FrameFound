@@ -13,11 +13,19 @@ import FacesInPhoto from "@/components/FacesInPhoto";
 import LookNote from "@/components/LookNote";
 import ShotList from "@/components/ShotList";
 import TagEditor from "@/components/TagEditor";
+import TranscriptCorrect from "@/components/TranscriptCorrect";
 import Thumb from "@/components/Thumb";
 import { setChatContext } from "@/lib/chatContext";
 import { copyText } from "@/lib/clipboard";
 import { draftFolderHref } from "@/lib/cuts";
 import { usePageTitle } from "@/lib/hooks";
+import {
+  CORRECT_HELP,
+  REDO_CORRECTED,
+  REDO_QUEUED,
+  correctedNote,
+  savedText,
+} from "@/lib/transcriptCorrect";
 import {
   ApiError,
   api,
@@ -92,6 +100,11 @@ function DetailPage() {
   const [heardFor, setHeardFor] = useState<string | null>(null);
   const [activeCue, setActiveCue] = useState(-1);
   const [notice, setNotice] = useState<string | null>(null);
+  // Correcting the transcript by hand: the clip it is being done for (the
+  // page is reused for the next clip), and how many lines were saved.
+  const [correcting, setCorrecting] = useState<string | null>(null);
+  const [linesSaved, setLinesSaved] = useState(0);
+  const [transcriptNote, setTranscriptNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Why the player gave up, kept with the clip it is about (see playable.ts).
   // Until it was here the page showed the poster and live-looking controls
@@ -227,6 +240,20 @@ function DetailPage() {
     const copied = await copyText(asset.relative_path);
     setNotice(copied ? "Path copied" : "Couldn't copy — select the path and copy it by hand");
     setTimeout(() => setNotice(null), 2200);
+  }
+
+  async function listenAgain() {
+    if (!transcript) return;
+    const corrected = Boolean(transcript.corrected_at);
+    if (corrected && !window.confirm(REDO_CORRECTED)) return;
+    try {
+      await api.redoTranscript(assetId, corrected);
+      setTranscriptNote(REDO_QUEUED);
+    } catch (err) {
+      setTranscriptNote(
+        err instanceof Error ? err.message : "Listening again could not be queued.",
+      );
+    }
   }
 
   async function reprocess() {
@@ -434,6 +461,7 @@ function DetailPage() {
                   {transcript.segment_count} cues ·{" "}
                   {transcript.language && `${transcript.language} · `}
                   {transcript.model_name}
+                  {correctedNote(transcript) && ` · ${correctedNote(transcript)}`}
                   {transcript.segment_count > 0 && (
                     <>
                       {" · "}
@@ -455,22 +483,72 @@ function DetailPage() {
                   {TRANSCRIPT_NOTES[asset.transcript_state] ?? TRANSCRIPT_NOTES.no_speech}
                 </p>
               )}
-              <div className="transcript">
-                {transcript.segments.map((seg, index) => (
+              {transcript.segment_count > 0 && (
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 10,
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    margin: "0 0 10px",
+                  }}
+                >
                   <button
-                    key={`${seg.start_ms}-${index}`}
-                    ref={(el) => {
-                      cueRefs.current[index] = el;
+                    type="button"
+                    className="btn"
+                    aria-pressed={correcting === assetId}
+                    onClick={() => {
+                      setCorrecting(correcting === assetId ? null : assetId);
+                      setLinesSaved(0);
+                      setTranscriptNote(null);
                     }}
-                    className="cue"
-                    data-active={index === activeCue}
-                    onClick={() => seek(seg.start_ms / 1000)}
                   >
-                    <time>{timecode(seg.start_ms)}</time>
-                    <span>{seg.text}</span>
+                    {correcting === assetId ? "Done correcting" : "Correct"}
                   </button>
-                ))}
-              </div>
+                  <button type="button" className="btn" onClick={listenAgain}>
+                    Listen again
+                  </button>
+                  <span className="faint" role="status" style={{ fontSize: "0.84rem" }}>
+                    {transcriptNote ??
+                      (correcting === assetId ? savedText(linesSaved) || CORRECT_HELP : "")}
+                  </span>
+                </div>
+              )}
+              {correcting === assetId ? (
+                <TranscriptCorrect
+                  assetId={assetId}
+                  segments={transcript.segments}
+                  activeCue={activeCue}
+                  onSeek={seek}
+                  onSaved={(index, saved) => {
+                    setLinesSaved((count) => count + 1);
+                    setTranscript((was) =>
+                      was && {
+                        ...was,
+                        corrected_at: was.corrected_at ?? new Date().toISOString(),
+                        segments: was.segments.map((seg, at) => (at === index ? saved : seg)),
+                      },
+                    );
+                  }}
+                />
+              ) : (
+                <div className="transcript">
+                  {transcript.segments.map((seg, index) => (
+                    <button
+                      key={`${seg.start_ms}-${index}`}
+                      ref={(el) => {
+                        cueRefs.current[index] = el;
+                      }}
+                      className="cue"
+                      data-active={index === activeCue}
+                      onClick={() => seek(seg.start_ms / 1000)}
+                    >
+                      <time>{timecode(seg.start_ms)}</time>
+                      <span>{seg.text}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </section>
           )}
           {!transcript && TRANSCRIPT_NOTES[asset.transcript_state] && (

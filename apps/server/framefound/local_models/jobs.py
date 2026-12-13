@@ -218,6 +218,12 @@ def _held_by_request(job: LocalAiJob, now: datetime) -> bool:
 # --- asking for work, and looking at it --------------------------------------------
 
 
+# Work the operator asked for on the AI models page (an install, a download,
+# giving a model a role, a comparison): ahead of a folder review (5), which
+# may run for days, and behind a test somebody is watching (0).
+PRIORITY_ASKED = 3
+
+
 async def create(
     db: AsyncSession,
     kind: str,

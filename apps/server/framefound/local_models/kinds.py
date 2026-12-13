@@ -798,6 +798,10 @@ def is_speech(info: RepoInfo) -> bool:
     return info.pipeline == SPEECH_PIPELINE or "whisper" in {tag.casefold() for tag in info.tags}
 
 
+# The one file of weights MLX Whisper opens (its `load_models`).
+MLX_WHISPER_WEIGHTS = "weights.safetensors"
+
+
 class MlxWhisper(MlxVlm):
     """MLX Whisper: speech to text on the Apple graphics chip.
 
@@ -830,8 +834,9 @@ class MlxWhisper(MlxVlm):
         if not variants:
             return Support(
                 False,
-                f"It has no safetensors weights, which is the only kind {self.label} is given. "
-                "Look for a newer build of the same model.",
+                f"It has no {MLX_WHISPER_WEIGHTS} beside its config.json, which is what "
+                f"{self.label} opens. A build with its weights under another name is for "
+                "another program; look for another build of the same model.",
                 takes,
                 (),
             )
@@ -846,6 +851,19 @@ class MlxWhisper(MlxVlm):
         return Support(
             True, f"It is a speech-to-text model; {self.label} runs those.", takes, variants
         )
+
+    def _variants(self, plan: FilePlan) -> tuple[Variant, ...]:
+        """The one build, when it is laid out as MLX Whisper reads it.
+
+        MLX Whisper opens `weights.safetensors` beside `config.json` and
+        nothing else. A build with its weights under another name (the
+        `model.safetensors` of mlx-audio's layout) downloads, passes every
+        other check and then fails to load, as one did on the Mac mini.
+        """
+        kept = {file.path for file in plan.keep}
+        if MLX_WHISPER_WEIGHTS not in kept or "config.json" not in kept:
+            return ()
+        return super()._variants(plan)
 
     def serve(
         self, folder: Path, model_dir: Path, variant: str, port: int, key: str, scratch: Path

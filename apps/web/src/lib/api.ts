@@ -226,11 +226,15 @@ export interface Page<T> {
 }
 
 export interface TranscriptSegment {
+  /** Absent on a server from before lines could be corrected. */
+  id?: string;
   start_ms: number;
   end_ms: number;
   text: string;
   speaker: string | null;
   confidence: number | null;
+  /** What the recogniser wrote, when the line has been changed since. */
+  heard?: string | null;
 }
 
 export interface Transcript {
@@ -240,6 +244,10 @@ export interface Transcript {
   processed_at: string;
   segment_count: number;
   segments: TranscriptSegment[];
+  /** When somebody last corrected the words by hand. */
+  corrected_at?: string | null;
+  /** Corrections from before the transcript was made again are kept. */
+  reference_kept?: boolean;
 }
 
 export interface DuplicateMember {
@@ -1781,6 +1789,14 @@ export interface SpeechCompareEngine {
   memory_gb?: number | null;
   memory_source?: "runtime" | "process" | null;
   misses?: { wanted: string; written: string; count: number }[];
+}
+
+/** One clip of the newest comparison: your words, and each engine's. */
+export interface SpeechCompareHeard {
+  asset_id: string;
+  filename: string;
+  reference: string;
+  engines: { name: string; heard: string }[];
 }
 
 export interface SpeechCompareResult {
@@ -3428,6 +3444,18 @@ export const api = {
   asset: (id: string) => request<AssetDetail>(`/assets/${id}`),
   transcript: (id: string) => request<Transcript>(`/assets/${id}/transcript`),
   reprocess: (id: string) => request<unknown>(`/assets/${id}/reprocess`, { method: "POST" }),
+  rewriteLine: (id: string, segmentId: string, text: string) =>
+    request<TranscriptSegment>(`/assets/${id}/transcript/segments/${segmentId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }),
+  redoTranscript: (id: string, includeCorrected: boolean) =>
+    request<unknown>(`/assets/${id}/transcript/redo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ include_corrected: includeCorrected }),
+    }),
 
   search: (q: string, libraryId?: string, mediaType?: MediaType) =>
     request<SearchResponse>(
@@ -3995,6 +4023,8 @@ export const api = {
       }),
     }),
   speechComparePreview: () => request<SpeechComparePreview>("/local-models/speech/compare"),
+  speechCompareHeard: () =>
+    request<SpeechCompareHeard[]>("/local-models/speech/compare/heard"),
   compareSpeech: () =>
     request<LocalModelJob>("/local-models/speech/compare", { method: "POST" }),
   setModelPublishers: (patch: LocalModelsPublishersPatch) =>

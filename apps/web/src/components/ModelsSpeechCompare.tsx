@@ -11,6 +11,7 @@ import {
   ApiError,
   api,
   type LocalModelsOverview,
+  type SpeechCompareHeard,
   type SpeechComparePreview,
 } from "@/lib/api";
 import type { ModelsAct } from "@/lib/localModels";
@@ -41,6 +42,8 @@ export default function ModelsSpeechCompare({
   const [problem, setProblem] = useState<string | null>(null);
   const [looking, setLooking] = useState(false);
   const [copied, setCopied] = useState(false);
+  // What each engine wrote, asked for only when somebody wants to read it.
+  const [heard, setHeard] = useState<SpeechCompareHeard[] | null>(null);
   const job = overview.speech?.compare ?? null;
   const result = overview.speech?.compare_result ?? null;
   const active = compareActive(job);
@@ -91,6 +94,19 @@ export default function ModelsSpeechCompare({
       () => api.cancelModelJob(job.id),
       "The comparison was cancelled.",
     );
+  }
+
+  async function readHeard() {
+    setProblem(null);
+    try {
+      setHeard(await api.speechCompareHeard());
+    } catch (err) {
+      setProblem(
+        err instanceof ApiError
+          ? err.message
+          : "What the engines wrote could not be read.",
+      );
+    }
   }
 
   async function copy() {
@@ -244,7 +260,35 @@ export default function ModelsSpeechCompare({
             <button type="button" className="btn" onClick={copy}>
               {copied ? "Copied" : "Copy the table"}
             </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => (heard ? setHeard(null) : readHeard())}
+            >
+              {heard ? "Hide what each engine wrote" : "Read what each engine wrote"}
+            </button>
           </div>
+          {heard && heard.length === 0 && (
+            <p className="faint" style={{ margin: "8px 0 0", fontSize: "0.84rem" }}>
+              This comparison was made before the words were kept. Run it again to
+              read them.
+            </p>
+          )}
+          {heard?.map((clip) => (
+            <details key={clip.asset_id} style={{ marginTop: 10 }}>
+              <summary>{clip.filename}</summary>
+              <p style={{ margin: "8px 0 0", fontSize: "0.88rem" }}>
+                <strong>Your words: </strong>
+                {clip.reference}
+              </p>
+              {clip.engines.map((engine) => (
+                <p key={engine.name} style={{ margin: "8px 0 0", fontSize: "0.88rem" }}>
+                  <strong>{modelText(engine.name)}: </strong>
+                  {engine.heard || "(nothing)"}
+                </p>
+              ))}
+            </details>
+          ))}
         </div>
       )}
     </div>

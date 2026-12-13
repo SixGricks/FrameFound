@@ -119,6 +119,39 @@ COULD_NOT_READ = (
 
 Status = Literal["blocked", "maker", "converter", "unknown"]
 
+# Whisper builds whose pages do not say what they were made from, and what
+# that is. A converter's build with no base is refused (rule 6), and on the
+# Mac mini that refused every build MLX Whisper and faster-whisper can load:
+# the pages of these two publishers' Whisper conversions leave the field
+# empty. The base named here is read and judged like one the page named, so
+# the maker must still be approved and a blocked publisher still wins. Only
+# these names, only when the page names nothing, and the check says so.
+_WHISPER_SIZES = (
+    "tiny",
+    "tiny.en",
+    "base",
+    "base.en",
+    "small",
+    "small.en",
+    "medium",
+    "medium.en",
+    "large-v1",
+    "large-v2",
+    "large-v3",
+    "large-v3-turbo",
+)
+KNOWN_BUILDS: dict[str, str] = {
+    **{f"systran/faster-whisper-{size}": f"openai/whisper-{size}" for size in _WHISPER_SIZES},
+    **{f"mlx-community/whisper-{size}-mlx": f"openai/whisper-{size}" for size in _WHISPER_SIZES},
+    "mlx-community/whisper-large-v3-turbo": "openai/whisper-large-v3-turbo",
+    "mlx-community/whisper-turbo": "openai/whisper-large-v3-turbo",
+}
+
+
+def known_base(repo_id: str) -> str | None:
+    """What a build in `KNOWN_BUILDS` was made from; None for any other."""
+    return KNOWN_BUILDS.get(repo_id.casefold())
+
 
 @dataclass(frozen=True)
 class PublisherLists:

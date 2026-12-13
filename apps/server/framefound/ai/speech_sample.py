@@ -3,8 +3,9 @@
 Two buttons end here. A speech model's own Test runs that model on the
 graphics chip whatever the settings say; "Try it on a sample" under Speech
 to text runs whichever engine the settings would give the next file. Both
-listen to the first minute of the newest clip that has sound and a proxy on
-this machine, and both write nothing to the catalogue.
+listen to the first minute of the newest clip somebody speaks in (failing
+that, the newest with sound) whose proxy is on this machine, and both write
+nothing to the catalogue.
 """
 
 import asyncio
@@ -22,12 +23,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.ai import speech_engine, transcription
 from framefound.config import Settings
-from framefound.db.models import Asset, catalogued
+from framefound.db.models import Asset, Transcript, catalogued
 from framefound.processing import ffmpeg, shots
 
 SAMPLE_S = 60
 TONE_S = 10
 NEWEST = "The first minute of the newest clip with sound"
+SPOKEN = "The first minute of the newest clip with speech in it"
+# A clip counts as having speech when its transcript has this many lines:
+# a few words over music is not something to judge an engine by.
+_SPOKEN_LINES = 8
 CHOSEN = "The first minute of the clip you chose"
 TONE = "A ten-second tone FrameFound made (no clip with sound has a proxy on this machine yet)"
 NO_SUCH_CLIP = "That clip is no longer in the catalogue."
@@ -66,6 +71,24 @@ async def pick(
         if proxy is None or asset.audio_codec is None:
             raise SampleFailed(f"{asset.filename} has no proxy with sound on this machine.")
         return SpeechSample(asset.id, CHOSEN, asset.media_type, asset.filename), proxy
+    # A clip somebody is known to speak in, when there is one: on the Mac
+    # mini the newest clip with sound was half a minute of music.
+    spoken = await db.execute(
+        select(Asset.id, Asset.filename)
+        .join(Transcript, Transcript.asset_id == Asset.id)
+        .where(
+            Asset.media_type == "video",
+            Asset.audio_codec.is_not(None),
+            Transcript.segment_count >= _SPOKEN_LINES,
+            catalogued(),
+        )
+        .order_by(Asset.first_indexed_at.desc())
+        .limit(_CANDIDATES)
+    )
+    for found_id, filename in spoken.all():
+        proxy = await _proxy_of(settings, found_id)
+        if proxy is not None:
+            return SpeechSample(found_id, SPOKEN, "video", filename), proxy
     newest = await db.execute(
         select(Asset.id, Asset.filename)
         .where(
@@ -130,8 +153,14 @@ def listen_to(
         )
     else:
         provider = speech_engine.provider_for(choice, settings)
+    # The processor's engine keeps its model between files. Loaded here when
+    # it is not held, so the load is told apart from the listening.
+    warm = getattr(provider, "warm", None)
+    loaded: float | None = None
     started = time.monotonic()
     try:
+        if callable(warm):
+            loaded = warm()
         heard = provider.transcribe(wav, hints)
     except Exception as err:
         raise SampleFailed(f"It could not listen to the sample: {err}") from err
@@ -142,9 +171,8 @@ def listen_to(
         seconds, load = run.seconds, run.load_seconds
         memory, source = run.peak_memory_gb, "runtime"
     else:
-        # The processor engine keeps its model between files: the first try
-        # after a restart includes the load, later ones do not.
-        seconds, load = wall, None
+        # None: the model was already loaded, so nothing was spent on it.
+        seconds, load = wall - (loaded or 0.0), loaded
         memory, source = _peak_rss_gb(), "process"
     return {
         "text": text,

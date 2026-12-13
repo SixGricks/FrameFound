@@ -665,7 +665,14 @@ def _other_build_note(other: Installed, info: RepoInfo, build_id: str, *, pinned
 
 
 def _node(info: RepoInfo) -> policy.Node:
-    return policy.Node(info.repo_id, info.publisher, info.bases, True)
+    bases = info.bases
+    if not bases:
+        # A known Whisper conversion whose page leaves the field empty: the
+        # base FrameFound knows it by is read and judged in the page's place.
+        known = policy.known_base(info.repo_id)
+        if known is not None:
+            bases = (known,)
+    return policy.Node(info.repo_id, info.publisher, bases, True)
 
 
 def _standing(
@@ -756,6 +763,10 @@ def _built_from_check(
                 further.append(f"…which {maker} built from {_and(named)}.")
             else:
                 further.append(f"{maker} built {_shown(node.repo_id)} from {_and(named)}.")
+    if policy.known_base(candidate.repo_id) in bases:
+        further.append(
+            "Its page does not say what it was made from; FrameFound knows this build by name."
+        )
     if walked.cut_short:
         further.append(
             f"FrameFound follows what a model was built from for {MAX_DEPTH} steps and "

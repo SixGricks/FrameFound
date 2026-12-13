@@ -1,8 +1,9 @@
 """Speech-to-text engines compared on the operator's own clips.
 
 The reference is a transcript somebody corrected by hand
-(`transcripts.corrected_at`): up to three of the newest such clips whose
-proxy is on this machine. Each engine this install can run listens to the
+(`transcripts.corrected_at`), or the corrections kept when such a
+transcript was made again (`transcript_references`): up to three of the
+newest such clips whose proxy is on this machine. Each engine this install can run listens to the
 first ten minutes of each clip, exactly as ingest would give it the file
 (the library's glossary as hints, then the glossary's corrections), and is
 scored against the hand-corrected words for those ten minutes:
@@ -32,7 +33,7 @@ import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.ai import speech_engine, speech_sample
 from framefound.config import Settings
-from framefound.db.models import Asset, Library, LocalModel, Transcript, TranscriptSegment
+from framefound.db.models import (
+    Asset,
+    Library,
+    LocalModel,
+    Transcript,
+    TranscriptReference,
+    TranscriptSegment,
+)
 from framefound.local_models import availability, registry, schedule
 from framefound.local_models.kinds import FasterWhisper, MlxWhisper, RuntimeKind
 from framefound.local_models.settings_store import load_config
@@ -58,12 +66,15 @@ LISTEN_S = 600
 FEWEST_WORDS = 30
 # How many of an engine's commonest mistakes the result keeps.
 MISSES_KEPT = 12
+# How much of what an engine wrote on one clip the result keeps: ten minutes
+# of fast speech is about 1,800 words.
+HEARD_KEPT = 16000
 # Newest corrected clips looked through for ones whose proxy is here.
 _CANDIDATES = 30
 
 NO_CLIPS = (
     "No clip with a hand-corrected transcript has a proxy on this machine. Correct a "
-    "transcript (ask Claude to, or use the transcript's own page), then compare."
+    "transcript on the clip's own page (Correct, beside the transcript), then compare."
 )
 PROCESSOR = "The processor (faster-whisper)"
 
@@ -193,9 +204,30 @@ class Entrant:
     model_id: uuid.UUID | None = None
 
 
+def _reference(lines: Sequence[tuple[int, int, str]], length_s: float) -> tuple[str, float]:
+    """The corrected words of a clip's first `LISTEN_S` seconds, and how
+    much of its sound they cover."""
+    limit = LISTEN_S * 1000
+    lines = [line for line in lines if line[0] < limit]
+    listened = min(length_s, float(LISTEN_S))
+    # A line still being said at the limit is not in the reference, so
+    # its sound is not listened to either: the sound stops where the
+    # first such line starts. Its words would otherwise count as added.
+    over = [start for start, end, _text in lines if end > limit]
+    if over:
+        listened = min(listened, min(over) / 1000)
+        lines = [line for line in lines if line[1] <= min(over)]
+    return " ".join(text.strip() for _s, _e, text in lines if text.strip()), listened
+
+
 async def clips(db: AsyncSession, settings: Settings) -> list[Clip]:
-    """The newest clips with a hand-corrected transcript and a proxy here,
-    each with the corrected words of its first `LISTEN_S` seconds."""
+    """The newest clips whose words somebody corrected by hand and whose
+    proxy is here, each with the corrected words of its first `LISTEN_S`
+    seconds. The corrections are a transcript's own, or the ones kept when
+    a corrected transcript was made again (`transcript_references`); a
+    clip with both is read from its transcript, the newer of the two."""
+    candidates: list[tuple[datetime, Asset, Library, str, list[tuple[int, int, str]]]] = []
+    seen: set[uuid.UUID] = set()
     rows = (
         await db.execute(
             select(Transcript, Asset, Library)
@@ -206,13 +238,7 @@ async def clips(db: AsyncSession, settings: Settings) -> list[Clip]:
             .limit(_CANDIDATES)
         )
     ).all()
-    found: list[Clip] = []
     for transcript, asset, library in rows:
-        if len(found) == MOST_CLIPS:
-            break
-        proxy = shots.proxy_path(settings.data_dir, asset.id)
-        if not await asyncio.to_thread(proxy.is_file):
-            continue
         segments = (
             await db.scalars(
                 select(TranscriptSegment)
@@ -223,26 +249,59 @@ async def clips(db: AsyncSession, settings: Settings) -> list[Clip]:
                 .order_by(TranscriptSegment.start_ms, TranscriptSegment.id)
             )
         ).all()
+        seen.add(asset.id)
+        assert transcript.corrected_at is not None
+        candidates.append(
+            (
+                transcript.corrected_at,
+                asset,
+                library,
+                transcript.model_name,
+                [(seg.start_ms, seg.end_ms, seg.text) for seg in segments],
+            )
+        )
+    kept = (
+        await db.execute(
+            select(TranscriptReference, Asset, Library)
+            .join(Asset, Asset.id == TranscriptReference.asset_id)
+            .join(Library, Library.id == Asset.library_id)
+            .order_by(TranscriptReference.corrected_at.desc(), TranscriptReference.id)
+            .limit(_CANDIDATES)
+        )
+    ).all()
+    for reference, asset, library in kept:
+        if asset.id in seen:
+            continue
+        lines = [
+            (int(line[0]), int(line[1]), str(line[2]))
+            for line in reference.lines
+            if isinstance(line, list) and len(line) == 3
+        ]
+        candidates.append((reference.corrected_at, asset, library, reference.written_by, lines))
+
+    def newest_first(row: tuple[datetime, Asset, Library, str, Any]) -> tuple[float, str]:
+        at = row[0] if row[0].tzinfo is not None else row[0].replace(tzinfo=UTC)
+        return (-at.timestamp(), str(row[1].id))
+
+    found: list[Clip] = []
+    for _at, asset, library, written_by, lines in sorted(candidates, key=newest_first):
+        if len(found) == MOST_CLIPS:
+            break
+        proxy = shots.proxy_path(settings.data_dir, asset.id)
+        if not await asyncio.to_thread(proxy.is_file):
+            continue
         length = float(asset.duration_s) if asset.duration_s else float(LISTEN_S)
-        listened = min(length, float(LISTEN_S))
-        # A line still being said at the limit is not in the reference, so
-        # its sound is not listened to either: the sound stops where the
-        # first such line starts. Its words would otherwise count as added.
-        over = [seg.start_ms for seg in segments if seg.end_ms > LISTEN_S * 1000]
-        if over:
-            listened = min(listened, min(over) / 1000)
-            segments = [seg for seg in segments if seg.end_ms <= min(over)]
-        reference = " ".join(seg.text.strip() for seg in segments if seg.text.strip())
-        if len(words(reference)) < FEWEST_WORDS:
+        reference_text, listened = _reference(lines, length)
+        if len(words(reference_text)) < FEWEST_WORDS:
             continue
         found.append(
             Clip(
                 asset_id=asset.id,
                 filename=asset.filename,
                 proxy=proxy,
-                reference=reference,
+                reference=reference_text,
                 seconds=listened,
-                written_by=transcript.model_name,
+                written_by=written_by,
                 glossary=glossary.entries(library.glossary),
             )
         )
@@ -384,6 +443,9 @@ def _hear(
         "load_seconds": measured["load_seconds"],
         "memory_gb": measured["memory_gb"],
         "memory_source": measured["memory_source"],
+        # What it wrote, glossary applied as ingest applies it: how a name
+        # was heard is read here, not guessed from the counts.
+        "heard": text[:HEARD_KEPT],
         "_score": found,
     }
 
@@ -492,8 +554,59 @@ async def run(
                 "words": len(words(clip.reference)),
                 "audio_seconds": clip.seconds,
                 "written_by": clip.written_by,
+                "reference": clip.reference[:HEARD_KEPT],
             }
             for clip in found
         ],
         "engines": engines,
     }
+
+
+def without_words(result: Mapping[str, Any]) -> dict[str, Any]:
+    """A comparison's result without the words (the reference and what each
+    engine wrote): the figures alone, for a page that is read every few
+    seconds."""
+
+    def bare(rows: Any) -> list[dict[str, Any]]:
+        return [
+            {key: value for key, value in row.items() if key not in ("heard", "reference")}
+            for row in rows or []
+            if isinstance(row, Mapping)
+        ]
+
+    engines = [
+        {**engine, "clips": bare(engine.get("clips"))}
+        for engine in result.get("engines") or []
+        if isinstance(engine, Mapping)
+    ]
+    return {**result, "clips": bare(result.get("clips")), "engines": engines}
+
+
+def words_heard(result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """For each clip of a finished comparison: the corrected words, and what
+    each engine wrote. A result from before the words were kept gives none."""
+    out: list[dict[str, Any]] = []
+    for clip in result.get("clips") or []:
+        if not isinstance(clip, Mapping):
+            continue
+        heard = []
+        for engine in result.get("engines") or []:
+            if not isinstance(engine, Mapping):
+                continue
+            for row in engine.get("clips") or []:
+                if (
+                    isinstance(row, Mapping)
+                    and row.get("asset_id") == clip.get("asset_id")
+                    and isinstance(row.get("heard"), str)
+                ):
+                    heard.append({"name": str(engine.get("name") or ""), "heard": row["heard"]})
+        if heard:
+            out.append(
+                {
+                    "asset_id": clip.get("asset_id"),
+                    "filename": clip.get("filename"),
+                    "reference": clip.get("reference") or "",
+                    "engines": heard,
+                }
+            )
+    return out

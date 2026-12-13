@@ -26,8 +26,9 @@ BAD_CLOCK = "Give the time as hours and minutes, like 21:30."
 
 @dataclass(frozen=True)
 class Budgets:
-    day_gb: float = 8.0
-    night_gb: float = 20.0
+    # The operator's choice for a 32 GB Mac that is also edited on (2026-12-13).
+    day_gb: float = 16.0
+    night_gb: float = 24.0
     # The overnight window: start inclusive, end exclusive, and it may wrap
     # midnight (it usually does). Equal times mean there is no window.
     night_start: time = time(21, 30)

@@ -9,6 +9,7 @@ import json
 import math
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -164,6 +165,15 @@ class FasterWhisperProvider:
     def release(self) -> None:
         """Let go of the loaded weights; the next file loads them again."""
         self._model = None
+
+    def warm(self) -> float | None:
+        """Load the weights now if they are not held: the seconds that took,
+        or None when they were already loaded."""
+        if self._model is not None:
+            return None
+        started = time.monotonic()
+        self._load()
+        return time.monotonic() - started
 
     def _load(self) -> object:
         if self._model is None:
