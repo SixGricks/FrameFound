@@ -151,6 +151,8 @@ def listen_to(
         "words": sum(len(seg.words) for seg in heard.segments),
         "audio_seconds": heard.duration_s or None,
         "seconds": seconds if seconds is not None else wall,
+        # Start to finish, whatever the engine: loading included when it loaded.
+        "wall_seconds": wall,
         "load_seconds": load,
         "memory_gb": memory,
         "memory_source": source if memory is not None else None,

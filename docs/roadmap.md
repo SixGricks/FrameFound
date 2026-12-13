@@ -419,6 +419,15 @@ to text → **Compare on your corrected clips**.
   One that cannot run now (MLX Whisper not installed, over the budget for
   this hour) is listed with the reason and not run. One that fails on a
   clip is listed with what it said and skipped for the rest.
+- Speed is start to finish for every engine, loading the model included
+  when it was loaded for that clip. The MLX engine loads its model for
+  each clip; the processor keeps its model, so only its first clip after
+  a restart pays for loading.
+- A line still being said at ten minutes is in neither the reference nor
+  the sound: the sound stops where that line starts.
+- Before each listen on the graphics chip the budget for the hour and the
+  pause are checked again. A model that may no longer run is left out
+  with the reason, and what it had scored so far is not shown.
 - Nothing is written to the catalogue. The result stays on the page until
   the next comparison.
 

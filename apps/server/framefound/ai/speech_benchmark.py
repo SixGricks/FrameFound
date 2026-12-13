@@ -218,22 +218,30 @@ async def clips(db: AsyncSession, settings: Settings) -> list[Clip]:
                 select(TranscriptSegment)
                 .where(
                     TranscriptSegment.transcript_id == transcript.id,
-                    TranscriptSegment.end_ms <= LISTEN_S * 1000,
+                    TranscriptSegment.start_ms < LISTEN_S * 1000,
                 )
                 .order_by(TranscriptSegment.start_ms, TranscriptSegment.id)
             )
         ).all()
+        length = float(asset.duration_s) if asset.duration_s else float(LISTEN_S)
+        listened = min(length, float(LISTEN_S))
+        # A line still being said at the limit is not in the reference, so
+        # its sound is not listened to either: the sound stops where the
+        # first such line starts. Its words would otherwise count as added.
+        over = [seg.start_ms for seg in segments if seg.end_ms > LISTEN_S * 1000]
+        if over:
+            listened = min(listened, min(over) / 1000)
+            segments = [seg for seg in segments if seg.end_ms <= min(over)]
         reference = " ".join(seg.text.strip() for seg in segments if seg.text.strip())
         if len(words(reference)) < FEWEST_WORDS:
             continue
-        length = float(asset.duration_s) if asset.duration_s else float(LISTEN_S)
         found.append(
             Clip(
                 asset_id=asset.id,
                 filename=asset.filename,
                 proxy=proxy,
                 reference=reference,
-                seconds=min(length, float(LISTEN_S)),
+                seconds=listened,
                 written_by=transcript.model_name,
                 glossary=glossary.entries(library.glossary),
             )
@@ -294,6 +302,18 @@ async def entrants(
     return found
 
 
+async def no_longer(db: AsyncSession, entrant: Entrant, *, now: datetime) -> str | None:
+    """Why an engine admitted when the comparison began may not start
+    another listen now, or None. Only a model on the graphics chip is held
+    by the budget and by a pause; the processor is held by neither."""
+    choice = entrant.choice
+    if choice is None or choice.engine != "mlx" or choice.model is None:
+        return None
+    config = await load_config(db)
+    fits = schedule.decide(choice.model.memory_gb, now, config.budgets(), paused=config.paused)
+    return None if fits.run else fits.message
+
+
 # --- the run --------------------------------------------------------------------------
 
 
@@ -307,7 +327,9 @@ def _hear(
     )
     text, _changes = glossary.fix(str(measured["text"]), clip.glossary)
     found = score(clip.reference, text)
-    seconds = float(measured["seconds"] or 0.0)
+    # Start to finish for every engine, so the speeds are of the same thing:
+    # a model loaded for this clip is part of what the clip cost.
+    seconds = float(measured["wall_seconds"] or 0.0)
     return {
         "asset_id": str(clip.asset_id),
         "filename": clip.filename,
@@ -318,6 +340,7 @@ def _hear(
         "rate": found.rate,
         "seconds": seconds,
         "audio_seconds": clip.seconds,
+        "load_seconds": measured["load_seconds"],
         "memory_gb": measured["memory_gb"],
         "memory_source": measured["memory_source"],
         "_score": found,
@@ -326,7 +349,7 @@ def _hear(
 
 def _cut(clip: Clip, wav: Path) -> None:
     try:
-        ffmpeg.speech_sample(clip.proxy, wav, LISTEN_S)
+        ffmpeg.speech_sample(clip.proxy, wav, clip.seconds)
     except ffmpeg.FfmpegError as err:
         raise speech_sample.SampleFailed(
             f"The sound of {clip.filename} could not be read: {err}"
@@ -339,6 +362,7 @@ def summary(name: str, heard: Sequence[dict[str, Any]]) -> dict[str, Any]:
     total = together(scores)
     seconds = sum(float(one["seconds"]) for one in heard)
     audio = sum(float(one["audio_seconds"]) for one in heard)
+    loads = [float(one["load_seconds"]) for one in heard if one["load_seconds"] is not None]
     memories = [float(one["memory_gb"]) for one in heard if one["memory_gb"] is not None]
     sources = {str(one["memory_source"]) for one in heard if one["memory_source"]}
     return {
@@ -351,6 +375,8 @@ def summary(name: str, heard: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "audio_seconds": audio,
         # Seconds of sound for each second of work: 12 is twelve times real time.
         "speed": audio / seconds if seconds > 0 else None,
+        # How much of `seconds` was loading the model, where the engine says.
+        "load_seconds": sum(loads) if loads else None,
         "memory_gb": max(memories) if memories else None,
         "memory_source": sources.pop() if len(sources) == 1 else None,
         "misses": [
@@ -367,8 +393,13 @@ async def run(
     settings: Settings,
     *,
     said: Any = None,
+    stopped: Any = None,
 ) -> dict[str, Any]:
     """Every engine on every clip, one at a time; the job's result.
+
+    `stopped(entrant)` is asked before each listen and gives the reason the
+    engine may no longer run (the overnight window ended, local AI was
+    paused), or None. Such an engine is left out with that reason.
 
     `said(done, total, message)` is told before each listen. An engine that
     fails on a clip is recorded as left out with what it said, and the
@@ -391,6 +422,10 @@ async def run(
                     await said(done, total, f"{entrant.name} on {clip.filename}")
                 done += 1
                 if entrant.name in failed:
+                    continue
+                why = None if stopped is None else await stopped(entrant)
+                if why is not None:
+                    failed[entrant.name] = why
                     continue
                 try:
                     rows[entrant.name].append(

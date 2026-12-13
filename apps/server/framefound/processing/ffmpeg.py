@@ -451,7 +451,7 @@ def speech_mix_args(src: Path, dst: Path, streams: int) -> list[str]:
     return argv
 
 
-def speech_sample(src: Path, dst: Path, seconds: int) -> None:
+def speech_sample(src: Path, dst: Path, seconds: float) -> None:
     """Write the first `seconds` of `src`'s first audio stream as the 16 kHz
     mono WAV a speech engine is tried on."""
     argv = ["ffmpeg", "-y", "-v", "error", "-i", str(src), "-vn", "-map", "0:a:0"]

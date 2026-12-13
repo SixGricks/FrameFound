@@ -82,6 +82,7 @@ async def a_clip(
     proxy: bool = True,
     said: str = SAID,
     later: str = "",
+    across: str = "",
     glossary: list[dict[str, Any]] | None = None,
     days: int = 0,
 ) -> uuid.UUID:
@@ -121,6 +122,12 @@ async def a_clip(
         db.add(transcript)
         await db.flush()
         db.add(TranscriptSegment(transcript_id=transcript.id, start_ms=0, end_ms=20_000, text=said))
+        if across:
+            db.add(
+                TranscriptSegment(
+                    transcript_id=transcript.id, start_ms=590_000, end_ms=612_000, text=across
+                )
+            )
         if later:
             db.add(
                 TranscriptSegment(
@@ -223,7 +230,7 @@ async def test_a_comparison_scores_each_engine_as_ingest_would_run_it(
     assert {miss["wanted"] for miss in engine["misses"]} == {"e", "ley"}
     assert engine["audio_seconds"] == 600.0 and engine["speed"] > 0
     assert engine["memory_source"] == "process" and engine["memory_gb"] > 0
-    assert cut == ["proxy.mp4:600"] or cut[0].endswith(":600")
+    assert cut[0].endswith(":600.0")
     assert "local_models.speech_compared" in await site.events()
     # Nothing in the catalogue changed.
     assert await catalogue(site) == before
@@ -263,8 +270,11 @@ async def test_an_engine_that_fails_is_in_the_table_with_what_it_said_and_the_re
             "text": SAID,
             "words": 0,
             "audio_seconds": 600.0,
+            # The engine's own figure leaves its loading out; the table's
+            # speed is start to finish, the same thing for every engine.
             "seconds": 50.0,
-            "load_seconds": None,
+            "wall_seconds": 60.0,
+            "load_seconds": 10.0,
             "memory_gb": 1.5,
             "memory_source": "process",
             "written_by": "faster-whisper/small",
@@ -283,7 +293,8 @@ async def test_an_engine_that_fails_is_in_the_table_with_what_it_said_and_the_re
 
     first, second, third = result["engines"]
     assert (first["rate"], first["words"]) == (0.0, 2 * len(words(SAID)))
-    assert first["speed"] == pytest.approx(12.0)  # 1200 s of sound in 100 s
+    assert first["speed"] == pytest.approx(10.0)  # 1200 s of sound in 120 s, loading included
+    assert (first["seconds"], first["load_seconds"]) == (120.0, 20.0)
     assert first["memory_gb"] == 1.5 and len(first["clips"]) == 2
     assert second["left_out"] == "It could not listen to the sample: metal is away"
     assert third["left_out"] == "It needs 30 GB, more than the budget."
@@ -302,3 +313,87 @@ async def test_a_reader_may_see_the_preview_and_not_start_a_comparison(site: Sit
 
 def test_the_lane_knows_the_comparison() -> None:
     assert speech_benchmark.KIND in jobs.registered()
+
+
+async def test_a_line_still_being_said_at_the_limit_is_neither_listened_to_nor_wanted(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The line from 9:50 to 10:12 is not in the reference, so its first ten
+    # seconds must not be in the sound: a perfect engine would be marked
+    # down for every word of it.
+    cut = no_ffmpeg(monkeypatch)
+    monkeypatch.setattr(transcription, "_provider", Hears(SAID))
+    await a_clip(site, "MVI_5248.MP4", across="This line runs across the ten minute mark.")
+    async with site.factory() as db:
+        (clip,) = await speech_benchmark.clips(db, get_settings())
+    assert clip.seconds == 590.0 and "across" not in clip.reference
+
+    assert (await site.client.post(COMPARE)).status_code == 202
+    await site.drain()
+    (engine,) = (await site.overview())["speech"]["compare_result"]["engines"]
+    assert engine["errors"] == 0 and engine["audio_seconds"] == 590.0
+    assert cut[0].endswith(":590.0")
+
+
+async def test_an_engine_that_may_no_longer_run_is_not_started_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FRAMEFOUND_DATA_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    settings = get_settings()
+    no_ffmpeg(monkeypatch)
+    proxy = tmp_path / "proxy.mp4"
+    proxy.write_bytes(b"proxy")
+    found = [
+        Clip(uuid.uuid4(), name, proxy, SAID, 600.0, "faster-whisper/base")
+        for name in ("MVI_5249.MP4", "MVI_5248.MP4")
+    ]
+    processor = Entrant("faster-whisper/small", speech_engine.Choice("processor", "asked"))
+    chip = Entrant("mlx-whisper/0.4.3/demo@5555555", speech_engine.Choice("processor", "chip"))
+    heard: list[str] = []
+
+    def listen(choice: Any, _settings: Any, _wav: Path, _scratch: Path, _hints: Any) -> Any:
+        heard.append(choice.reason)
+        return {
+            "text": SAID,
+            "words": 0,
+            "audio_seconds": 600.0,
+            "seconds": 50.0,
+            "wall_seconds": 50.0,
+            "load_seconds": None,
+            "memory_gb": None,
+            "memory_source": None,
+            "written_by": "x",
+        }
+
+    monkeypatch.setattr(speech_sample, "listen_to", listen)
+
+    async def stopped(entrant: Entrant) -> str | None:
+        # The overnight window ends while the first clip is being heard.
+        late = len(heard) >= 2 and entrant is chip
+        return "It needs 20 GB, more than the 16 GB budget by day." if late else None
+
+    try:
+        result = await speech_benchmark.run(found, [processor, chip], settings, stopped=stopped)
+    finally:
+        get_settings.cache_clear()
+
+    first, second = result["engines"]
+    assert first["left_out"] is None and len(first["clips"]) == 2
+    assert second["left_out"] == "It needs 20 GB, more than the 16 GB budget by day."
+    assert heard == ["asked", "chip", "asked"]
+
+
+async def test_a_pause_stops_a_model_on_the_chip_and_not_the_processor(site: Site) -> None:
+    model_id = await with_whisper(site)
+    now = site.clock()
+    async with site.factory() as db:
+        processor, chip = await speech_benchmark.entrants(
+            db, get_settings(), now=now, known=site.kinds, system="Darwin", machine="arm64"
+        )
+        assert chip.choice is not None and chip.model_id == uuid.UUID(model_id)
+        assert await speech_benchmark.no_longer(db, chip, now=now) is None
+    assert (await site.client.put(f"{URL}/settings", json={"paused": True})).status_code == 200
+    async with site.factory() as db:
+        assert await speech_benchmark.no_longer(db, chip, now=now) is not None
+        assert await speech_benchmark.no_longer(db, processor, now=now) is None

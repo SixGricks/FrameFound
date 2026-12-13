@@ -403,8 +403,14 @@ async def _speech_compared(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
     async def said(done: int, total: int, message: str) -> None:
         await ctx.progress(phase="listening", done=done, total=total, message=message)
 
+    async def stopped(entrant: speech_benchmark.Entrant) -> str | None:
+        # A long listen can outlast the overnight window, or a pause can
+        # arrive during it: ask again before every model is loaded.
+        async with ctx.factory() as db:
+            return await speech_benchmark.no_longer(db, entrant, now=ctx.deps.now())
+
     try:
-        result = await speech_benchmark.run(found, who, settings, said=said)
+        result = await speech_benchmark.run(found, who, settings, said=said, stopped=stopped)
     except speech_sample.SampleFailed as err:
         raise Failed(str(err)) from None
     async with ctx.factory() as db:
