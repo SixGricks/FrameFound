@@ -38,7 +38,9 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import Select, and_, func, literal, or_, select, text
 
+from framefound.ai import search_space
 from framefound.auth.deps import CurrentUser, DbDep
+from framefound.config import get_settings
 from framefound.db.models import (
     Asset,
     AssetTag,
@@ -283,8 +285,14 @@ def clear_embedding_cache() -> None:
     _embed_cache_owner = None
 
 
-async def _embed_query(query: str) -> list[float]:
+async def _embed_query(query: str, space: "search_space.Space | None" = None) -> list[float]:
     from framefound.ai.embeddings import get_embedding_provider
+
+    if space is not None and space.index_id is not None:
+        # A second index's own model words the query (ai/search_space.py).
+        return await asyncio.to_thread(
+            search_space.text_vector, space, query, get_settings().whisper_threads
+        )
 
     global _embed_cache_owner
     provider = get_embedding_provider()
@@ -429,9 +437,11 @@ async def _visual_search(
     library_id: uuid.UUID | None,
     limit: int,
     media_type: str | None = None,
+    space: "search_space.Space | None" = None,
 ) -> tuple[list[VisualHit], VisualStatus]:
-    """Nearest assets to the query in CLIP space — one row per asset, at its
-    best frame.
+    """Nearest assets to the query in the space search reads (the built-in
+    model's, or a complete second index's: ai/search_space.py) — one row per
+    asset, at its best frame. `space` asks another one, for trying it.
 
     Asking for `limit` frames let one long drone clip fill every slot with
     its own neighbouring frames; the de-duplication happens *before* the
@@ -442,15 +452,20 @@ async def _visual_search(
     from framefound.ai.embeddings import EmbeddingUnavailable
     from framefound.db.models import Frame
 
+    postgres = db.get_bind().dialect.name == "postgresql"
+    if space is None:
+        space = await search_space.current(db, get_settings())
     # "Is anything indexed" — one row, not a count over every frame.
     indexed = (
-        await db.execute(select(Frame.id).where(Frame.embedding.is_not(None)).limit(1))
+        await db.execute(
+            search_space.with_vectors(select(Frame.id), space, postgres=postgres).limit(1)
+        )
     ).first()
     if indexed is None:
         return [], "indexing"
 
     try:
-        vector = await _embed_query(query)
+        vector = await _embed_query(query, space)
     except EmbeddingUnavailable:
         # Frames are indexed, so this is not "still indexing" either: this
         # server has no model or runtime to embed the query with.
@@ -462,12 +477,16 @@ async def _visual_search(
         return [], "unavailable"
 
     scored: list[tuple[int, Asset, float]] = []
-    if db.get_bind().dialect.name == "postgresql":
-        distance = Frame.embedding.cosine_distance(vector).label("distance")
+    if postgres:
+        distance = search_space.distance(space, vector).label("distance")
         nearest_frames = _filtered(
-            select(Frame.asset_id, Frame.ts_ms, distance)
-            .join(Asset, Asset.id == Frame.asset_id)
-            .where(Frame.embedding.is_not(None)),
+            search_space.with_vectors(
+                select(Frame.asset_id, Frame.ts_ms, distance).join(
+                    Asset, Asset.id == Frame.asset_id
+                ),
+                space,
+                postgres=True,
+            ),
             library_id,
             media_type,
         )
@@ -475,13 +494,17 @@ async def _visual_search(
     else:
         candidates = (
             await db.execute(
-                _filtered(
-                    select(Frame.asset_id, Frame.ts_ms, Frame.embedding).join(
-                        Asset, Asset.id == Frame.asset_id
+                search_space.with_vectors(
+                    _filtered(
+                        select(Frame.asset_id, Frame.ts_ms, search_space.vector_column(space)).join(
+                            Asset, Asset.id == Frame.asset_id
+                        ),
+                        library_id,
+                        media_type,
                     ),
-                    library_id,
-                    media_type,
-                ).where(Frame.embedding.is_not(None))
+                    space,
+                    postgres=False,
+                )
             )
         ).all()
         best_frame: dict[uuid.UUID, tuple[int, float]] = {}
@@ -978,10 +1001,18 @@ async def similar_assets(
     """Visually closest frames from *other* assets — 'more like this'."""
     from framefound.db.models import Frame
 
+    postgres = db.get_bind().dialect.name == "postgresql"
+    space = await search_space.current(db, get_settings())
+    stored = search_space.vector_column(space)
+    # Compared in the space search reads: the item's own vector there, with
+    # every other item's there.
     reference = (
         await db.execute(
-            select(Frame)
-            .where(Frame.asset_id == asset_id, Frame.embedding.is_not(None))
+            search_space.with_vectors(
+                select(stored).select_from(Frame).where(Frame.asset_id == asset_id),
+                space,
+                postgres=postgres,
+            )
             .order_by(Frame.ts_ms)
             .limit(1)
         )
@@ -994,35 +1025,38 @@ async def similar_assets(
     # a clip whose frames crowded the top left "more like this" with four
     # results for a limit of twelve.
     scored: list[tuple[int, Asset, float]] = []
-    if db.get_bind().dialect.name == "postgresql":
-        distance = Frame.embedding.cosine_distance(reference.embedding).label("distance")
-        nearest_frames = (
+    if postgres:
+        distance = search_space.distance(space, list(reference)).label("distance")
+        nearest_frames = search_space.with_vectors(
             select(Frame.asset_id, Frame.ts_ms, distance)
             .join(Asset, Asset.id == Frame.asset_id)
-            .where(Frame.embedding.is_not(None), Frame.asset_id != asset_id, catalogued())
+            .where(Frame.asset_id != asset_id, catalogued()),
+            space,
+            postgres=True,
         )
         scored = await _nearest_assets_pg(db, nearest_frames, limit)
     else:
         candidates = (
             await db.execute(
-                select(Frame, Asset)
-                .join(Asset, Asset.id == Frame.asset_id)
-                .where(Frame.embedding.is_not(None), Frame.asset_id != asset_id, catalogued())
+                search_space.with_vectors(
+                    select(Frame.ts_ms, Asset, stored)
+                    .join(Asset, Asset.id == Frame.asset_id)
+                    .where(Frame.asset_id != asset_id, catalogued()),
+                    space,
+                    postgres=False,
+                )
             )
         ).all()
         ranked = sorted(
-            (
-                (frame, asset, _dot(reference.embedding, frame.embedding))
-                for frame, asset in candidates
-            ),
+            ((ts_ms, asset, _dot(reference, vector)) for ts_ms, asset, vector in candidates),
             key=lambda row: -row[2],
         )
         seen: set[uuid.UUID] = set()
-        for frame, asset, similarity in ranked:
+        for ts_ms, asset, similarity in ranked:
             if asset.id in seen:
                 continue
             seen.add(asset.id)
-            scored.append((frame.ts_ms, asset, similarity))
+            scored.append((ts_ms, asset, similarity))
             if len(scored) == limit:
                 break
 

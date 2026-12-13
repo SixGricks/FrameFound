@@ -372,6 +372,8 @@ async def _switch_looking(
 class GlossaryEntryOut(BaseModel):
     term: str
     heard_as: list[str] = []
+    # How the Speaker says it; "" to read it as written.
+    say_as: str = ""
 
 
 class GlossaryLine(BaseModel):
@@ -417,7 +419,9 @@ async def glossary_suggestions(
     under = None if folders_under is None else relative_folder(folders_under, "The folder", True)
     found = await suggestions(db, library, under)
     _, added = glossary_seed.merged(glossary.entries(library.glossary), found)
-    return [GlossaryEntryOut(term=e.term, heard_as=list(e.heard_as)) for e in added]
+    return [
+        GlossaryEntryOut(term=e.term, heard_as=list(e.heard_as), say_as=e.say_as) for e in added
+    ]
 
 
 @router.post(

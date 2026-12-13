@@ -1370,3 +1370,37 @@ def test_the_cuts_api_never_imports_the_connector() -> None:
         for alias in node.names
     ]
     assert not [n for n in names if n == "mcp" or n.startswith(("mcp.", "framefound.mcp"))]
+
+
+async def test_a_version_with_a_reading_under_it_says_it_carries_a_synthetic_voice(
+    env: Api,
+) -> None:
+    from framefound.db.models import SpokenAudio
+
+    async with env.factory() as db:
+        spoken = SpokenAudio(
+            title="Hole 7 intro",
+            library_id=env.library.id,
+            path="/x/_framefound/Narration/Hole 7 intro.wav",
+            engine="kokoro-onnx/0.6.1",
+            model="onnx-community/Kokoro-82M-v1.0-ONNX",
+            voice="af_heart",
+            script="Hole seven.",
+            audio_seconds=8.25,
+        )
+        db.add(spoken)
+        await db.commit()
+    with_one = await _cut(env, "Hole 7", "mcp", narration_id=spoken.id)
+    without = await _cut(env, "Hole 8", "mcp")
+
+    [version] = (await _page(env, str(with_one.id)))["versions"]
+    assert version["narration"] == {
+        "id": str(spoken.id),
+        "title": "Hole 7 intro",
+        "voice": "af_heart",
+        "model": "onnx-community/Kokoro-82M-v1.0-ONNX",
+        "seconds": 8.25,
+        "synthetic": True,
+    }
+    [plain] = (await _page(env, str(without.id)))["versions"]
+    assert plain["narration"] is None

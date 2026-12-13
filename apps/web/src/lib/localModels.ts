@@ -43,6 +43,8 @@ export type ModelsSectionId =
   | "software"
   | "sharing"
   | "speech"
+  | "search"
+  | "speaker"
   | "publishers"
   | "activity";
 
@@ -53,6 +55,8 @@ export const JUMPS: ReadonlyArray<{ id: ModelsSectionId; label: string }> = [
   { id: "software", label: "Software" },
   { id: "sharing", label: "Sharing" },
   { id: "speech", label: "Speech" },
+  { id: "search", label: "Search" },
+  { id: "speaker", label: "Speaker" },
   { id: "publishers", label: "Publishers" },
   // The last section of a long page: without a jump it is reached only by
   // scrolling past everything else.
@@ -479,6 +483,8 @@ const TAKES: Record<string, string> = {
   text: "text",
   audio: "sound",
   video: "video",
+  search: "pictures and words, for search",
+  speak: "a script, to read aloud",
 };
 
 /** What a model reads, as its page says: "pictures, text". */
@@ -798,6 +804,12 @@ export function rowName(model: Pick<LocalModel, "name" | "variant" | "variant_la
 export function testTitle(model: LocalModel): string {
   if (model.takes.includes("audio") && !model.takes.includes("text")) {
     return `Have ${rowName(model)} listen to the first minute of your newest clip with sound`;
+  }
+  if (model.takes.includes("search")) {
+    return `Have ${rowName(model)} prepare your newest picture and one sentence`;
+  }
+  if (model.takes.includes("speak")) {
+    return `Have ${rowName(model)} read a short sample aloud`;
   }
   return model.takes.includes("image")
     ? `Ask ${rowName(model)} one question about a picture`
@@ -1299,6 +1311,7 @@ export function testSentence(
 /** What a finished test's answer is, read defensively: the server keeps what
  *  the model said, and a model can say anything. */
 export type TestAnswer =
+  | { form: "said"; text: string }
   | { form: "look"; caption: string; tags: string[] }
   | { form: "order"; order: number[]; reason: string }
   | { form: "heard"; text: string; words: number }
@@ -1312,6 +1325,17 @@ export function testAnswer(test: LocalModelTest): TestAnswer | null {
       form: "heard",
       text: typeof answer?.heard === "string" ? answer.heard : (test.raw ?? ""),
       words: typeof answer?.words === "number" ? answer.words : 0,
+    };
+  }
+  // A search model answers nothing: the sentence says what it made.
+  if (test.kind === "search") return { form: "said", text: test.raw ?? "" };
+  // A Speaker reads: what it read is the script, and the sound is under Speaker.
+  if (test.kind === "speak") {
+    const length =
+      typeof test.audio_seconds === "number" ? `${Math.round(test.audio_seconds)} s of sound` : "sound";
+    return {
+      form: "said",
+      text: `It read the sample script aloud (${length}). Listen to it under Speaker, where it is listed as a synthetic voice.`,
     };
   }
   if (!test.structured_ok || !answer) return { form: "prose", raw: test.raw ?? "" };

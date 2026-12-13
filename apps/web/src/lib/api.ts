@@ -124,6 +124,8 @@ export interface GlossaryEntry {
   term: string;
   /** Wrong spellings it has been heard as. */
   heard_as?: string[];
+  /** How the Speaker should say it, when the spelling misleads. */
+  say_as?: string;
 }
 
 /** What a glossary changes in the transcripts a library already has:
@@ -1556,7 +1558,10 @@ export interface LocalModelTest {
   not_before: string | null;
   asked_at: string | null;
   finished_at: string | null;
-  kind: "picture" | "text" | "speech" | null;
+  kind: "picture" | "text" | "speech" | "search" | "speak" | null;
+  /** A Speaker model's Test only: the reading to listen to, and its voice. */
+  spoken_id?: string | null;
+  voice?: string | null;
   /** A try of speech to text only. */
   engine?: string | null;
   engine_reason?: string | null;
@@ -1691,6 +1696,10 @@ export interface LocalModelRuntime {
   demo: boolean;
   /** It writes down speech: its models are chosen under Speech to text. */
   speech?: boolean;
+  /** It prepares pictures and words for search: compared under Search. */
+  search?: boolean;
+  /** It reads text aloud: its models are chosen under Speaker. */
+  speaks?: boolean;
   supported: boolean;
   unsupported_reason: string | null;
   installed: string | null;
@@ -1768,6 +1777,158 @@ export interface SpeechCompareClip {
 }
 
 /** What "Compare on your corrected clips" would use. Asking changes nothing. */
+export interface SearchCompareFound {
+  questions: number;
+  in_first_10: number | null;
+  in_first_20: number | null;
+}
+
+export interface SearchCompareModel {
+  name: string;
+  /** Why it was not run; null when it was. */
+  left_out: string | null;
+  /** The model search uses now. */
+  built_in?: boolean;
+  dimensions?: number;
+  pictures?: number;
+  per_thousand_seconds?: number;
+  search_seconds?: number;
+  load_seconds?: number | null;
+  memory_gb?: number | null;
+  index_bytes?: number;
+  found?: {
+    typed_tags: SearchCompareFound;
+    other_tags: SearchCompareFound;
+    captions: SearchCompareFound;
+  };
+}
+
+export interface SearchCompareResult {
+  kind: string;
+  pictures: number;
+  typed_tags: number;
+  other_tags: number;
+  captions: number;
+  indexed_frames: number;
+  models: SearchCompareModel[];
+}
+
+/** What a comparison of search models would use, and the newest one. */
+/** One file the Speaker made. `synthetic` is always true. */
+export interface SpokenAudio {
+  id: string;
+  /** "narration" (in a library's output folder) or "sample" (a Test). */
+  purpose: string;
+  title: string;
+  library: string | null;
+  /** The file on the server. Admins only. */
+  path: string | null;
+  /** True when the library's folder could not be written. */
+  fallback: boolean;
+  voice: string;
+  voice_label: string;
+  voice_licence: string;
+  model: string;
+  engine: string;
+  /** The beginning of the script it was given. */
+  script: string;
+  speed: number;
+  audio_seconds: number;
+  seconds: number | null;
+  created_at: string;
+  synthetic: boolean;
+}
+
+/** The Speaker: what can read aloud, what is chosen, and what it has made. */
+export interface SpeakerState {
+  models: { id: string; name: string; licence: string }[];
+  model_id: string;
+  voice: string;
+  speed: number;
+  voices: { id: string; label: string }[];
+  /** Why nothing can be read now; null when a script can be. */
+  problem: string | null;
+  sample_script: string;
+  max_script: number;
+  spoken: SpokenAudio[];
+  /** Scripts waiting or being read, and the newest that failed. */
+  jobs: LocalModelJob[];
+}
+
+export interface SpeakAsk {
+  script: string;
+  library_id: string;
+  title?: string;
+  voice?: string;
+  speed?: number;
+}
+
+/** A second search index: an installed search model's vectors, made
+ *  beside the built-in model's. Search reads one of them once it is
+ *  complete and has been switched to. */
+export interface SearchIndex {
+  id: string;
+  name: string;
+  state: "filling" | "stopped";
+  /** Every frame search covers has been tried. Counted now by the server. */
+  complete: boolean;
+  complete_at: string | null;
+  dimensions: number | null;
+  frames: number;
+  made: number;
+  unreadable: number;
+  behind: number;
+  estimate_seconds: number | null;
+  estimate_bytes: number | null;
+  seconds_spent: number;
+  remaining_seconds: number | null;
+  bytes_now: number | null;
+  model_installed: boolean;
+  job: LocalModelJob | null;
+  /** Search and "more like this" read this index now. */
+  in_use: boolean;
+  /** Why search cannot be switched to it; null when it can (or already is). */
+  not_ready: string | null;
+}
+
+export interface SearchIndexState {
+  frames: number;
+  models: { id: string; name: string; left_out: string | null; has_index: boolean }[];
+  indexes: SearchIndex[];
+  problem: string | null;
+  /** When "tonight" would start; null when that is now. */
+  tonight: string | null;
+  /** The model whose vectors search reads now. */
+  using: string;
+  using_built_in: boolean;
+  /** Why that is the built-in one although an index was chosen; else null. */
+  using_problem: string | null;
+}
+
+/** One search answered from one index, with what it cost. */
+export interface SearchTry {
+  name: string;
+  words: string;
+  words_seconds: number;
+  search_seconds: number;
+  /** By how much it raised the server's peak memory; null when it did not. */
+  memory_gb: number | null;
+  made: number;
+  frames: number;
+  hits: { asset_id: string; filename: string; media_type: string; ts_ms: number; similarity: number }[];
+}
+
+export interface SearchCompare {
+  pictures: number;
+  typed_tags: number;
+  other_tags: number;
+  captions: number;
+  models: { name: string; left_out: string | null }[];
+  problem: string | null;
+  job: LocalModelJob | null;
+  result: SearchCompareResult | null;
+}
+
 export interface SpeechComparePreview {
   clips: SpeechCompareClip[];
   engines: { name: string; left_out: string | null }[];
@@ -2858,6 +3019,16 @@ export interface CutVersion {
   can_delete: boolean;
   provenance: CutProvenance | null;
   draft: CutMadeFrom | null;
+  /** The Speaker's reading under it, always a synthetic voice; null or
+   *  absent (an older server) when there is none. */
+  narration?: {
+    id: string;
+    title: string;
+    voice: string;
+    model: string;
+    seconds: number;
+    synthetic: boolean;
+  } | null;
   pieces: CutPiece[];
 }
 
@@ -4027,6 +4198,43 @@ export const api = {
         written_by: ask.written_by ?? null,
       }),
     }),
+  speaker: () => request<SpeakerState>("/local-models/speaker"),
+  setSpeaker: (patch: { model_id?: string; voice?: string; speed?: number }) =>
+    request<SpeakerState>("/local-models/speaker/settings", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  speak: (ask: SpeakAsk) =>
+    request<LocalModelJob>("/local-models/speaker/speak", {
+      method: "POST",
+      body: JSON.stringify(ask),
+    }),
+  searchIndexes: () => request<SearchIndexState>("/local-models/search/index"),
+  startSearchIndex: (modelId: string, when: "now" | "tonight") =>
+    request<SearchIndexState>("/local-models/search/index", {
+      method: "POST",
+      body: JSON.stringify({ model_id: modelId, when }),
+    }),
+  stopSearchIndex: (id: string) =>
+    request<SearchIndexState>(`/local-models/search/index/${id}/stop`, { method: "POST" }),
+  resumeSearchIndex: (id: string, when: "now" | "tonight") =>
+    request<SearchIndexState>(`/local-models/search/index/${id}/resume`, {
+      method: "POST",
+      body: JSON.stringify({ when }),
+    }),
+  useSearchIndex: (id: string) =>
+    request<SearchIndexState>(`/local-models/search/index/${id}/use`, { method: "POST" }),
+  useBuiltInSearch: () =>
+    request<SearchIndexState>("/local-models/search/index/built-in/use", { method: "POST" }),
+  /** `indexId` null: the built-in model. */
+  trySearchIndex: (indexId: string | null, words: string) =>
+    request<SearchTry>("/local-models/search/index/try", {
+      method: "POST",
+      body: JSON.stringify({ index_id: indexId, words }),
+    }),
+  searchCompare: () => request<SearchCompare>("/local-models/search/compare"),
+  compareSearch: () =>
+    request<LocalModelJob>("/local-models/search/compare", { method: "POST" }),
   speechComparePreview: () => request<SpeechComparePreview>("/local-models/speech/compare"),
   speechCompareHeard: () =>
     request<SpeechCompareHeard[]>("/local-models/speech/compare/heard"),

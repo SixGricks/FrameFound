@@ -389,7 +389,14 @@ def test_a_real_install_has_the_real_kind_and_a_container_has_none(tmp_path: Pat
     on_the_mac = kinds.kinds(Settings(runtimes_dir=tmp_path))
     # MLX-VLM first: a repository either could run goes to it (L6 3.3).
     # MLX Whisper last: it takes only the speech models the other two refuse.
-    assert list(on_the_mac) == ["mlx-vlm", "llama-cpp", "mlx-whisper", "faster-whisper"]
+    assert list(on_the_mac) == [
+        "mlx-vlm",
+        "llama-cpp",
+        "mlx-whisper",
+        "faster-whisper",
+        "onnx-search",
+        "kokoro-onnx",
+    ]
     assert isinstance(on_the_mac["mlx-vlm"], MlxVlm)
     assert isinstance(on_the_mac["llama-cpp"], kinds.LlamaCpp)
 
@@ -406,7 +413,14 @@ def test_the_stand_in_kind_exists_in_the_demo_and_nowhere_else(tmp_path: Path) -
     # One stray environment variable must not make a real install show
     # invented models: a runtimes folder or a public address wins.
     real = kinds.kinds(Settings(local_ai_demo=True, runtimes_dir=tmp_path))
-    assert list(real) == ["mlx-vlm", "llama-cpp", "mlx-whisper", "faster-whisper"]
+    assert list(real) == [
+        "mlx-vlm",
+        "llama-cpp",
+        "mlx-whisper",
+        "faster-whisper",
+        "onnx-search",
+        "kokoro-onnx",
+    ]
     assert kinds.kinds(Settings(local_ai_demo=True, domain="media.example.com")) == {}
     assert not {"demo", "demo-gguf"} & set(kinds.kinds(Settings()))
 

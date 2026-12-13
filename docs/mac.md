@@ -1100,6 +1100,84 @@ type what was said, and move on: the line is saved when you leave it, and
 what the engine wrote stays beside it. A corrected transcript is not
 replaced at the next transcription unless you say so, and when it is, the
 corrected words are kept as that clip's reference for the comparison.
+<<<<<<< HEAD
+=======
+
+**Search models.** Searching by what a picture shows rests on one model,
+today a CLIP model from 2021. To measure a newer one on your own
+pictures, on **Manage → AI models**:
+
+1. **Approved publishers:** add the converter that packaged the ONNX build
+   (for example `onnx-community`). `google`, SigLIP's maker, is already a
+   maker.
+2. **Software that runs models:** press Install beside **ONNX Runtime**.
+   It downloads nothing: ONNX Runtime is part of FrameFound.
+3. **Add a model:** an ONNX build of a model that matches pictures with
+   words, for example a SigLIP 2 base build. Check says whether it has the
+   two files FrameFound reads (`onnx/vision_model.onnx` and
+   `onnx/text_model.onnx`).
+4. **Models › Test** prepares your newest picture and one sentence and
+   reports the time and memory.
+5. **Search › Compare them.** It takes a few minutes for each model and
+   changes nothing. [benchmarks.md](benchmarks.md#search-models-on-your-catalogue)
+   says how to read the table.
+
+6. **Search › A second search index.** When the comparison favours the
+   new model, press **Start a second index**, tonight or now. The new
+   model prepares every frame search covers, in the background; the page
+   shows the estimate it gave and how far it is. It can be stopped and
+   gone on with, and new files are added as they arrive.
+
+7. **Try it on a sample.** Type a search of your own under the index. The
+   built-in model and the new index each answer it, with the time, the
+   memory and the pictures found. Nothing is changed by trying.
+8. **Use this index for search.** Offered once the index says Complete.
+   Search and "more like this" then read the new model's vectors. The
+   line at the top of the card says which model search is reading.
+   **Go back to the built-in model** switches back at once.
+
+Filling an index does not change search; only step 8 does. Tag
+suggestions, shot descriptions and rooms keep the built-in model either
+way. If the index or its model is removed while search is reading it,
+search reads the built-in vectors again and the card says why in red.
+
+**The Speaker (text to speech).** A script goes in and a sound file in a
+generated voice comes out, made on this Mac. On **Manage → AI models**:
+
+1. **Approved publishers:** add the maker `hexgrad` (Kokoro's author, one
+   person) and the converter `onnx-community`, if you accept both.
+2. **Software that runs models:** press Install beside **Kokoro (ONNX
+   Runtime)**. It installs into its own environment, as MLX-VLM does.
+3. **Add a model:** `onnx-community/Kokoro-82M-v1.0-ONNX`. Check says
+   whether it has the files FrameFound reads (one `onnx/model*.onnx` and
+   the voices in `voices/`).
+4. **Speaker:** choose the model, a voice and a speed, and press **Try it
+   on a sample** to hear it and see the time and memory it took.
+5. Type or paste a script, name the file, choose the library and press
+   **Read it aloud**. The file is `Narration/<name>.wav` in that library's
+   output folder (`_framefound` at the top of the library unless you
+   changed it). Nothing is replaced: the same name again gives
+   `<name> (2).wav`.
+6. A name the voice gets wrong: on the library's page, open **Glossary**
+   and end that name's line with `| say:` and how it sounds, for example
+   `Ley = Lee | say: Lay`. The Speaker reads the respelling wherever the
+   name is in a script for that library, and the line under the script
+   box lists what will be said differently. Transcripts are not changed
+   by it.
+
+Every file made this way says "Synthetic voice" in its own metadata and
+in FrameFound, and that cannot be turned off. When a published video uses
+one, set YouTube's altered or synthetic content disclosure yourself:
+FrameFound does not publish and does not set it for you.
+
+To lay a reading under a rough cut, ask Claude to build the cut with it,
+by the name it has under **Read so far** ("build the rough cut with the
+narration Brookside intro"). It comes in on a third audio track from the
+start, named "Synthetic voice: …" with a marker saying so. It is not
+fitted to the picture; slide and trim it in Premiere. The cut's page in
+FrameFound shows a "synthetic voice" pill. You can still import the WAV
+by hand instead.
+>>>>>>> origin/claude/phase2-say-as-1797178313
 
 ## Known limits
 

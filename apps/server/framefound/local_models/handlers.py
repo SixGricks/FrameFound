@@ -35,7 +35,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.auth.crypto import SecretUnavailable
 from framefound.config import Settings
-from framefound.db.models import Asset, Derivative, LocalAiJob, LocalModel, catalogued
+from framefound.db.models import (
+    Asset,
+    Derivative,
+    LocalAiJob,
+    LocalModel,
+    SearchIndex,
+    catalogued,
+)
 from framefound.local_models import ROLE_TITLES, ROLES, library, registry, runtimes, schedule
 from framefound.local_models.ask import (
     NO_SUCH_MODEL,
@@ -270,6 +277,10 @@ async def _tested(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
         kind = ctx.deps.kinds.get(model.runtime)
         if kind is not None and kind.speech:
             return await _speech_tested(ctx, db, job, model)
+        if kind is not None and kind.search:
+            return await _search_tested(ctx, db, model)
+        if kind is not None and kind.speaks:
+            return await _speaker_tested(ctx, db, job, model)
         sample = await pick_sample(db, settings, model, _asset_id(job.payload))
         picture = sample.jpeg is not None
         schema: type[BaseModel] = TestLook if picture else TestText
@@ -299,6 +310,263 @@ async def _tested(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
         await db.commit()
     await ctx.record(answer)
     return _test_result(sample, model, answer, answer.text, answer.finish_reason)
+
+
+SEARCH_PROMPT_VERSION = "search-1"
+
+
+async def _search_tested(ctx: JobContext, db: AsyncSession, model: LocalModel) -> dict[str, Any]:
+    """A search model's Test: it prepares one picture and one sentence
+    (ai/search_benchmark.py). The model server is not asked: FrameFound runs
+    a search model itself. It waits for the memory budget like any other."""
+    from framefound.ai import search_benchmark
+
+    who = await search_benchmark.entrants(
+        db, ctx.deps.settings, now=ctx.deps.now(), known=ctx.deps.kinds
+    )
+    entrant = next((one for one in who if one.model_id == model.id), None)
+    if entrant is None:
+        raise Failed(search_benchmark.MODEL_GONE)
+    if entrant.left_out is not None:
+        config = await load_config(db)
+        decision = schedule.decide(registry.memory_gb(model), ctx.deps.now(), config.budgets())
+        if decision.why == "window":
+            raise NotNow("window", decision.message, decision.not_before)
+        raise Failed(entrant.left_out)
+    try:
+        result = await search_benchmark.try_one(db, ctx.deps.settings, entrant)
+    except search_benchmark.CompareFailed as err:
+        raise Failed(str(err)) from None
+    result["model"] = {"repo_id": model.repo_id, "revision_short": model.revision[:7]}
+    result["runtime"] = model.runtime
+    result["prompt_version"] = SEARCH_PROMPT_VERSION
+    result["demo"] = False
+    return result
+
+
+SPEAKER_PROMPT_VERSION = "speaker-1"
+
+
+async def _speaker_ready(ctx: JobContext, db: AsyncSession, model_id: str | None) -> Any:
+    """The Speaker's model, ready and inside the memory budget in force; else
+    the job waits for the overnight window or fails with the reason."""
+    from framefound.ai import speaker
+
+    config = await load_config(db)
+    found, problem = await speaker.ready(
+        db,
+        config,
+        ctx.deps.settings,
+        model_id=model_id,
+        known=ctx.deps.kinds,
+        system=ctx.deps.system or None,
+        machine=ctx.deps.machine or None,
+    )
+    if found is None:
+        raise Failed(problem or speaker.MODEL_GONE)
+    # It shares the Mac's memory with the Looker and the Editor.
+    decision = schedule.decide(
+        found.memory_gb, ctx.deps.now(), config.budgets(), paused=config.paused
+    )
+    if not decision.run:
+        if decision.why == "window":
+            raise NotNow("window", decision.message, decision.not_before)
+        if decision.why == "paused":
+            # A pause ends when somebody ends it: the script waits for that.
+            raise NotNow("paused", decision.message)
+        raise Failed(decision.message)
+    return found, config
+
+
+async def _speaker_tested(
+    ctx: JobContext, db: AsyncSession, job: LocalAiJob, model: LocalModel
+) -> dict[str, Any]:
+    """A Speaker model's Test: it reads the sample script in the chosen voice
+    (or its first), and the time and memory are reported. The reading is
+    kept under FrameFound's data folder, marked and recorded as a synthetic
+    voice like any other, so it can be listened to on the page."""
+    from framefound.ai import speaker
+
+    settings = ctx.deps.settings
+    found, config = await _speaker_ready(ctx, db, str(model.id))
+    voice = found.voice(config.speaker_voice) or found.voice(speaker.DEFAULT_VOICE)
+    voice = voice or found.voices[0]
+    # At the speed chosen on the page, so the sample sounds as a reading will.
+    try:
+        speed = speaker.clean_speed(config.speaker_speed)
+    except speaker.SpeakerFailed:
+        speed = 1.0
+    try:
+        spoken = await asyncio.to_thread(
+            speaker.speak,
+            found,
+            voice,
+            speaker.SAMPLE_SCRIPT,
+            speed,
+            scratch=settings.data_dir / "speaker" / "work",
+        )
+    except speaker.SpeakerFailed as err:
+        raise Failed(str(err)) from None
+
+    def keep() -> Path:
+        folder = speaker.samples_dir(settings)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{ctx.job_id}.wav"
+        path.write_bytes(spoken.wav)
+        return path
+
+    path = await asyncio.to_thread(keep)
+    row = speaker.record(
+        db,
+        found,
+        voice,
+        spoken,
+        script=speaker.SAMPLE_SCRIPT,
+        speed=speed,
+        path=str(path),
+        purpose="sample",
+        title="Try it on a sample",
+        requested_by=job.requested_by,
+    )
+    await db.flush()
+    if spoken.peak_memory_gb:
+        await registry.note_memory(db, model.id, spoken.peak_memory_gb)
+    await db.commit()
+    measured = speaker.result(found, voice, spoken, row)
+    return {
+        "kind": "speak",
+        "sample": {
+            "asset_id": None,
+            "media_type": "audio",
+            "filename": path.name,
+            "label": f"The sample script, read by {voice.label}",
+        },
+        "answer": None,
+        "raw": speaker.SAMPLE_SCRIPT,
+        "structured_ok": True,
+        "seconds": spoken.seconds,
+        "load_seconds": spoken.load_seconds,
+        "memory_gb": spoken.peak_memory_gb,
+        "memory_source": "process" if spoken.peak_memory_gb is not None else None,
+        "audio_seconds": spoken.audio_seconds,
+        "spoken_id": measured["spoken_id"],
+        "voice": voice.id,
+        "attempts": 1,
+        "finish_reason": "stop",
+        "model": {"repo_id": model.repo_id, "revision_short": model.revision[:7]},
+        "runtime": model.runtime,
+        "runtime_version": found.engine.partition("/")[2] or None,
+        "prompt_version": SPEAKER_PROMPT_VERSION,
+        "demo": False,
+    }
+
+
+async def _spoke(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
+    """Read a script aloud and write the WAV into a library's output folder
+    (ai/speaker.py). The file is marked as a synthetic voice and recorded in
+    the catalogue in the same step; there is no way to make one without."""
+    from framefound.ai import speaker
+    from framefound.nle import output
+
+    settings = ctx.deps.settings
+    payload = job.payload if isinstance(job.payload, dict) else {}
+    try:
+        script = speaker.clean_script(str(payload.get("script") or ""))
+        library_id = uuid.UUID(str(payload.get("library_id")))
+    except speaker.SpeakerFailed as err:
+        raise Failed(str(err)) from None
+    except ValueError:
+        raise Failed("The library to write the file into was not given.") from None
+    title = str(payload.get("title") or "").strip() or "Narration"
+    async with ctx.factory() as db:
+        # The model the script was accepted for, kept on the job: while it
+        # is read that model cannot be removed, and choosing another model
+        # for the Speaker does not change a reading already asked for.
+        asked_for = str(job.model_id) if job.model_id is not None else None
+        found, config = await _speaker_ready(ctx, db, asked_for)
+        voice = found.voice(str(payload.get("voice") or config.speaker_voice))
+        if voice is None:
+            voice = found.voice(speaker.DEFAULT_VOICE) or found.voices[0]
+        try:
+            speed = speaker.clean_speed(payload.get("speed") or config.speaker_speed)
+        except speaker.SpeakerFailed as err:
+            raise Failed(str(err)) from None
+        # Names the library's glossary says how to say are read that way
+        # (media/glossary.py). The record keeps the script as it was written.
+        from framefound.db.models import Library
+        from framefound.media import glossary
+
+        library = await db.get(Library, library_id)
+        to_read, said_as = glossary.spoken(
+            script, glossary.entries(library.glossary) if library is not None else []
+        )
+        await ctx.progress(phase="speaking", message=f"Reading the script in {voice.label}")
+        try:
+            spoken = await asyncio.to_thread(
+                speaker.speak,
+                found,
+                voice,
+                to_read,
+                speed,
+                scratch=settings.data_dir / "speaker" / "work",
+            )
+        except speaker.SpeakerFailed as err:
+            raise Failed(str(err)) from None
+        try:
+            written = await output.write_audio(
+                db,
+                library_id,
+                spoken.wav,
+                title=title,
+                actor=job.requested_by,
+                detail={"voice": voice.id, "model": found.name, "engine": found.engine},
+            )
+        except output.OutputError as err:
+            raise Failed(str(err)) from None
+        if written.path is None:
+            raise Failed(written.note)
+        row = speaker.record(
+            db,
+            found,
+            voice,
+            spoken,
+            script=script,
+            speed=speed,
+            path=written.path,
+            purpose="narration",
+            title=title,
+            library_id=library_id,
+            fallback=written.fallback,
+            requested_by=job.requested_by,
+        )
+        await db.flush()
+        if spoken.peak_memory_gb:
+            await registry.note_memory(db, found.id, spoken.peak_memory_gb)
+        await db.commit()
+        return {
+            "kind": "speak",
+            **speaker.result(found, voice, spoken, row),
+            "title": title,
+            "library": written.library,
+            "fallback": written.fallback,
+            "note": written.note,
+            # Each name read from the glossary's "say": once, in reading order.
+            "said_as": [
+                {"written": written_as, "said": said}
+                for written_as, said in dict.fromkeys(
+                    (change.heard, change.term) for change in said_as
+                )
+            ],
+        }
+
+
+# Not `needs_model`: it runs the Speaker's own program, not the model server.
+register(
+    "speak",
+    _spoke,
+    needs_model=False,
+    title=lambda job: "Reading a script aloud",
+)
 
 
 SPEECH_PROMPT_VERSION = "speech-1"
@@ -926,6 +1194,124 @@ register(
     _speech_compared,
     needs_model=False,
     title=lambda job: "Comparing speech to text on your corrected clips",
+)
+
+
+async def _search_compared(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
+    """Compare search models on this catalogue (ai/search_benchmark.py): the
+    model search uses now and each installed search model prepare the same
+    pictures and answer the same searches. Nothing is written to the
+    catalogue."""
+    from framefound.ai import search_benchmark
+
+    settings = ctx.deps.settings
+    async with ctx.factory() as db:
+        try:
+            found = await search_benchmark.material(db, settings)
+        except search_benchmark.CompareFailed as err:
+            raise Failed(str(err)) from None
+        who = await search_benchmark.entrants(
+            db, settings, now=ctx.deps.now(), known=ctx.deps.kinds
+        )
+
+    async def said(done: int, total: int, message: str) -> None:
+        await ctx.progress(phase="comparing", done=done, total=total, message=message)
+
+    async def stopped(entrant: search_benchmark.Entrant) -> str | None:
+        async with ctx.factory() as db:
+            return await search_benchmark.no_longer(db, entrant, now=ctx.deps.now())
+
+    return await search_benchmark.run(found, who, settings, said=said, stopped=stopped)
+
+
+# Not `needs_model`: it runs every search model the install has, one at a time.
+register(
+    "search_compare",
+    _search_compared,
+    needs_model=False,
+    title=lambda job: "Comparing search models on your catalogue",
+)
+
+
+async def _search_filled(ctx: JobContext, job: LocalAiJob) -> dict[str, Any]:
+    """Fill a second search index (ai/search_index.py): a vector from an
+    installed search model for every frame search covers, beside the ones
+    search reads. Search is not changed. It stops between batches when the
+    memory budget no longer fits or something more urgent is waiting, and
+    goes on from where it was."""
+    from framefound.ai import search_benchmark, search_index
+
+    settings = ctx.deps.settings
+    try:
+        index_id = uuid.UUID(str((job.payload or {}).get("index_id")))
+    except ValueError:
+        raise Failed(search_index.NO_SUCH_INDEX) from None
+
+    async def entrant() -> search_benchmark.Entrant:
+        async with ctx.factory() as db:
+            index = await db.get(SearchIndex, index_id)
+            if index is None:
+                raise Failed(search_index.NO_SUCH_INDEX)
+            model = await search_index.model_of(db, index)
+            if model is None:
+                raise Failed(search_index.MODEL_REMOVED)
+            await db.commit()
+            who = await search_benchmark.entrants(
+                db, settings, now=ctx.deps.now(), known=ctx.deps.kinds
+            )
+            found = next((one for one in who if one.model_id == model.id), None)
+            if found is None:
+                raise Failed(search_index.MODEL_REMOVED)
+            if found.left_out is not None:
+                config = await load_config(db)
+                decision = schedule.decide(
+                    registry.memory_gb(model),
+                    ctx.deps.now(),
+                    config.budgets(),
+                    paused=config.paused,
+                )
+                if decision.why == "window":
+                    raise NotNow("window", decision.message, decision.not_before)
+                if decision.why == "paused":
+                    raise NotNow("paused", decision.message)
+                raise Failed(found.left_out)
+            return found
+
+    first = await entrant()
+    batches = 0
+
+    async def between() -> None:
+        nonlocal batches
+        batches += 1
+        if batches == 1:
+            return
+        await entrant()
+        if await ctx.should_yield():
+            raise Later("Waiting for more urgent work to finish.")
+
+    async def said(done: int, total: int, message: str) -> None:
+        await ctx.progress(phase="filling", done=done, total=total, message=message)
+
+    try:
+        return await search_index.fill(
+            ctx.factory,
+            index_id,
+            first.provider(settings),
+            settings,
+            now=ctx.deps.now,
+            said=said,
+            between=between,
+        )
+    except search_index.FillFailed as err:
+        raise Failed(str(err)) from None
+
+
+# Not `needs_model`: FrameFound runs a search model itself, not the model server.
+register(
+    "search_fill",
+    _search_filled,
+    needs_model=False,
+    title=lambda job: "Filling a second search index",
 )
 
 # Later phases' kinds that live in this package are imported here (13.2).

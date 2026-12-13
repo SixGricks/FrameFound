@@ -1,6 +1,6 @@
 # ADR-0028: A new search model is filled in beside the old one and switched to when complete, with a way back
 
-- Status: Proposed
+- Status: Accepted in part (2026-12-13: the test, the background fill, and the switch for search and "more like this" are built; tagging is not switched, and the built-in vectors are always kept up to date. See the roadmap entry of that date for the three departures). The vectors are kept in a table of their own, `frame_vectors`, where this text says "column"
 - Date: 2026-12-12
 
 ## Context

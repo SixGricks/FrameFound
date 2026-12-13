@@ -92,7 +92,6 @@ class Settings(BaseSettings):
     http_port: int = 8080
 
     whisper_model: str = "small"
-    vision_model: str = "ViT-B-32/laion2b_s34b_b79k"
     proxy_resolution: int = 1080
     # Proxies on a Mac's media engine (h264_videotoolbox) at this constant
     # quality, 1-100, higher is better. 0 keeps proxies on the CPU encoder.
