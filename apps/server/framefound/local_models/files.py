@@ -35,6 +35,7 @@ of a nine-gigabyte model is broken and should be downloaded again.
 import hashlib
 import json
 import os
+import re
 import stat
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
@@ -52,6 +53,28 @@ WEIGHTS = (".safetensors", ".gguf")
 # how it begins (`looks_like_ct2_whisper`).
 CT2_WEIGHTS = "model.bin"
 CT2_SUFFIX = ".bin"
+# The two halves of a search model as ONNX Runtime is given them: one that
+# reads a picture, one that reads words, both into the same space. ONNX is
+# a description of arithmetic, not a pickle: it cannot carry program code
+# (an operator it does not know needs a library nobody loads here). Only
+# these two names are kept. A repository's quantised and half-precision
+# copies beside them are left out, and so is a build that keeps its
+# numbers in a separate `.onnx_data` file.
+ONNX_VISION = "onnx/vision_model.onnx"
+ONNX_TEXT = "onnx/text_model.onnx"
+ONNX_WEIGHTS = (ONNX_VISION, ONNX_TEXT)
+ONNX_SUFFIX = ".onnx"
+# A model that reads text aloud, as its ONNX builds are laid out: the whole
+# model in one file (`onnx/model.onnx`, and a smaller copy per precision
+# beside it: `onnx/model_q8f16.onnx`), and one small file per voice.
+ONNX_SPEAKER = re.compile(r"onnx/model(_[a-z0-9]+)?\.onnx")
+# A voice is rows of 256 numbers (4 bytes each), one row per length of text,
+# and nothing else: no header and no names. It is read as plain numbers
+# (`numpy.fromfile`), never unpickled, and a file that is not a whole number
+# of rows is not one. Every other `.bin` stays refused.
+VOICE = re.compile(r"voices/[a-z]{2}_[a-z0-9]+\.bin")
+VOICE_ROW_BYTES = 256 * 4
+MAX_VOICE_BYTES = 4 * 1024 * 1024
 _CT2_KIND = b"WhisperSpec\x00"
 # The format's version has gone from 1 to 6 in its whole life.
 _CT2_NEWEST = 64
@@ -141,6 +164,32 @@ class Manifest:
     demo: bool = False
 
 
+def is_speaker_weights(path: str) -> bool:
+    """Is this the one file of a model that reads text aloud?"""
+    return ONNX_SPEAKER.fullmatch(path) is not None
+
+
+def is_voice(file: RepoFile) -> bool:
+    """Is this one of such a model's voices, by its name and its size?"""
+    return (
+        VOICE.fullmatch(file.path) is not None
+        and 0 < file.size <= MAX_VOICE_BYTES
+        and file.size % VOICE_ROW_BYTES == 0
+    )
+
+
+def _is_weights(path: str, speaker: bool) -> bool:
+    """Is this file weights? `speaker`: the repository has voices beside
+    its model, so `onnx/model.onnx` is a model that reads aloud. In any
+    other repository that name is a copy nobody here runs, and is left out."""
+    return (
+        _suffix(path) in WEIGHTS
+        or path == CT2_WEIGHTS
+        or path in ONNX_WEIGHTS
+        or (speaker and is_speaker_weights(path))
+    )
+
+
 def safe_path(path: str) -> bool:
     """May this name from a file listing become a path under a model's folder?
 
@@ -175,11 +224,12 @@ def plan_files(files: Sequence[RepoFile]) -> FilePlan:
     saw_weights = False
     older: list[RepoFile] = []
 
+    speaker = any(is_voice(file) for file in files)
     for file in files:
         suffix = _suffix(file.path)
-        is_weights = suffix in WEIGHTS or file.path == CT2_WEIGHTS
+        is_weights = _is_weights(file.path, speaker)
         saw_weights = saw_weights or is_weights
-        wanted = is_weights or suffix in DATA_SUFFIXES or file.path in TEXT_NAMES
+        wanted = is_weights or suffix in DATA_SUFFIXES or file.path in TEXT_NAMES or is_voice(file)
 
         if not wanted:
             if suffix in PICKLE_ERA:
@@ -213,7 +263,7 @@ def plan_files(files: Sequence[RepoFile]) -> FilePlan:
             keep.append(file)
 
     keep.sort(key=lambda file: (file.size, file.path))
-    weights = [file for file in keep if _suffix(file.path) in WEIGHTS or file.path == CT2_WEIGHTS]
+    weights = [file for file in keep if _is_weights(file.path, speaker)]
 
     if not saw_weights:
         if older:
@@ -264,7 +314,7 @@ def plan_files(files: Sequence[RepoFile]) -> FilePlan:
         total_bytes=sum(file.size for file in keep),
         suffixes=tuple(
             suffix
-            for suffix in (*WEIGHTS, CT2_SUFFIX)
+            for suffix in (*WEIGHTS, CT2_SUFFIX, ONNX_SUFFIX)
             if any(_suffix(file.path) == suffix for file in weights)
         ),
     )
@@ -357,6 +407,8 @@ def check_file(path: Path, file: RepoFile) -> str | None:
         # The only `.bin` ever kept. One that is not CTranslate2's format is
         # whatever else goes by that name, which is usually a pickle.
         return f"{file.path} is not a CTranslate2 Whisper model, so it was thrown away."
+    if (file.path in ONNX_WEIGHTS or is_speaker_weights(file.path)) and not looks_like_onnx(path):
+        return f"{file.path} is not an ONNX model, so it was thrown away."
     if file.sha256 is not None:
         matches = sha256_of(path) == file.sha256
     elif file.blob_id is not None:
@@ -369,6 +421,22 @@ def check_file(path: Path, file: RepoFile) -> str | None:
             "so it was thrown away."
         )
     return None
+
+
+def looks_like_onnx(path: Path) -> bool:
+    """Does the file begin as an ONNX model is written?
+
+    An ONNX file is one protobuf message whose first field is the version
+    of the format (field 1, a small whole number): the byte 0x08 and then
+    the number. Not proof, but a pickle, a zip and a safetensors file all
+    begin otherwise, and ONNX Runtime refuses the rest when it loads it.
+    """
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(2)
+    except OSError:
+        return False
+    return len(head) == 2 and head[0] == 0x08 and 1 <= head[1] <= 0x40
 
 
 def looks_like_ct2_whisper(path: Path) -> bool:

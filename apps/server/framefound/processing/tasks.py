@@ -37,6 +37,7 @@ fresh loop. TODO(perf): persistent-loop workers if task volume demands it.
 
 import asyncio
 import bisect
+import contextlib
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -973,6 +974,21 @@ async def _embed_frames(db: AsyncSession, asset: Asset, library: Library, path: 
         if asset.media_type == "video" and await shots.has_windows(db, asset.id):
             describe_shots.delay(str(asset.id))
         await _nudge_looker(db, asset, library)
+        await _top_up_second_index(db)
+
+
+async def _top_up_second_index(db: AsyncSession) -> None:
+    """New frames are searchable: a second search index that is being
+    filled takes them too (ai/search_index.py). After the stage's own
+    commit, and it must never fail the stage, so nothing here raises."""
+    try:
+        from framefound.ai import search_index
+
+        await search_index.top_up(db, get_settings())
+    except Exception:
+        log.warning("search_index.top_up_unavailable", exc_info=True)
+        with contextlib.suppress(Exception):
+            await db.rollback()
 
 
 async def _nudge_looker(db: AsyncSession, asset: Asset, library: Library) -> None:

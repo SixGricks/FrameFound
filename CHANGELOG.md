@@ -238,6 +238,208 @@ versioning: [Semantic Versioning](https://semver.org/).
   `GET /local-models/speech/compare/heard`). The page's regular refresh
   still carries the figures alone.
 
+<<<<<<< HEAD
+=======
+### Added (2026-12-13) — December fixes, phase 2: search models, and a comparison on your catalogue
+- **Search models are added on the AI models page.** A new kind, **ONNX
+  Runtime** (`onnx-search`), beside MLX-VLM, llama.cpp, MLX Whisper and
+  faster-whisper. It takes ONNX builds of models that put pictures and
+  words in one space (CLIP, SigLIP 2 and the like), through the same
+  makers, converters and blocked check and the same licence check as every
+  other model. Its program is the ONNX Runtime FrameFound already has:
+  Install under Software downloads nothing and records the version.
+- **Two `.onnx` files are now downloaded,** and only those:
+  `onnx/vision_model.onnx` and `onnx/text_model.onnx`. Every other
+  `.onnx` (quantised copies, a single combined file) is still left out,
+  and each of the two is checked to begin as an ONNX file before it is
+  kept. A build that keeps its numbers in a separate `.onnx_data` file is
+  not taken yet.
+- **AI models → Search → Compare search models on your catalogue.** The
+  model search uses now and every installed search model prepare the same
+  sample of up to 1,000 pictures and are searched for your approved tags
+  (a tag on three files or more) and up to 40 of the Looker's captions.
+  For each: the share of the right files in the first 10 and 20, with
+  typed tags apart from tags that began as a suggestion; the time for
+  1,000 pictures; the memory held; and the size the whole catalogue's
+  index would be. "Copy the table" gives it as Markdown for
+  `docs/benchmarks.md`. Nothing is written to the catalogue and search
+  keeps using the model it uses. `GET` and `POST
+  /local-models/search/compare`; audit log `local_models.search_compared`.
+- **Cancelling a comparison stops the model being measured** before its
+  next picture, and the job ends only when it has stopped. The model
+  search uses now is loaded before its pictures are timed, as the others
+  are. A model that loads but refuses what it is fed is listed as left
+  out, with what it said, and the rest go on.
+- **A search model's Test** prepares the newest picture and one sentence
+  and reports the time and memory. A search model waits for the memory
+  budget in force like any other model, in the Test and in the comparison.
+- Not in this part: filling a second index and switching search to
+  another model. `FRAMEFOUND_VISION_MODEL` is still read by nothing.
+
+### Added (2026-12-13) — December fixes, phase 2: the Speaker, and one local voice
+- **A third role, the Speaker** (ADR-0029, first of its four parts). A
+  script goes in and a WAV in a generated voice comes out, made on this
+  machine. Nothing is sent anywhere and no paid service is called.
+- **A sixth kind on the AI models page, Kokoro (ONNX Runtime)**
+  (`kokoro-onnx`). It takes ONNX builds of Kokoro-82M (Apache-2.0)
+  through the same makers, converters and blocked check and the same
+  licence check as every other model. Its program installs under Software
+  into its own environment. One `onnx/model*.onnx` file and the English
+  voice files (`voices/*.bin`, American and British) are downloaded; each
+  voice file is checked for its size and shape before it is kept.
+- **AI models → Speaker.** Choose the model, the voice and the speed.
+  **Try it on a sample** reads a short script and reports the time it
+  took and the memory it used, with the sound to listen to. **Read it
+  aloud** takes a script (up to 20,000 characters), a name and a library,
+  and writes `<output folder>/Narration/<name>.wav`. No file is replaced:
+  a second file of the same name becomes `<name> (2).wav`. If the
+  library's folder cannot be written, the file is kept on the FrameFound
+  server and the page says where.
+- **Every file is marked as a synthetic voice, and the mark cannot be
+  turned off.** In the WAV itself (its comment, software, artist and date
+  fields name the model, its build and the voice) and in FrameFound (a new
+  table, `spoken_audio`: engine, model and build, voice and its licence,
+  script, speed, date, who asked). The page lists what has been read with
+  a "Synthetic voice" badge beside each, and plays a file only while it
+  still carries its mark.
+- A reading waits for the memory budget in force like any other model.
+- API: `GET /local-models/speaker`, `PUT /local-models/speaker/settings`,
+  `POST /local-models/speaker/speak`, `GET
+  /local-models/speaker/spoken/{id}/audio`. Audit log:
+  `local_models.speaker_changed`, `local_models.spoke`, `speech.written`.
+  Migration `0043`.
+- Not in this part: placing a reading on a timeline and marking the
+  timeline and its exports; the pronunciation list; cloud voices under a
+  budget; the listening test; voice cloning. A reading written into a
+  library's output folder is not yet shown as synthetic on a clip's own
+  page if a scan catalogues it; that mark comes with the timeline part.
+
+### Added (2026-12-13) — December fixes, phase 2: a reading under a rough cut, marked on the timeline
+- **`build_rough_cut` takes `narration`** (ADR-0029): the name of a
+  reading the Speaker made, or its id. The file is laid whole on a third
+  audio track from the first frame. Its clip is named
+  "Synthetic voice: <file>" and carries a marker saying it is a synthetic
+  voice, what made it, and to set the platform's disclosure; a timeline
+  cannot be written with a reading and without that mark. The reading is
+  not fitted to the picture: the answer gives both lengths, the sequence
+  is as long as the longer, and the editor decides. Existing calls are
+  unchanged, and a timeline without a reading is byte for byte what it
+  was.
+- **Kept with the cut.** Cut history records which reading lies under a
+  cut (migration 0045, one nullable column), so downloading the cut again
+  for another computer brings the reading with it, with that computer's
+  path. The cut's page shows a "synthetic voice" pill, and the record of
+  each export names the reading.
+- A reading that was kept on the FrameFound server because the library's
+  folder could not be written, and a "Try it on a sample" reading, are
+  refused in words: no editing computer could open them.
+- A narrated timeline still comes back, unrecorded, when cut history
+  cannot be written; before, that failure lost the whole export.
+- Not built yet: a reading under selects or a local draft; choosing where
+  on the timeline it starts; the mark on a clip's own page when a scan
+  catalogues a reading's file. Not verified: Premiere and Resolve have
+  not opened a timeline with the third track (Mac check 23).
+
+### Added (2026-12-13) — December fixes, phase 2: names said the way the glossary says
+- **One list for a library's names, in both directions** (ADR-0029). A
+  glossary line can end with `| say: …`, how the name sounds:
+  `Ley = Lee | say: Lay`. Transcription goes on using the spelling and
+  the heard-as spellings exactly as before; the Speaker reads the
+  respelling wherever the name appears in a script, as whole words,
+  whatever the capitals, longer names first ("Brian Ley" before "Ley").
+  The script is kept as written in the record; the job's result lists
+  what was said differently.
+- **AI models → Speaker** lists, before a script is sent, the names the
+  chosen library's glossary will have said differently. The library
+  page's Glossary box explains the `| say:` part and keeps it through a
+  save.
+- The glossary API's entries gain an optional `say_as`; entries without
+  one are stored and returned as they were, so existing callers and the
+  MCP tools are unchanged. No migration.
+- A name that ends in an abbreviation's full stop ("George E. Ley Co.")
+  no longer takes the end of the sentence with it when it is respelled:
+  the stop is kept where a new sentence follows.
+- Not built yet: phoneme spellings (a respelling in letters is all a
+  line holds), and a per-voice list. Whether "Lay" makes Kokoro say Ley
+  right is for the ear on the Mac (Mac check 22).
+
+### Added (2026-12-13) — December fixes, phase 2: search can read a second index, with a way back
+- **AI models → Search → Use this index for search** (ADR-0028, the third
+  of its three steps, for search). Once a second index has every frame,
+  search and "more like this" can be switched to read it: the query is put
+  into numbers by that index's own model and compared only with that
+  index's vectors. Vectors from two models are never compared.
+- **Go back to the built-in model** is at once. The built-in model's
+  vectors are still made for every new file, whatever search reads, so
+  they never fall behind. The index is kept and goes on taking new files.
+- **Only a complete index that is taking new files can be switched to.**
+  The page says why when it cannot: not complete, stopped, its model
+  removed or no longer approved, or its fast lookup not built. An index
+  search is reading cannot be stopped.
+- **If the chosen index stops being readable** (it or its model was
+  removed, the model's maker was blocked), search reads the built-in
+  vectors and the page says so in red, with the reason. Search never
+  answers "nothing found" because of a switch.
+- **Try it on a sample:** type a search of your own; the built-in model
+  and each index that has vectors answer it one after the other, with the
+  measured time to word the search, the time to find the nearest, the rise
+  in the server's memory, and the pictures found. It changes nothing, and
+  a model loaded only for the try is let go of after it.
+- **Fast lookup on PostgreSQL.** When a fill completes it builds a
+  nearest-neighbour index over that index's rows (HNSW, cosine, built
+  without blocking writes). The search query is written to match it.
+- **Not changed, on purpose:** tag suggestions, shot descriptions, rooms,
+  listings and slideshows keep reading the built-in vectors with the
+  built-in model. Their cut-offs were measured on that model's scores and
+  would be wrong on another's. Moving them is a separate decision.
+- **Removed:** `FRAMEFOUND_VISION_MODEL`, which nothing read. A line left
+  in `framefound.env` is ignored.
+- API: `POST /local-models/search/index/{id}/use`, `POST
+  /local-models/search/index/built-in/use`, `POST
+  /local-models/search/index/try`. The state answer gains `using`,
+  `using_built_in`, `using_problem`, and each index `in_use` and
+  `not_ready`. Audit log: `local_models.search_switched`. No migration:
+  the choice is one stored setting.
+- When the index search was switched to cannot be read (its model was
+  removed, say) and search has fallen back by itself, the page still
+  offers **Stay with the built-in model**, which forgets the switch.
+  Before, the choice could not be cleared and came back with the model.
+
+### Added (2026-12-13) — December fixes, phase 2: a second search index, filled in the background
+- **AI models → Search → A second search index** (ADR-0028, the second of
+  its three steps). An installed search model makes a vector for every
+  frame search covers, in a table of its own, beside the vectors search
+  reads. **Search is not changed:** it goes on using the model it uses.
+  Switching to a complete index is the next part.
+- **Start it now or tonight.** It is a job on the local AI lane, behind
+  anything a person is waiting for, and it stops between batches of 64
+  frames when the memory budget in force no longer fits the model or
+  something more urgent is queued, to go on from where it was.
+- **The estimate is said before it starts** and kept beside the progress:
+  the time and the size come from Compare them, when it has measured that
+  model. With no comparison there is no estimate and the page says so.
+- **Stop filling** keeps what was made. **Go on filling** makes only what
+  is missing. A frame whose picture is gone or cannot be read is tried
+  once and counted on the page; a model that refuses what it is fed fails
+  the fill and writes off no frame.
+- **New files are added as they arrive** while an index is filling: after
+  a file's frames are prepared for search, a top-up is queued. A stopped
+  index takes none.
+- Removing the model keeps its vectors; the page says to add the same
+  build again to go on. The index is joined to the re-added model by its
+  maker's name and revision, since a re-added model is a new row.
+- A complete index that was stopped can be told to **Take new files
+  again**.
+- A file that arrives while a fill is finishing is not missed: when the
+  only fill for an index is already running, one more is queued behind it.
+- API: `GET` and `POST /local-models/search/index`, `POST
+  /local-models/search/index/{id}/stop` and `/resume`. Audit log:
+  `local_models.search_index_started`, `_stopped`, `_resumed`. Migration
+  `0044` (two new tables, `search_indexes` and `frame_vectors`).
+- Not in this part: search reading the new vectors, the nearest-neighbour
+  index over them, rebuilding tag prototypes, and removing an index.
+
+>>>>>>> origin/claude/phase2-say-as-1797178313
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.

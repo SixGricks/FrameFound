@@ -12,6 +12,7 @@
 // The test is the server's (the model's newest test job), so a test started
 // from Getting started, or before a reload, is found here all the same.
 
+import { spokenAudioUrl } from "@/lib/speaker";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 
@@ -194,6 +195,7 @@ function Answered({ test, overview }: { test: LocalModelTest; overview: LocalMod
             <pre className="answerbox">{answer.text || "(it heard no words)"}</pre>
           </>
         )}
+        {answer?.form === "said" && <p style={{ margin: "4px 0 0" }}>{answer.text}</p>}
         {answer?.form === "prose" && (
           <>
             <p style={{ margin: "4px 0 0", color: "var(--amber)" }}>
@@ -233,6 +235,24 @@ function Picture({ test }: { test: LocalModelTest }) {
         {sample?.label ?? "A sample of speech"}
         {sample?.filename ? `: ${sample.filename}` : ""}
       </p>
+    );
+  }
+  if (test.kind === "speak") {
+    return (
+      <div className="models-test-words">
+        <p className="faint" style={{ margin: 0 }}>
+          {sample?.label ?? "A short script"}
+          {test.voice ? `, read in the voice ${test.voice}` : ""}. Marked as a synthetic voice.
+        </p>
+        {test.spoken_id && (
+          <audio
+            controls
+            preload="none"
+            src={spokenAudioUrl(test.spoken_id)}
+            style={{ marginTop: 6, width: "100%" }}
+          />
+        )}
+      </div>
     );
   }
   if (test.kind === "text" || !sample) {

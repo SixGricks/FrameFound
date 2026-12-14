@@ -1053,7 +1053,7 @@ def _runtime_check(kind: RuntimeKind | None, support: Support, version: str | No
     return Check("runtime", "Runs on", tone, f"{kind.label} {version}", support.note)
 
 
-_FORMATS = {".safetensors": "safetensors", ".gguf": "GGUF", ".bin": "CTranslate2"}
+_FORMATS = {".safetensors": "safetensors", ".gguf": "GGUF", ".bin": "CTranslate2", ".onnx": "ONNX"}
 
 
 def _count(number: int, thing: str) -> str:

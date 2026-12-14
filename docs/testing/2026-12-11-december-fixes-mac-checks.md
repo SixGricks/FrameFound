@@ -1229,3 +1229,72 @@ watch for while doing the rest.
     - After the comparison (step 15), Read what each engine wrote: look
       for "George E. Ley Company" (MVI_5249), "Mallick" (MVI_5248) and
       "Corey" (MVI_5219) under each engine.
+18. **Search models (added 2026-12-13, phase 2).** No ONNX model was
+    loaded where this was built. On the mini: add `onnx-community` as a
+    converter, install ONNX Runtime under Software, and add an ONNX build
+    of SigLIP 2 base. If Check refuses it, copy what it says (the file
+    names it wants are `onnx/vision_model.onnx` and
+    `onnx/text_model.onnx`). Press Test on the model: it should say it
+    made some hundreds of numbers each from a picture and a sentence. Then
+    Search → Compare them, and copy the table into `docs/benchmarks.md`.
+    If the new model scores near zero on every column while the model in
+    use does not, say so: the padding of its words or the name of its
+    output is the place to look.
+19. **The Speaker (added 2026-12-13, phase 2).** Kokoro was run where
+    this was built, but never through the page and never on a Mac. On the
+    mini: add `hexgrad` as a maker and `onnx-community` as a converter (if
+    you accept both), press Install beside **Kokoro (ONNX Runtime)** under
+    Software, and add `onnx-community/Kokoro-82M-v1.0-ONNX`. If Check
+    refuses it, copy what it says: the files it wants are one
+    `onnx/model*.onnx` and `voices/*.bin`. Under Speaker choose the model
+    and a voice and press **Try it on a sample**: listen, and note the
+    time and memory. Then read three sentences into a library and confirm
+    that `Narration/<name>.wav` is in its output folder, that Premiere
+    imports it, and that Get Info (or `ffprobe`) shows "Synthetic voice"
+    in its comment. Read the same name again: there should be a second
+    file ending ` (2)`, and the first untouched.
+20. **A second search index (added 2026-12-13, phase 2).** Never run on
+    PostgreSQL or with a real model. After updating, confirm the update
+    finished without an error (it runs migration `0044`). Run
+    Search → Compare them first, then **Start a second index** with the
+    SigLIP 2 build, choosing Now. Note the estimate it shows. Watch that
+    the count rises, that Stop filling stops it within a minute and keeps
+    the count, and that Go on filling continues from that count. Edit in
+    Premiere while it runs by day and say if anything stutters. When it
+    says Complete, note the real time against the estimate. Search results
+    should be exactly as before throughout.
+21. **Search reading the second index (added 2026-12-13, phase 2).** The
+    database side was checked on a PostgreSQL in the build container, not
+    on this Mac, and no real model has answered a query. With the index
+    from check 20 complete: under **Try it on a sample** type three
+    searches you know the answers to (a place, an object, a kind of shot)
+    and note for each model the two times, the memory, and whether the
+    pictures are right. Press **Use this index for search**; the top line
+    should name the new model. Run the same three searches on the Search
+    page and from Claude, and open "more like this" on one clip. Note how
+    long a search takes. Add one new file and confirm it is found after
+    the index has taken it (the card's count rises). Press **Go back to
+    the built-in model** and confirm the searches answer as before. Tag
+    suggestions should be unchanged throughout.
+22. **Names said the way the glossary says (added 2026-12-13, phase 2).**
+    No real voice has read a respelling. On the GELCO library's page,
+    open **Glossary** and add `| say: Lay` to the Ley line (and one for
+    any other name the Speaker gets wrong); save, and confirm the line
+    comes back with its `say:` part. On **AI models → Speaker**, choose
+    that library and type a sentence with the name in it: the line under
+    the box should list "Ley → Lay". Read it aloud and listen. If the
+    name is still wrong, try other respellings and note which one works;
+    if none does, say so, because that means the list needs phonemes.
+    Re-transcribe one interview clip and confirm the transcript still
+    spells Ley, not Lay.
+23. **A reading under a rough cut (added 2026-12-13, phase 2).** No
+    editing program has opened one of these timelines. Read a short
+    script aloud into a library (check 22's will do), then ask Claude for
+    a rough cut of two or three clips from that library "with the
+    narration <its name>", with your Mac's profile. Import the file in
+    Premiere: there should be a third audio track holding the WAV from
+    the start, online, named "Synthetic voice: …", with a marker on it.
+    Play it and confirm the sound is the reading at its normal speed and
+    pitch. Do the same import in Resolve if you use it. On the cut's page
+    in FrameFound, confirm the "synthetic voice" pill, and download the
+    cut again from there to confirm the reading comes with it.

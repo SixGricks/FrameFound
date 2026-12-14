@@ -82,3 +82,20 @@ test("the spellings counted are listed most frequent first", () => {
     ["Cory → Corey", 2],
   ]);
 });
+
+test("how a name is said is kept through the box and back", () => {
+  const text = "Ley = Lee | say: Lay\nGELCO |  Say:  JEL-koh \nMallick = Malik\nCorey | say:";
+  const entries = entriesFrom(text);
+  assert.deepEqual(entries, [
+    { term: "Ley", heard_as: ["Lee"], say_as: "Lay" },
+    { term: "GELCO", heard_as: [], say_as: "JEL-koh" },
+    { term: "Mallick", heard_as: ["Malik"] },
+    { term: "Corey", heard_as: [] },
+  ]);
+  assert.equal(linesOf(entries), "Ley = Lee | say: Lay\nGELCO | say: JEL-koh\nMallick = Malik\nCorey");
+  // A save from the page does not drop it, and changing it is a change.
+  assert.equal(glossaryChanged(entries, text), false);
+  assert.equal(glossaryChanged(entries, text.replace("Lay", "Lye")), true);
+  // Anything else after the bar goes to the server, which says what is wrong.
+  assert.deepEqual(entriesFrom("Ley | Lay"), [{ term: "Ley", heard_as: [], say_as: "| Lay" }]);
+});

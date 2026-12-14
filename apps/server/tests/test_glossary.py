@@ -141,3 +141,67 @@ def test_found_names_are_added_without_touching_what_is_there() -> None:
     )
     assert added == [Entry("GELCO", ("Gelko",))]
     assert whole == [*mine, Entry("GELCO", ("Gelko",))]
+
+
+def test_an_entry_can_say_how_the_name_is_said_and_the_line_carries_it() -> None:
+    found = glossary.from_lines(
+        "Ley = Lee, Lay | say: Lay\nGELCO | Say:  JEL-koh \nMallick = Malik"
+    )
+    assert [(e.term, e.heard_as, e.say_as) for e in found] == [
+        ("Ley", ("Lee", "Lay"), "Lay"),
+        ("GELCO", (), "JEL-koh"),
+        ("Mallick", ("Malik",), ""),
+    ]
+    assert glossary.as_lines(found) == (
+        "Ley = Lee, Lay | say: Lay\nGELCO | say: JEL-koh\nMallick = Malik"
+    )
+    # Through storage and back, and an entry without one is stored as before.
+    stored = [e.stored() for e in found]
+    assert stored[2] == {"term": "Mallick", "heard_as": ["Malik"]}
+    assert glossary.entries(stored) == found
+    # Saying a term twice keeps the way of saying it.
+    merged = glossary.checked(
+        [{"term": "Ley", "say_as": "Lay"}, {"term": "ley", "heard_as": ["Lee"]}]
+    )
+    assert merged == [glossary.Entry("Ley", ("Lee",), "Lay")]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Ley | Lay", "Ley | say: L=y", "Ley | say: Lay, Lee", "Ley | say: " + "a" * 81],
+)
+def test_a_way_of_saying_that_cannot_be_kept_is_refused_in_words(line: str) -> None:
+    with pytest.raises(glossary.BadGlossary):
+        glossary.from_lines(line)
+
+
+def test_spoken_replaces_whole_names_longest_first_and_leaves_the_rest() -> None:
+    names = glossary.from_lines("Ley | say: Lay\nBrian Ley | say: Bryan Lay\nMallick = Malik")
+    text, changes = glossary.spoken("Brian  Ley, LEY and Leyland; Malik and Mallick.", names)
+    assert text == "Bryan Lay, Lay and Leyland; Malik and Mallick."
+    assert [(c.heard, c.term) for c in changes] == [("Brian  Ley", "Bryan Lay"), ("LEY", "Lay")]
+    assert glossary.spoken("Nothing here.", names) == ("Nothing here.", [])
+    assert glossary.spoken("Ley", []) == ("Ley", [])
+
+
+def test_a_name_ending_in_a_full_stop_does_not_take_the_end_of_the_sentence_with_it() -> None:
+    names = glossary.from_lines("George E. Ley Co. | say: George E Lay Company\nSt. | say: Saint")
+    said = glossary.spoken(
+        "He works at George E. Ley Co. They built it. George E. Ley Co. built this too, "
+        "said George E. Ley Co.",
+        names,
+    )[0]
+    assert said == (
+        "He works at George E Lay Company. They built it. George E Lay Company built this "
+        "too, said George E Lay Company."
+    )
+    # Before a small letter the stop was the abbreviation's own and goes.
+    assert glossary.spoken("On St. mary's road.", names)[0] == "On Saint mary's road."
+    # Before a capital it cannot be told from the end of a sentence, and is
+    # kept. A title is given its way out by a longer entry, taken first.
+    assert glossary.spoken("On St. Mary's Road.", names)[0] == "On Saint. Mary's Road."
+    longer = glossary.from_lines("St. | say: Saint\nSt. Mary's | say: Saint Mary's")
+    assert glossary.spoken("On St. Mary's Road.", longer)[0] == "On Saint Mary's Road."
+    # A respelling that ends in its own stop is left alone.
+    stopped = glossary.from_lines("Co. | say: Company.")
+    assert glossary.spoken("The Co. They left.", stopped)[0] == "The Company. They left."

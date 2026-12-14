@@ -1074,6 +1074,11 @@ class Cut(Base):
     runtime: Mapped[str | None] = mapped_column(String(30), default=None)
     runtime_version: Mapped[str | None] = mapped_column(String(40), default=None)
     prompt_version: Mapped[str | None] = mapped_column(String(40), default=None)
+    # The reading the Speaker made that lies under it on its own track
+    # (`spoken_audio.id`), so the cut downloads again with it and says it
+    # carries a synthetic voice. Not a foreign key, as the family ids above:
+    # those rows are history and are never deleted.
+    narration_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
 
     pieces: Mapped[list["CutPiece"]] = relationship(
         back_populates="cut", cascade="all, delete-orphan", order_by="CutPiece.position"
@@ -1984,3 +1989,107 @@ class CutDraft(Base):
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class SpokenAudio(Base):
+    """One file the Speaker made: a script read aloud in a generated voice.
+
+    The row is the catalogue's half of the synthetic mark (ADR-0029): every
+    generated voice file has one, written with the file, saying which
+    program, model and voice made it and the script it was given. The file
+    carries the same mark in its own metadata (ai/synthetic_wav.py). There
+    is no column for "synthetic": being in this table is what it means, and
+    nothing here can turn it off.
+
+    Rows are history and are never deleted with a library or a user; a file
+    moved or removed by hand leaves its row.
+    """
+
+    __tablename__ = "spoken_audio"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # "narration": written to a library's output folder. "sample": a short
+    # reading from "Try it on a sample", kept under FrameFound's data folder.
+    purpose: Mapped[str] = mapped_column(String(12), default="narration")
+    title: Mapped[str] = mapped_column(String(200), default="")
+    library_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("libraries.id", ondelete="SET NULL"), default=None, index=True
+    )
+    # Where the file is, as the server spells it.
+    path: Mapped[str] = mapped_column(String(2048))
+    # True when a library's folder could not be written and the file is
+    # under FrameFound's own data folder instead.
+    fallback: Mapped[bool] = mapped_column(Boolean, default=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    # What made it: "kokoro-onnx/0.6.1", the model as `publisher/name`, its
+    # commit and build, and the voice by its name in the model.
+    engine: Mapped[str] = mapped_column(String(60))
+    model: Mapped[str] = mapped_column(String(200))
+    model_revision: Mapped[str] = mapped_column(String(64), default="")
+    variant: Mapped[str] = mapped_column(String(100), default="")
+    voice: Mapped[str] = mapped_column(String(100))
+    # The licence the voice is used under: a built-in voice's is its model's.
+    voice_licence: Mapped[str] = mapped_column(String(200), default="")
+    script: Mapped[str] = mapped_column(Text)
+    speed: Mapped[float] = mapped_column(Float, default=1.0)
+    audio_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    seconds: Mapped[float | None] = mapped_column(Float, default=None)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+
+class SearchIndex(Base):
+    """A second set of search vectors, made by an installed search model
+    beside the ones search reads now (ADR-0028). It is filled in the
+    background; search does not read it until it is switched to, and that
+    is a later step. Nothing here replaces `frames.embedding`."""
+
+    __tablename__ = "search_indexes"
+    __table_args__ = (UniqueConstraint("repo_id", "revision"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # The installed model that fills it. Removing the model keeps the
+    # vectors: they are still that model's, named below.
+    model_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("local_models.id", ondelete="SET NULL"), default=None
+    )
+    repo_id: Mapped[str] = mapped_column(String(200))
+    revision: Mapped[str] = mapped_column(String(64))
+    # The length of its vectors, known from the first one made.
+    dimensions: Mapped[int | None] = mapped_column(default=None)
+    # "filling" (new frames are added as they arrive) or "stopped" (kept as
+    # it is). Whether it is complete is counted, never stored.
+    state: Mapped[str] = mapped_column(String(12), default="filling")
+    # What the page said before it started: from the comparison, when one
+    # had measured this model.
+    estimate_seconds: Mapped[float | None] = mapped_column(Float, default=None)
+    estimate_bytes: Mapped[int | None] = mapped_column(BigInteger, default=None)
+    # Time spent preparing pictures so far, and how many that was.
+    seconds_spent: Mapped[float] = mapped_column(Float, default=0.0)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # When it last had a vector for every frame search covers.
+    complete_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class FrameVector(Base):
+    """One frame's vector in a second search index. A row with no vector is
+    a frame whose picture could not be read: it was tried, and is not asked
+    again, so an index can be complete without it."""
+
+    __tablename__ = "frame_vectors"
+
+    search_index_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("search_indexes.id", ondelete="CASCADE"), primary_key=True
+    )
+    frame_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("frames.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    # L2-normalised, like `frames.embedding`.
+    vector: Mapped[list[float] | None] = mapped_column(Embedding(None), default=None)

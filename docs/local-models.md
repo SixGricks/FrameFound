@@ -169,6 +169,13 @@ A photograph is the simple case: the model is shown its preview.
 The operator assigns an installed model to each role in the UI. Changing a
 role's model does not redo old work unless asked to.
 
+A third role, the **Speaker**, was added on 2026-12-13 (ADR-0029): a
+script goes in and a WAV in a generated voice comes out. It is not served
+through the chat API. Its model (Kokoro, kind `kokoro-onnx`) is run by a
+small program of its own for each reading, started with the kind's Python,
+and held to the same memory budget. Every file it makes is marked as a
+synthetic voice in the file and in the `spoken_audio` table.
+
 ### Runtimes are managed, like models
 
 The five candidates need at least three different programs to run them, and

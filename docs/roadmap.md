@@ -92,9 +92,9 @@ ADR-0017 and data-model.md). *Size: medium to large; three pull requests
 (the test, the second index and re-embed, the switch and the setting).*
 
 Today: `ai/embeddings.py` hard-codes `Xenova/clip-vit-base-patch32`
-(512 dimensions) through ONNX. `FRAMEFOUND_VISION_MODEL` is in
-`config.py` and `.env.example` and nothing reads it; it is removed when
-the setting below exists, since the choice moves to the page.
+(512 dimensions) through ONNX. `FRAMEFOUND_VISION_MODEL` was in
+`config.py` and `.env.example` and nothing read it; it was removed on
+2026-12-13, when the choice moved to the page.
 
 - **Candidates:** SigLIP 2 (base and so400m) and Perception Encoder Core
   L; MobileCLIP2 only if its licence turns out to allow commercial use.
@@ -514,9 +514,245 @@ overnight, as DJ chose.
   transcribe failures "Invalid argument" before the update (not seen
   since); GELCO has no time zone set (a setting).
 
+<<<<<<< HEAD
 **Still to build in Phase 2:** the new search model and text to speech
 (DJ, 13 December: both belong to Phase 2), then the phase report, which
 needs the measurements from the Mac.
+=======
+### 2026-12-13 — Built: search models on the page, and a comparison on the catalogue (phase 2, part 13)
+
+The first of the three steps of ADR-0028 (the test; then the second index
+and the re-embed; then the switch and the setting).
+
+- A fifth kind, **ONNX Runtime** (`local_models/kinds.py`, `OnnxSearch`),
+  so a search model passes the publisher and licence check like every
+  other model. Today's CLIP model is still fetched by name on first use,
+  outside that check; it joins when search can be switched.
+- `ai/embeddings.py` gained `OnnxSearchProvider`, which runs a model from
+  the library. It assumes nothing about the model: the picture's size,
+  crop, mean and spread come from its `preprocessor_config.json`, the
+  padding of its words from its tokenizer files, and the names of what it
+  is fed and what it gives from the ONNX files.
+- `ai/search_benchmark.py` is the comparison: a fixed sample (tagged files
+  first, then the rest in a fixed order), one frame a file, searched for
+  approved tags and the Looker's captions. A job in the local AI lane
+  (`search_compare`), started and read on AI models → Search.
+- Described, not prescribed: the page gives the table and the caveat
+  about suggested tags. It names no winner.
+
+- Tested with stand-ins only. ONNX Runtime and the tokenizer are not in
+  the build machine's environment, so no ONNX file was loaded and no real
+  picture or sentence was prepared. The first real model is Mac check 18,
+  and three guesses are the places to look if it fails: the names of the
+  model's outputs (`image_embeds`, `text_embeds`, `pooler_output`, else
+  the first two-dimensional one), padding for SigLIP (to the length in
+  `tokenizer_config.json`), and the two file names.
+- The name of a SigLIP 2 ONNX build was not checked against Hugging Face.
+- Memory is the whole worker's peak, reported only when the model raised
+  it, as for the processor's speech model.
+
+**Still to build in Phase 2:** the second index and the switch (ADR-0028
+steps 2 and 3), the rest of text to speech (below), then the phase
+report, which needs the measurements from the Mac.
+
+### 2026-12-13 — Built: the Speaker and one local voice (phase 2, part 14)
+
+The first of the four parts of ADR-0029.
+
+- A sixth kind, **Kokoro (ONNX Runtime)** (`local_models/kinds.py`,
+  `KokoroOnnx`), and a third role chosen on AI models → Speaker (model,
+  voice, speed), each with "Try it on a sample".
+- `ai/speaker.py` reads a script; the model runs in its own program
+  (`ai/kokoro_child.py`, started with the kind's Python), so its
+  libraries are not loaded into FrameFound. `ai/synthetic_wav.py` writes
+  and reads the mark in the WAV. A reading is a job in the local AI lane
+  (`speak`), gated by the memory budget.
+- The WAV goes to `<output folder>/Narration/` through the same writer as
+  timelines (`nle/output.py`), which never replaces a file and falls back
+  to the server's own folder when the share is away.
+- The `spoken_audio` table is the record of every generated file.
+
+- Kokoro was run here from the files on the kokoro-onnx project's GitHub
+  release: a 6.7 second sentence in 1.7 seconds, about 0.4 GB at its
+  peak, on a Linux build machine. **Not run on a Mac, and never through
+  the AI models page with a real download:** Hugging Face cannot be
+  reached from here, so the file layout of the ONNX build
+  (`onnx/model*.onnx`, `voices/*.bin`), its pipeline tag and its licence
+  field are from memory. Mac check 19 is where that is found out.
+- **For the operator to decide before it installs:** the maker `hexgrad`
+  (one person, not an organisation) and the converter `onnx-community`
+  have to be on the lists. Kokoro's program turns words into sounds with
+  eSpeak NG (through `phonemizer`), which is GPL-3.0: it is installed
+  beside FrameFound in the program's own environment and run as a
+  separate program, not built into FrameFound, and its licence does not
+  reach the audio it helps make. Only the American and British voices are
+  offered.
+- A reading in a library's output folder may be catalogued by a scan as a
+  sound file like any other; the catalogue does not yet show it as
+  synthetic. That, and the mark on timelines and exports, is the next
+  part.
+
+**Still to build for text to speech:** timeline placement and the mark on
+timelines, exports and the clip's page; the pronunciation list shared
+with the glossary; cloud voices under a budget; the listening test.
+Cloning only if a candidate passes the publisher rule.
+
+### 2026-12-13 — Built: a reading under a rough cut, marked on the timeline (phase 2, part 18)
+
+ADR-0029's "can be placed as an audio track on a rough-cut timeline" and
+"marked on any timeline or export that includes it", for rough cuts.
+`build_rough_cut` takes `narration`, a reading's name or id. The reading
+is one mono clip on a third audio track from the first frame, named
+"Synthetic voice: <file>", with a marker that says what made it and asks
+for the platform's disclosure. The writer has no way to place a reading
+without the name and the marker. Cut history keeps the reading's id
+(migration 0045), a re-download carries it with the right path, the cut's
+page shows a pill, and the export's audit record names it.
+
+Describe, don't prescribe: the reading is not trimmed, stretched or
+slid to fit the picture. The answer says how long each is.
+
+**Checked here:** tests for the track, the name and marker, the sequence
+length, the picture's tracks being unchanged, the path on a Mac and a PC
+profile, re-download, the newest of a name, every refusal, the API field
+and the tool's answer and audit record. Full suites as in the pull
+request. Migration 0045 ran on the PostgreSQL in the build container.
+
+**Not verified:** no editing program has opened one of these files. The
+third track is written the way the first two are, but whether Premiere
+and Resolve import a mono WAV clip with no declared sample rate cleanly
+is Mac check 23.
+
+**Still to build for text to speech:** a reading under selects and local
+drafts; the mark on a clip's own page if a scan catalogues a reading;
+cloud voices under a budget; the listening test. Cloning only if a
+candidate passes the publisher rule.
+
+### 2026-12-13 — Built: names said the way the glossary says (phase 2, part 17)
+
+ADR-0029's pronunciation list, shared with the glossary. A glossary entry
+may carry `say_as`, written on the library page as
+`Ley = Lee | say: Lay`. Hearing is unchanged: the spelling primes
+transcription and the heard-as spellings are replaced in what it writes.
+Speaking is new: before the Speaker reads a script for a library, every
+whole-word appearance of a name that has a `say_as` is replaced by it,
+longer names first. The record keeps the script as written; the job's
+result lists each replacement. The Speaker section shows the same list
+before the script is sent. A "Try it on a sample" reading has no library
+and is read as written.
+
+**Checked here:** server tests for the line syntax both ways, merging,
+refusals, the replacement rule, and a Speaker run whose engine received
+the respelling while the record kept the script; web tests that a save
+from the page keeps `say:` and that the preview follows the server's
+rule. Full suites as in the pull request.
+
+**Not verified:** nothing ran on the Mac, and no real voice has read a
+respelling. Whether a respelling in plain letters is enough for Kokoro,
+or whether it needs phonemes, is Mac check 22.
+
+**Still to build for text to speech:** timeline placement and the mark
+on timelines, exports and the clip's page; cloud voices under a budget;
+the listening test. Cloning only if a candidate passes the publisher
+rule.
+
+### 2026-12-13 — Built: search can read a second index, with a way back (phase 2, part 16)
+
+The third step of ADR-0028, for search and "more like this" only.
+
+- `ai/search_space.py` decides which vectors search reads: the built-in
+  model's (`frames.embedding`) or one complete second index's
+  (`frame_vectors`). The choice is one stored setting, `search_index_id`,
+  read at every search, so a switch takes effect at the next search in
+  every process with no restart. `api/v1/search.py` asks it in two places:
+  text search and "more like this".
+- When the chosen index cannot answer, search reads the built-in vectors
+  and the page says why. It never finds nothing because of a switch.
+- The nearest-neighbour index is an expression index over one search
+  index's rows (`(vector::vector(N))`, `WHERE search_index_id = ...`),
+  because the column has no length of its own. It is built when a fill
+  completes, without blocking writes. The query writes the same
+  expression and puts the index's id into the statement as a literal, so
+  PostgreSQL can see at planning time that the partial index applies.
+- "Try it on a sample" runs one search against any index and returns the
+  time to word it, the time to find the nearest, the rise in the server's
+  peak memory, and the hits.
+- `FRAMEFOUND_VISION_MODEL` is removed from `config.py` and `.env.example`.
+
+**Checked on a real PostgreSQL 16 with pgvector 0.6 in the build
+container** (not the Mac's PostgreSQL): migrations 0001 to 0044 run; the
+fill's save path writes 4,000 vectors into the length-less column; the
+expression index builds and is reported valid; the planner uses it for
+the search query; switched search and "more like this" return the same
+top five as a brute-force comparison. The suite itself still runs on
+SQLite with a stand-in model.
+
+**Three departures from the ADR, to be confirmed:**
+
+1. *Tagging is not switched.* The ADR says "search and tagging read the
+   new column". Tag thresholds, the room classifier's floor and the shot
+   descriptions' confidence cut-offs were all measured on the built-in
+   model's scores. A model trained differently (SigLIP 2 scores are much
+   lower for the same match) would make them wrong without any error
+   showing. So they stay on the built-in model, and moving each is its own
+   piece of work with its own measurement.
+2. *The built-in vectors are always kept up to date*, not only when "keep
+   both" is chosen. That is what the unswitched features read, and it
+   makes the way back instant. The cost is the built-in model's time per
+   new file, as today.
+3. *A switched search loads the index's model's words half into the
+   server process*, as the built-in model's is today, outside the local
+   AI lane: a search cannot wait in a queue. "Try it on a sample" measures
+   what that costs before switching. A try of an index search is not
+   reading is refused while local AI is paused or the model does not fit
+   the budget in force.
+
+**Not verified:** nothing ran on the Mac. No real search model has
+answered a query here: the query side was a stand-in, so a real SigLIP 2
+export's text half (its inputs, its padding) meeting real stored vectors
+is Mac check 21. The page section was not looked at in a browser. The
+container's pgvector is 0.6; the Mac's version decides whether the
+iterative scan the existing search uses applies to the new index too.
+
+**Still to build for the search model:** removing an index from the page;
+a "switch by itself when complete" choice; moving tag suggestions, shot
+descriptions and rooms to a second index, each with its own measurement,
+if the comparison on real footage says it is worth it.
+
+### 2026-12-13 — Built: a second search index, filled in the background (phase 2, part 15)
+
+The second of the three steps of ADR-0028.
+
+- Two tables: `search_indexes` (one row for one installed search model)
+  and `frame_vectors` (one frame's vector in one index). The vector column
+  has no fixed length, because a model's vectors are as long as that model
+  makes them. `frames.embedding` is not touched.
+- `ai/search_index.py` is the fill: batches of 64 frames in a fixed order,
+  saved after each batch, so stopping loses at most one batch and going on
+  repeats nothing. "Complete" is counted each time it is asked, never
+  stored. The job kind is `search_fill`.
+- The processing pipeline asks for a top-up after it embeds a file
+  (`processing/tasks.py`), so the new model stays inside the local AI lane
+  and its memory budget; the pipeline's own worker never loads it.
+- A departure from the ADR's wording, to be confirmed: the ADR says "a new
+  vector column and index for the model family". This is a table, not a
+  column on `frames`, so that no model's vector length is fixed by a
+  migration and nothing is added to the table search reads.
+
+- Tested on SQLite with a stand-in model. **Not run on PostgreSQL:** a
+  `vector` column with no length is allowed by pgvector, but migration
+  `0044` and the first real fill are Mac check 20.
+- **No nearest-neighbour index is built yet.** An index over a column with
+  no fixed length has to be written to match the query that uses it, so it
+  comes with that query in the next part. Until then nothing reads these
+  rows, so nothing is slow.
+- The speed of a real model on the Mac's GPU is unknown; the estimate is
+  only as good as the comparison it comes from, which samples up to 1,000
+  pictures.
+
+Step 3, for search, is the entry of 2026-12-13 "search can read a second
+index" above.
+>>>>>>> origin/claude/phase2-say-as-1797178313
 
 ### 2026-12-11 — Built: December fixes, phase 1
 
