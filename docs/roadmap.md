@@ -3,6 +3,130 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
+
+Plan only; nothing is built. Asked for by the operator: "it doesn't learn
+as someone is named and merged. It should be able to reindex at points and
+suggest merges of people." Proposed for **Phase 3 (quality)**, ahead of
+speaker names, which lean on the same people. Three pull requests, in the
+order below.
+
+**Why it feels like it does not learn** (read from the code, 2026-12-14;
+not measured on the mini):
+
+- **Learning stops at the person's own page.** Naming, confirming and
+  merging do recompute a person's reference face and match bar
+  (`_relearn` in `api/v1/people.py`). Nothing then takes that better
+  reference back to the faces already in the catalogue. Only a *newly
+  detected* face is compared to named people (`detect_faces`); a face
+  found last month is compared again only when the operator presses
+  "Find more" on that one person, 120 faces a time.
+- **Grouping never looks at the groups it already made.**
+  `cluster_unassigned_faces` compares loose faces to each other, 2,000 at
+  a time, and never to existing people, named or not. So each scan can
+  open another unnamed group for somebody who already has five. The last
+  count on record was 2,230 unnamed groups against 5 named people
+  (2026-08-04).
+- **Nothing compares one group to another.** The only merge prompt is
+  typing a name that already exists. Two unnamed groups of the same
+  person, or an unnamed group that is plainly a named person, are never
+  offered.
+- **One reference face per person.** It is the mean of every confirmed
+  face. Merging "Brian in 2012" into "Brian in 2026" moves the mean to a
+  point between the two that looks like neither, so a merge can make
+  matching *worse*. Brian Ley's bar is already pinned at the 0.75 ceiling
+  for this reason (noted 2026-08).
+- **Two earlier plans were never built:** the background "Find more" for
+  every named person, and clearing the faces under 40 pixels that still
+  sit in groups (`future-features.md`, items 1 and 4). Both are folded in
+  here.
+
+**1. A re-check pass.** *Size: medium. One pull request.*
+
+One job, "Re-check faces", that carries what was learned to the whole
+catalogue:
+
+- Every face that is nobody yet, or sits in an unnamed group, is compared
+  to every named person. Above the person's own bar it joins them as an
+  unreviewed guess, the same rule a new detection gets today. Between the
+  search floor and the bar it becomes a suggestion and does not move.
+  Rejections are honoured as now.
+- Loose faces that still match nobody are grouped again, this time
+  against the existing unnamed groups first, so a group grows instead of
+  a twin being opened.
+- Faces under 40 pixels are set aside: kept in the database, out of
+  groups, references and suggestions. Nothing is deleted.
+- **When it runs:** after a name or a merge, and after a batch of
+  confirmations (held back a few minutes so a review session triggers one
+  pass, not fifty); once in the overnight window; and from a **"Re-check
+  faces" button on the People page**, with progress and no terminal. It
+  runs on the processor and yields to ingest during the day.
+- **It reports first.** The button shows what a pass would change (faces
+  that would join each person, suggestions, groups that would grow, small
+  faces set aside) and changes nothing until confirmed. The automatic
+  passes only attach unreviewed guesses and make suggestions, both
+  undoable from the review queue. The same job is an ops command with
+  `--apply`, by the standing rule.
+- **Measured before and after each pass,** on the page: unnamed groups,
+  loose faces, the share of faces with a name, suggestions waiting, and
+  how many of the last pass's guesses the operator accepted or refused.
+  That last figure is how we know whether it is learning.
+- A vector index on `faces.embedding` if the pass takes more than a few
+  minutes at the mini's face count. To measure, not assume.
+
+**2. Merge suggestions.** *Size: medium. One pull request, migration
+included.*
+
+A "Possibly the same person" list on the People page: two groups side by
+side, their best faces, the score, and three answers: **Merge**, **Not
+the same**, **Later**.
+
+- **How a pair is scored:** how close the two groups' references are,
+  backed by how many of their individual faces agree, so one lucky pair
+  of faces cannot propose a merge.
+- **Never in the same picture.** Two groups whose faces appear together
+  in one frame are two people, and are never offered. This is the
+  strongest evidence available and costs one join. The same rule also
+  stops the re-check pass attaching two faces in one frame to one person.
+- **Order:** unnamed group into a named person first (most useful, least
+  risky), then unnamed with unnamed, then two named people (a duplicate
+  such as "Stef" and "Stef Grick").
+- **"Not the same" is remembered,** per pair, in a new table, and carried
+  along when either side is later merged, so a refused pair is not
+  offered again under a new id. Siblings are the case.
+- **Suggesting never merges.** Only the operator's answer moves faces,
+  as with face suggestions today.
+- **A merge can be undone.** Today the merged group's row is deleted and
+  the merge cannot be reversed. Each merge is recorded (which faces came
+  from where, their state before), with an "Undo" on the person's page.
+- Refreshed by the re-check pass; an accepted merge triggers the next
+  pass, which is the learning loop asked for.
+
+**3. More than one look per person.** *Size: small to medium. One pull
+request; needs 1 for its measurements.*
+
+A person keeps up to a handful of reference faces instead of one mean:
+their confirmed faces are grouped by look (age, glasses, beard, profile)
+and a new face is compared to the nearest. A merge then *adds* a look
+instead of blurring two. The match bar is learned per look, and a
+rejection still excludes the face for the whole person. Judged on the
+accept/refuse figure from item 1: it ships only if that figure improves
+on the mini's own people.
+
+**Unchanged:** every name is typed by the operator; nothing leaves the
+Mac; no face crops are stored; "Forget this person" is still a real
+delete; turning faces off stops detection and suggestions and keeps the
+names. The detector and recogniser (SCRFD and ArcFace) stay as they are:
+the gaps above are in what happens after detection, and a new face model
+would have to pass the AI models page's licence and maker checks first.
+
+**To confirm with the operator:**
+
+- Whether a strong match may join a named person unreviewed (today's rule
+  for new detections, and the default above), or whether everything found
+  by a pass should wait as a suggestion.
+- Phase 3 placement and the order above.
+
 ### 2026-12-12 — Planned: speech-to-text choices, a new search model, and text-to-speech
 
 Plan only; nothing is built. Three items, in this order. Decisions are
@@ -974,7 +1098,8 @@ been run on the live catalogue; both wait for the owner.
   timestamps, loudness, and hot-folder files worked on first.
 - **Phase 3: quality.** Detections, log footage, questions for the
   Looker, the ranker, a tag vocabulary for each library (brief item 11),
-  GPS course geofences and speaker names.
+  GPS course geofences, faces that learn from naming and merging
+  (planned 2026-12-14, above) and speaker names.
 - **Phase 4: local jobs.** The sort planner, quote digests and
   `find_quotes`, `render_cut`, captions and graphics, cut-history import,
   black detection, then `revise_cut`.
