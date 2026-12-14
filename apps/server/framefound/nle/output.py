@@ -581,8 +581,9 @@ def _into_library(
     if reason is not None:
         raise _NotMounted(reason[0].lower() + reason[1:].rstrip("."))
     # Checked again at the moment of writing: a link can appear after the
-    # path was accepted.
-    folder = safe_join(root, relative)
+    # path was accepted. `_inside`, so a link that points at itself is
+    # named as that on Python 3.13 too, which resolves it without complaint.
+    folder = _inside(root, relative)
     current = root.resolve()
     # The default folder is a stored library setting, and a link can lead
     # to a folder of another name: both spellings are checked, here, so no
