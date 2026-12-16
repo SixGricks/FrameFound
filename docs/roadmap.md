@@ -3,6 +3,31 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-16 — Planned: a cleaner tagging and tag review UI
+
+Plan only; nothing is built. Asked for by the operator: "The tagging and
+reviewing tags process is clumsy. I want the UI on that cleaned up in a
+future PR." The findings and the design are in
+[tagging-review-ui.md](tagging-review-ui.md); read from the code, not yet
+checked against a real review session. In short: the review queue opens
+under the tag table, works one tag at a time, has three ways to answer
+and no undo; tags go on one picture at a time; a tag cannot be renamed,
+merged or deleted. Five pull requests, screens only, the learning
+unchanged:
+
+1. **Review gets its own screen**, with next tag, one way to answer, and a
+   queue that refills. *Medium.*
+2. **Undo, and a list of what was answered**, so a wrong No can be found.
+   *Small to medium.*
+3. **Review by picture and by shoot**, filtered by source and folder.
+   *Medium.*
+4. **Tag many at once** from Browse, Search and the viewer. *Medium.*
+5. **Tag housekeeping**: rename, merge, delete; a table that sorts and
+   searches. *Small to medium.*
+
+**To confirm with the operator:** which points are the ones felt, desk or
+phone, and the order. No phase is proposed until then.
+
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
 Plan only; nothing is built. Asked for by the operator: "it doesn't learn
