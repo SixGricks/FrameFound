@@ -25,8 +25,9 @@ unchanged:
 5. **Tag housekeeping**: rename, merge, delete; a table that sorts and
    searches. *Small to medium.*
 
-**To confirm with the operator:** which points are the ones felt, desk or
-phone, and the order. No phase is proposed until then.
+The operator confirmed on 2026-12-16 that all of the points are felt, so
+all five stay, in this order. **Still to confirm:** whether review is done
+mostly at the desk or on a phone, and which phase this goes in.
 
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 

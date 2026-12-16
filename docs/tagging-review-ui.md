@@ -150,9 +150,9 @@ shared code path.
 
 ## To confirm with the operator
 
-- Which of the thirteen points above are the ones actually felt, and
-  anything missing. This list is from the code, not from watching a
-  review session.
+- ~~Which of the thirteen points above are the ones actually felt.~~
+  Answered 2026-12-16: all of them. All five pieces stay in the plan, in
+  the order above.
 - Whether review is mostly done at the desk or on a phone. Pieces 1 and 3
   lean on the keyboard; a phone needs swipe or large buttons instead.
 - Order. If putting tags on is the worse half, piece 4 goes first.
