@@ -29,8 +29,9 @@
 - **If the aim is that nothing leaves the building,** only a local model
   does that, and it is worth building for that reason alone.
 
-Which of the two matters more is the operator's call, and it decides the
-order of the work. The recommendation at the end assumes both matter.
+**The operator's answer, 2026-12-16: the aim is to save money.** Privacy
+is not the driver. So the order is the cheap Claude first, and a local
+model only if what is still being spent afterwards justifies building it.
 
 ## How the chat works today
 
@@ -146,7 +147,9 @@ between turns matters more than writing speed.
 - It answers cost. It does **not** answer privacy: everything still goes
   to Anthropic.
 
-**B. A local conversation, handed to Claude on request.** Recommended.
+**B. A local conversation, handed to Claude on request.** The shape to
+build if a local model is built at all; second in line now that the aim
+is cost.
 
 - A fourth role on the AI models page, **Chat**, beside Looker, Editor
   and Speaker. The same rule, gate and budgets.
@@ -237,16 +240,27 @@ Sizes are guesses. In order:
 
 ## Recommendation
 
-1. **Now, no code:** read the month's `chat` spend on the Security page,
-   and try Haiku 5.5 as the chat model for a week. Note where it falls
-   short.
-2. **Next, one small pull request:** the measurement in step 1, run with
-   Gemma 4 12B (installed) and gpt-oss-20b.
-3. **Then decide** on the scorecard: build B (a local conversation with
-   Hand to Claude) if a local model picks the right tool on the look-up
-   questions about as often as Claude did and answers in a tolerable
-   time. If not, stay with A and add the advisor tool.
-4. **C only after B has been used for a while,** with its own figures on
+In this order, because the aim is to save money (the operator,
+2026-12-16):
+
+1. **Now, no code:** note the month's `chat` spend on the Security page,
+   then set Chat model to Haiku 5.5. That alone should cut what a
+   question costs to a fraction. Use it for a week or two and note where
+   its answers fall short of Opus.
+2. **One small pull request:** teach `ai/spend.py` Haiku 5.5's dearer
+   rate above 100,000 tokens, so the budget stays true on a long
+   conversation.
+3. **If Haiku falls short on the hard jobs, one small to medium pull
+   request:** the advisor tool, so Haiku asks Opus only when it needs to,
+   or failing that an "Ask Opus" button that starts the hard question on
+   the bigger model.
+4. **Then look at the ledger again.** A local model can only save what
+   is still being spent. If chat costs a dollar or two a month on Haiku,
+   stop: the measuring and building in B would cost more of the
+   operator's time than they could ever return. If it is still a real
+   sum, do the measurement (step 1 of B) with Gemma 4 12B and
+   gpt-oss-20b, and build B only on a good scorecard.
+5. **C only after B has been used for a while,** with its own figures on
    how often the operator pressed Hand to Claude.
 
 ## Sources

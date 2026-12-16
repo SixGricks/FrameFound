@@ -16,16 +16,19 @@ small phase.
   bulk tag decisions) stay with Claude. No automatic test for "necessary"
   is reliable, so hand-over is by fixed rules and a button, and asks
   before anything is sent.
-- **Now, no code:** read the month's `chat` spend, and try Haiku 5.5 as
-  the chat model (already offered; one fortieth of Opus 5.5 to read).
-- **1. Measure on the mini.** *Small. One pull request.* Replay stored
-  conversations' first questions against Gemma 4 12B and gpt-oss-20b:
-  same tool, valid arguments, time to first word, memory. Stop if poor.
-- **2. A local conversation with "Hand to Claude".** *Medium to large.
-  Two or three pull requests, an ADR first.* A Chat role on the AI models
-  page, a short read-only tool list, tool calls as validated JSON through
-  the model server, a second provider in the chat engine.
-- **3. Automatic hand-over by rule.** *Later, only on figures from 2.*
+- **The aim is to save money** (the operator, 2026-12-16), so the cheap
+  Claude comes first and a local model only if it would still pay.
+- **Now, no code:** note the month's `chat` spend, then set the chat
+  model to Haiku 5.5 (already offered; one fortieth of Opus 5.5 to read).
+- **1. Keep the budget true on Haiku.** *Small. One pull request.*
+  `ai/spend.py` learns Haiku 5.5's dearer rate above 100,000 tokens.
+- **2. Opus only when needed.** *Small to medium. One pull request, only
+  if Haiku falls short.* Anthropic's advisor tool, or an "Ask Opus"
+  button.
+- **3. Look at the ledger again; a local model only if it would pay.**
+  Measure Gemma 4 12B and gpt-oss-20b on stored questions first (*small*),
+  then a local conversation with "Hand to Claude" (*medium to large, an
+  ADR first*). Automatic hand-over by rule last, on figures.
 
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
