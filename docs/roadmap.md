@@ -3,6 +3,30 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-16 — Researched: connecting to InDesign
+
+Plan only; nothing is built or tested in InDesign. Asked for by the
+operator: "review if FrameFound could connect with InDesign also." The
+report is [indesign.md](indesign.md). It can, and the server side mostly
+exists: a listing already comes back in order with captions and each
+file's path on a named computer. Proposed for after Phase 3, in this
+order, each small enough to stop after:
+
+1. **Listings in the Claude (MCP) connector** (`list_listings`,
+   `get_listing`), read-only. Claude then fills a brochure through the
+   InDesign job runner already on the mini. *Size: small.*
+2. **Labelled frames in templates,** so a fill is the same every time.
+   Documentation only.
+3. **An InDesign panel (UXP),** a third client of the panel API, only if
+   1 is in regular use. Starts with a hello-world that settles the
+   network permission problem left open on the Premiere panel.
+   *Size: medium.*
+4. **"Used in print",** read back from a document's links. A catalogue
+   write from a client, so a separate decision and an ADR first.
+
+Not planned: Adobe's cloud InDesign APIs (enterprise only, files leave
+the network), InDesign Server, IDML written by the server, CEP.
+
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
 Plan only; nothing is built. Asked for by the operator: "it doesn't learn
