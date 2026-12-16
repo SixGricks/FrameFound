@@ -3,6 +3,30 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-16 — Researched: a local model for the chat panel, with Claude when needed
+
+Research and a recommendation only; nothing is built or measured. Asked
+for by the operator: "consider if a local AI model could run the chat and
+only call for Claude when necessary." The report is
+[local-chat.md](local-chat.md). Proposed for **after Phase 3**, as its own
+small phase.
+
+- **Finding:** a local model can take the look-up questions (one or two
+  read-only tool calls); the long jobs (cuts, selects, judging pictures,
+  bulk tag decisions) stay with Claude. No automatic test for "necessary"
+  is reliable, so hand-over is by fixed rules and a button, and asks
+  before anything is sent.
+- **Now, no code:** read the month's `chat` spend, and try Haiku 5.5 as
+  the chat model (already offered; one fortieth of Opus 5.5 to read).
+- **1. Measure on the mini.** *Small. One pull request.* Replay stored
+  conversations' first questions against Gemma 4 12B and gpt-oss-20b:
+  same tool, valid arguments, time to first word, memory. Stop if poor.
+- **2. A local conversation with "Hand to Claude".** *Medium to large.
+  Two or three pull requests, an ADR first.* A Chat role on the AI models
+  page, a short read-only tool list, tool calls as validated JSON through
+  the model server, a second provider in the chat engine.
+- **3. Automatic hand-over by rule.** *Later, only on figures from 2.*
+
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
 Plan only; nothing is built. Asked for by the operator: "it doesn't learn
