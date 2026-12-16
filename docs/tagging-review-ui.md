@@ -80,8 +80,19 @@ learning changes under this plan; it is about the screens.
 
 ## Proposed design
 
-Five pieces, each one pull request, in the order that removes the most
-friction first. Sizes are guesses until the first one is built.
+Five pieces, each one pull request. Sizes are guesses until the first one
+is built.
+
+**Priority, from the operator (2026-12-16):** "Tagging and not having Next
+is the worst issue." So the build order is:
+
+- **First, Next on its own.** A small pull request ahead of the rest of
+  piece 1: **Next tag** and **Previous tag** on the review as it is today,
+  and an emptied queue that moves on to the next tag with something
+  waiting. Web only; the tag list the page already holds is enough.
+- **Then piece 4** (tag many at once), reading "tagging" as putting tags
+  on. To be corrected if the operator meant the review alone.
+- **Then** the rest of piece 1, and pieces 2, 3 and 5.
 
 **1. Review gets its own screen.** *Medium. Web only.*
 
@@ -155,4 +166,5 @@ shared code path.
   the order above.
 - Whether review is mostly done at the desk or on a phone. Pieces 1 and 3
   lean on the keyboard; a phone needs swipe or large buttons instead.
-- Order. If putting tags on is the worse half, piece 4 goes first.
+- Whether "tagging" in the priority above means putting tags on (piece
+  4, as read here) or the review as a whole.

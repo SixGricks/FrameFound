@@ -25,8 +25,10 @@ unchanged:
 5. **Tag housekeeping**: rename, merge, delete; a table that sorts and
    searches. *Small to medium.*
 
-The operator confirmed on 2026-12-16 that all of the points are felt, so
-all five stay, in this order. **Still to confirm:** whether review is done
+The operator confirmed on 2026-12-16 that all of the points are felt, and
+that the worst is "tagging and not having Next". So **Next tag** ships
+first as a small pull request of its own, then item 4, then the rest.
+**Still to confirm:** whether review is done
 mostly at the desk or on a phone, and which phase this goes in.
 
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
