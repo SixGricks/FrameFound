@@ -3,14 +3,16 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
-### 2026-12-16 — Researched: connecting to InDesign
+### 2026-12-16 — Researched and parked: connecting to InDesign
 
-Plan only; nothing is built or tested in InDesign. Asked for by the
+**Parked by the operator, 2026-12-16: "Forget InDesign for now." Not
+scheduled in any phase; nothing is built or tested in InDesign.** The
+research is kept for when it is picked up again. Asked for by the
 operator: "review if FrameFound could connect with InDesign also." The
 report is [indesign.md](indesign.md). It can, and the server side mostly
 exists: a listing already comes back in order with captions and each
-file's path on a named computer. Proposed for after Phase 3, in this
-order, each small enough to stop after:
+file's path on a named computer. If it is taken up, the order would be,
+each small enough to stop after:
 
 1. **Listings in the Claude (MCP) connector** (`list_listings`,
    `get_listing`), read-only. Claude then fills a brochure through the

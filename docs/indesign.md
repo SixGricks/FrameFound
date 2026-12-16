@@ -1,5 +1,9 @@
 # InDesign — could FrameFound connect, and should it?
 
+**Parked by the operator on 2026-12-16 ("Forget InDesign for now").
+Nothing below is scheduled. Kept as research for when it is picked up
+again.**
+
 Research, not a commitment. Written 2026-12-16 to answer one question from
 the operator: *could FrameFound connect with InDesign as well as Premiere
 and Lightroom?* Nothing here was run in InDesign; the Adobe facts are from
