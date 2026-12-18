@@ -1387,3 +1387,12 @@ watch for while doing the rest.
     are the right size and whether each name appears under the right
     person. Try one cut holding a clip that has no proxy yet and check
     the refusal names the clip.
+33. **Recording a finished timeline (added 2026-12-18, phase 4).** In
+    Premiere, open a sequence that was finished there and export it
+    (File, Export, Final Cut Pro XML). On the Cuts page open "Record a
+    finished Premiere timeline", choose GELCO and the file. Check the
+    piece count against the sequence and read the clips it would leave
+    out: each should be something that really is not in the library
+    (music, a graphic). Record it, open it from the list and check a
+    few in and out points against Premiere. Choose the same file again:
+    it should say it is already in history.

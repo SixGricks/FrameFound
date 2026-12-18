@@ -6,6 +6,14 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 4, local jobs: record a finished timeline
+Written and tested on Linux; not tried with a real Premiere export.
+- **Cuts → "Record a finished Premiere timeline".** Choose the .xml
+  Premiere exports; the page says which clips it found and which it
+  would leave out, then records the cut so its shots count as used.
+- The same timeline is not recorded twice. Clips are matched by file
+  name; the footage is not opened.
+
 ### Added (2026-12-18) — Phase 4, local jobs: a cut you can watch
 Written and tested on Linux with ffmpeg; not run on the Mac.
 - **Cuts → a cut → "Watch it".** Render a version into one MP4 from the

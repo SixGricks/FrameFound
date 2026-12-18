@@ -3,6 +3,50 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: a finished Premiere timeline recorded from the Cuts page (phase 4, part 5)
+
+Item 5 of "Phase 4, written without the December brief", below.
+"Built" means written and tested, nothing more: **it has not been given
+a real Premiere export.** Tests ran on Linux, on SQLite, on hand-written
+timeline files.
+
+**What it does.** Cuts → "Record a finished Premiere timeline", under
+the list. Choose a library and the .xml file Premiere exports (File,
+Export, Final Cut Pro XML). The page says what it would record before
+anything is recorded: the title, how many pieces were found in the
+library and how long they run, and the clips it would leave out by
+name. "Record in cut history" then adds it to the list as an imported
+cut, dated by the file, and its shots count as used in `find_shots` and
+`recent_cuts`.
+
+This is what `framefound ops shots import-cut` has done from Terminal
+since phase 1, with a look first and without Terminal.
+
+**What it refuses.** A file that is not an FCP7 XML timeline, one with
+no video clips, a timeline none of whose clips is in the library chosen
+(it asks whether the library is right), and a timeline already in
+history under the same title with the same pieces (it links to that
+cut). A read-only account cannot import.
+
+**Not in this part.**
+
+- **Clips are matched by file name**, and by the timeline's path where a
+  name is in two folders. A clip renamed after it was cut is not found.
+- **Speed changes are not read.** Every piece is recorded at normal
+  speed, as the command line does.
+- **Only video tracks.** Music, titles and nested sequences are not
+  recorded.
+- **It is always a first version** of a cut of its own. Recording a
+  Premiere revision as the next version of a cut already here is not
+  offered.
+- No Final Cut Pro X (.fcpxml) and no Premiere project files.
+- Nothing for Claude: no MCP tool takes a file.
+
+**Where it lives.** `nle/cut_import.py`, `POST /cuts/import` in
+`api/v1/cuts.py`; web `components/CutImport.tsx`, `lib/cutImport.ts`.
+Tests: `tests/test_cut_import.py`, `apps/web/tests/cutImport.test.mjs`.
+No migration.
+
 ### 2026-12-18 — Built: a cut you can watch, with captions and name lines (phase 4, parts 3 and 4)
 
 Items 3 and 4 of "Phase 4, written without the December brief", below.
@@ -184,7 +228,7 @@ Claude tokens spent.
    name line under a speaker where the line has a name. "Graphics" may
    have meant more (titles, logos); the first pull request stops at
    captions and name lines.
-5. **Cut-history import.** *Reading: fairly sure.* `framefound ops shots
+5. **Cut-history import.** *Reading: fairly sure.* **Built 2026-12-18 (above).** `framefound ops shots
    import-cut` already records a finished Premiere timeline in cut
    history, from the command line. Scope: the same from the Cuts page
    (choose an XML file, see what it would record, record it), so cuts

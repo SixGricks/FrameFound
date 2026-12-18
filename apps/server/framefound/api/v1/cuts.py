@@ -78,7 +78,7 @@ from framefound.local_models import availability, jobs
 from framefound.local_models.kinds import is_demo_runtime
 from framefound.media import cut_render
 from framefound.media import folders as folders_lib
-from framefound.nle import drafts, roughcut, shotlist
+from framefound.nle import cut_import, drafts, roughcut, shotlist
 
 # The lane's task module brings the queue's client for the wake-up, and with
 # it every kind of job (`draft_cut` among them, registered by nle.drafts).
@@ -1316,6 +1316,100 @@ async def delete_cut(cut_id: uuid.UUID, user: CurrentUser, db: DbDep, request: R
     cut_render.forget(get_settings().data_dir, cut_id)
     log.info("cuts.deleted", cut_id=str(cut_id), by=str(user.id))
     return Response(status_code=204)
+
+
+# ------------------------------------------------------- a finished timeline
+
+
+class ImportIn(BaseModel):
+    library_id: uuid.UUID
+    # The timeline file's text (Final Cut Pro 7 XML), read by the browser.
+    xml: str = Field(min_length=1, max_length=cut_import.MAX_CHARS)
+    filename: str = Field(default="", max_length=300)
+    title: str = Field(default="", max_length=300)
+    client: str = Field(default="", max_length=200)
+    # When it was cut; the page sends the file's own date.
+    cut_on: datetime | None = None
+    # False: say what would be recorded. True: record it.
+    record: bool = False
+
+
+class ImportLineOut(_Out):
+    name: str
+    in_s: float
+    out_s: float
+    asset_id: uuid.UUID | None
+    relative_path: str | None
+
+
+class ImportOut(_Out):
+    title: str
+    pieces: int
+    matched: int
+    duration_s: float
+    unmatched: list[str]
+    lines: list[ImportLineOut]
+    # A cut already in history with this title and these pieces.
+    already_id: uuid.UUID | None
+    # The cut this call recorded.
+    recorded_id: uuid.UUID | None
+
+
+IMPORT_LINES = 400
+
+
+@router.post("/import", response_model=ImportOut)
+async def import_timeline(
+    body: ImportIn, user: CurrentUser, db: DbDep, request: Request
+) -> ImportOut:
+    """Read a finished Premiere timeline and, with `record`, put it in cut
+    history, so its shots count as used (nle/cut_import.py). Clips are
+    matched by file name; the footage is not opened."""
+    if user.role == "readonly":
+        raise HTTPException(403, "A read-only account cannot import a timeline.")
+    library = await db.get(Library, body.library_id)
+    if library is None:
+        raise HTTPException(404, "No such library.")
+    try:
+        reading = await cut_import.read(
+            db, library, body.xml, title=body.title, filename=body.filename
+        )
+        recorded: Cut | None = None
+        if body.record:
+            recorded = await cut_import.record(
+                db, reading, client=body.client, cut_on=body.cut_on, created_by=user.id
+            )
+    except cut_import.CannotImport as err:
+        raise HTTPException(409 if body.record else 422, str(err)) from None
+    if recorded is not None:
+        await auth_service.audit(
+            db,
+            "cuts.imported",
+            actor_user_id=user.id,
+            ip=client_ip(request),
+            detail={"cut_id": str(recorded.id), "title": recorded.title, "pieces": reading.matched},
+        )
+        await db.commit()
+        log.info("cuts.imported", cut_id=str(recorded.id), by=str(user.id))
+    return ImportOut(
+        title=reading.title,
+        pieces=len(reading.lines),
+        matched=reading.matched,
+        duration_s=reading.duration_s,
+        unmatched=reading.unmatched,
+        lines=[
+            ImportLineOut(
+                name=line.name,
+                in_s=line.in_s,
+                out_s=line.out_s,
+                asset_id=line.asset_id,
+                relative_path=line.relative_path,
+            )
+            for line in reading.lines[:IMPORT_LINES]
+        ],
+        already_id=reading.already.id if reading.already else None,
+        recorded_id=recorded.id if recorded else None,
+    )
 
 
 # ------------------------------------------------------------- a preview

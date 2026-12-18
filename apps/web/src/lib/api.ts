@@ -241,6 +241,35 @@ export interface SortPlan {
 export const sortPlanCsvUrl = (libraryId: string) =>
   `/api/v1/libraries/${libraryId}/sort-plan?format=csv`;
 
+/** A finished timeline read for cut history (POST /cuts/import). */
+export interface CutImportLine {
+  name: string;
+  in_s: number;
+  out_s: number;
+  asset_id: string | null;
+  relative_path: string | null;
+}
+
+export interface CutImport {
+  title: string;
+  pieces: number;
+  matched: number;
+  duration_s: number;
+  unmatched: string[];
+  lines: CutImportLine[];
+  already_id: string | null;
+  recorded_id: string | null;
+}
+
+export interface CutImportAsk {
+  library_id: string;
+  xml: string;
+  filename: string;
+  title: string;
+  cut_on: string | null;
+  record: boolean;
+}
+
 /** A cut's preview: one MP4 the Mac renders from the search copies. */
 export interface CutRender {
   state: "none" | "queued" | "working" | "done" | "failed";
@@ -4782,6 +4811,8 @@ export const api = {
   cutReviewRequest: (id: string) =>
     request<CutReviewRequest>(`/cuts/${encodeURIComponent(id)}/review-request`),
   /** Deletes one version; the others keep their numbers. */
+  importCut: (ask: CutImportAsk) =>
+    request<CutImport>("/cuts/import", { method: "POST", body: JSON.stringify(ask) }),
   cutRender: (id: string) =>
     request<CutRender>(`/cuts/${encodeURIComponent(id)}/render`, { cache: "no-store" }),
   askCutRender: (id: string, want: { captions: boolean; names: boolean }) =>
