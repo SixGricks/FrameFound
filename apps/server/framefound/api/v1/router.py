@@ -15,6 +15,7 @@ from framefound.api.v1.clip_looks import router as clip_looks_router
 from framefound.api.v1.cuts import router as cuts_router
 from framefound.api.v1.develop import router as develop_router
 from framefound.api.v1.duplicates import router as duplicates_router
+from framefound.api.v1.face_recheck import router as face_recheck_router
 from framefound.api.v1.gdrive import router as gdrive_router
 from framefound.api.v1.libraries import router as libraries_router
 from framefound.api.v1.listing_suggestions import router as listing_suggestions_router
@@ -52,6 +53,9 @@ api_v1.include_router(storage_router)
 api_v1.include_router(duplicates_router)
 api_v1.include_router(places_router)
 api_v1.include_router(basemaps_router)
+# Before the people router: its `/{person_id}` routes would read "recheck"
+# as a person's id.
+api_v1.include_router(face_recheck_router)
 api_v1.include_router(people_router)
 api_v1.include_router(tags_router)
 api_v1.include_router(slideshows_router)

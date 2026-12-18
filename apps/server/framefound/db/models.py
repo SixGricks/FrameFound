@@ -706,6 +706,8 @@ class Face(Base):
       detected  - clustering's own guess, awaiting judgement
       confirmed - the operator agreed
       rejected  - the operator said no; never re-offered for this person
+      small     - under 40 pixels on its frame; set aside by a re-check, in no
+                  group, never matched or suggested (ai/face_recheck.py)
     """
 
     __tablename__ = "faces"
@@ -744,7 +746,52 @@ class Face(Base):
     # 'pending' | 'rejected'. Rejections are kept so the next sweep does not
     # offer the same face for the same person again.
     suggestion_state: Mapped[str | None] = mapped_column(String(16), default=None)
+    # The re-check pass that made this face a guess or a suggestion, and the
+    # person it said, so the next report can count how many of a pass's the
+    # operator accepted and refused (ai/face_recheck.py). No foreign key on
+    # the person: a refusal must outlive the question being asked again.
+    recheck_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("face_recheck_runs.id", ondelete="SET NULL"), default=None, index=True
+    )
+    recheck_person_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FaceRecheckRun(Base):
+    """One re-check of the faces already in the catalogue (ai/face_recheck.py).
+
+    The row is the pass: its report, its progress and the figures before
+    and after, so the People page can show them without a terminal and they
+    outlive a tab. `held` is a pass a review session has asked for and that
+    waits for the session to go quiet.
+    """
+
+    __tablename__ = "face_recheck_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # button | review | overnight | ops
+    trigger: Mapped[str] = mapped_column(String(12), default="button")
+    # held | queued | reporting | reported | applying | done | failed
+    state: Mapped[str] = mapped_column(String(12), default="queued", index=True)
+    # Set when the pass is to change things, not only report.
+    apply_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    applied: Mapped[bool] = mapped_column(Boolean, default=False)
+    # For `held`: not before this moment.
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    phase: Mapped[str] = mapped_column(String(40), default="")
+    done: Mapped[int] = mapped_column(default=0)
+    total: Mapped[int] = mapped_column(default=0)
+    message: Mapped[str] = mapped_column(String(500), default="")
+    # What the pass would change, or did (Plan.summary).
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # The People page's figures before the pass and after it (measures).
+    before: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    after: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Written with every progress line: a run that goes quiet has died.
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class Slideshow(Base):

@@ -3,9 +3,76 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: re-check faces (phase 3, part 1)
+
+The first of the three pull requests planned on 2026-12-14, below, and the
+first part of **Phase 3 (quality)**. "Built" means written and tested,
+nothing more: **it has not run on the Mac or on the real catalogue.** The
+tests ran on Linux, on SQLite, with made-up face vectors and blank frames.
+Migration **0046**, which only adds a table and two columns.
+
+**What the owner can now do:**
+
+- **Press "Re-check faces" on the People page.** It works out what a pass
+  would change and shows it: how many faces would join each named person,
+  how many would be offered as suggestions, how many would join an unnamed
+  group that is already there, how many new groups, and how many small
+  faces would be set aside. Nothing changes until **Do it**. Progress shows
+  on the page and outlives the tab.
+- **See whether it is learning.** The card shows faces with a name (and
+  the share), unnamed groups, loose faces, suggestions waiting and small
+  faces set aside, each with what it was before the last pass, and how many
+  of the last pass's guesses were accepted and refused.
+- **Leave it alone.** The same pass runs five minutes after a review
+  session goes quiet (a name, a merge, confirmations, accepted
+  suggestions), and at 04:00 Eastern every night. By day it gives way to
+  new footage: if the vision queue holds work, the pass is left for the
+  night.
+- **Run it from a terminal:** `framefound ops recheck_faces` reports,
+  `--apply` does it.
+
+**What a pass does** (`ai/face_recheck.py`):
+
+- Every face that is nobody yet (loose, or in an unnamed group) is compared
+  to every named person. At or above the person's own bar it joins them as
+  an unreviewed guess; between the search floor and the bar it becomes a
+  suggestion and does not move. An unnamed group left empty is removed.
+- Loose faces that match nobody are compared to the unnamed groups that
+  exist before a new group is opened. The scanner's grouping of new faces
+  now does the same, and is no longer held to 2,000 faces a time.
+- Faces under 40 pixels on their frame are never matched or grouped. A
+  pass asked for by hand (the button, or the command with `--apply`) sets
+  them aside as `source='small'`: in the database, in no group. The
+  automatic passes leave them where they are, because setting aside cannot
+  be undone from the review queue.
+- A face the operator refused for a person is not given or offered to that
+  person again. Two faces in one frame are never given to one person.
+  Nothing is confirmed.
+
+**Decided here, to confirm with the operator:**
+
+- **A strong match joins a named person unreviewed** (the plan's default,
+  and the rule a new detection already gets). It is a checkbox on the
+  card: off, everything a pass finds waits as a suggestion.
+- **Small faces are measured against the frame's picture as it is on disk
+  now.** A face whose frame cannot be read is not judged small.
+
+**Not built, from the plan's item 1:**
+
+- The vector index on `faces.embedding`. The pass reads every candidate
+  face into memory and compares with numpy; how long that takes at the
+  mini's face count is not measured. To measure first, as planned.
+- There is no way on the page to bring a set-aside face back into
+  matching. Naming it from its photograph still works.
+
+**Still to build in Phase 3:** merge suggestions and undoing a merge (item
+2 below), more than one look per person (item 3), then detections, log
+footage, the ranker, a tag vocabulary for each library, GPS course
+geofences and speaker names.
+
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
-Plan only; nothing is built. Asked for by the operator: "it doesn't learn
+Item 1 is built (2026-12-18, above); items 2 and 3 are not. Asked for by the operator: "it doesn't learn
 as someone is named and merged. It should be able to reindex at points and
 suggest merges of people." Proposed for **Phase 3 (quality)**, ahead of
 speaker names, which lean on the same people. Three pull requests, in the
@@ -638,11 +705,10 @@ overnight, as DJ chose.
   transcribe failures "Invalid argument" before the update (not seen
   since); GELCO has no time zone set (a setting).
 
-<<<<<<< HEAD
 **Still to build in Phase 2:** the new search model and text to speech
 (DJ, 13 December: both belong to Phase 2), then the phase report, which
 needs the measurements from the Mac.
-=======
+
 ### 2026-12-13 — Built: search models on the page, and a comparison on the catalogue (phase 2, part 13)
 
 The first of the three steps of ADR-0028 (the test; then the second index
@@ -876,7 +942,6 @@ The second of the three steps of ADR-0028.
 
 Step 3, for search, is the entry of 2026-12-13 "search can read a second
 index" above.
->>>>>>> origin/claude/phase2-say-as-1797178313
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

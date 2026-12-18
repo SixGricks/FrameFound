@@ -6,6 +6,41 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 3, quality: re-check faces
+Written and tested on Linux, with SQLite and made-up face vectors: nothing
+below has run on the Mac or on the real catalogue.
+- **Re-check faces, on the People page.** Takes what naming, confirming
+  and merging have taught to the faces already in the catalogue. Every
+  face that is nobody yet is compared to every named person: a strong
+  match joins them as an unreviewed guess, a weaker one becomes a
+  suggestion and does not move. Loose faces join the unnamed groups that
+  exist before a new one is opened. The button reports first and changes
+  nothing until **Do it**.
+- **It also runs by itself:** five minutes after a review session goes
+  quiet, and at 04:00 Eastern each night. By day it gives way to new
+  footage.
+- **Faces under 40 pixels are set aside** by a pass you ask for: kept in
+  the database, in no group, never matched or suggested. Nothing is
+  deleted.
+- **Figures to judge it by:** faces with a name, unnamed groups, loose
+  faces and suggestions waiting, before and after the last pass, and how
+  many of its guesses you accepted and refused.
+- **A setting:** whether a strong match may join a named person
+  unreviewed (on by default), or everything waits as a suggestion.
+- `framefound ops recheck_faces` reports from a terminal; `--apply` does it.
+- A face you refused for a person is never given or offered to that
+  person by a pass, and two faces in one frame are never given to one
+  person.
+- Grouping new faces (the scanner's own pass) now compares them to the
+  existing unnamed groups first, and is no longer held to 2,000 a time.
+- Migration `0046`: a new table, `face_recheck_runs`, and two nullable
+  columns on `faces`.
+
+### Fixed (2026-12-18)
+- Merge conflict markers left in this file, `docs/roadmap.md` and
+  `docs/mac.md` by the merge of phase 2, parts 13 to 18. Both sides are
+  kept; only the markers are gone.
+
 ### Added (2026-12-12) — December fixes, phase 2: speed and transcripts (in progress)
 - **One read of each original.** A new video on the share was read three
   times: for its proxy, for its transcript and for its frames. The proxy
@@ -238,8 +273,6 @@ versioning: [Semantic Versioning](https://semver.org/).
   `GET /local-models/speech/compare/heard`). The page's regular refresh
   still carries the figures alone.
 
-<<<<<<< HEAD
-=======
 ### Added (2026-12-13) — December fixes, phase 2: search models, and a comparison on your catalogue
 - **Search models are added on the AI models page.** A new kind, **ONNX
   Runtime** (`onnx-search`), beside MLX-VLM, llama.cpp, MLX Whisper and
@@ -439,7 +472,6 @@ versioning: [Semantic Versioning](https://semver.org/).
 - Not in this part: search reading the new vectors, the nearest-neighbour
   index over them, rebuilding tag prototypes, and removing an index.
 
->>>>>>> origin/claude/phase2-say-as-1797178313
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.

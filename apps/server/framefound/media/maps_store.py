@@ -148,6 +148,10 @@ class FaceConfig:
     # lookup: every name in the system was typed by the operator.
     suggest_across_libraries: bool = True
     purge_on_disable: bool = False
+    # A re-check pass (ai/face_recheck.py) lets a face at or above a named
+    # person's own bar join them as an unreviewed guess, the rule a new
+    # detection gets. Off: everything a pass finds waits as a suggestion.
+    recheck_joins_unreviewed: bool = True
 
     @property
     def active(self) -> bool:

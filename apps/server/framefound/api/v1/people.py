@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 
+from framefound.ai import face_recheck
 from framefound.ai import people as people_lib
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep, require_admin
 from framefound.db.models import Asset, Face, Frame, Person, catalogued
@@ -91,6 +92,7 @@ class JudgementRequest(BaseModel):
 class FaceSettingsOut(BaseModel):
     enabled: bool
     suggest_across_libraries: bool
+    recheck_joins_unreviewed: bool
     people_count: int
     faces_count: int
     unnamed_clusters: int
@@ -99,6 +101,7 @@ class FaceSettingsOut(BaseModel):
 class FaceSettingsUpdate(BaseModel):
     enabled: bool | None = None
     suggest_across_libraries: bool | None = None
+    recheck_joins_unreviewed: bool | None = None
 
 
 def _reviewable() -> Any:
@@ -470,6 +473,7 @@ async def name_person(
     await db.commit()
     await _relearn(db, person)
     log.info("people.named", person_id=str(person_id), name=name)
+    await face_recheck.learned(db)
     return PersonOut(
         id=person.id,
         name=person.name,
@@ -496,6 +500,7 @@ async def confirm_faces(
     )
     await db.commit()
     await _relearn(db, person)
+    await face_recheck.learned(db)
     return {"confirmed": _rows(result)}
 
 
@@ -574,6 +579,7 @@ async def confirm_above(
     await db.commit()
     await _relearn(db, person)
     confirmed = _rows(result)
+    await face_recheck.learned(db)
     log.info(
         "people.confirmed_above",
         person_id=str(person_id),
@@ -631,6 +637,8 @@ async def discover_more(
     eligible = (
         Face.embedding.is_not(None),
         _reviewable(),
+        # A face a re-check set aside as too small tells nobody apart.
+        Face.source != face_recheck.SMALL,
         # Only faces that are nobody yet: loose, or in a cluster no one has
         # named. A face already attributed to a *named* person is somebody
         # else's answer and is not up for grabs here.
@@ -769,6 +777,7 @@ async def accept_suggestions(
     )
     await db.commit()
     await _relearn(db, person)
+    await face_recheck.learned(db)
     return {"accepted": _rows(result)}
 
 
@@ -836,9 +845,15 @@ async def merge_people(
         .where(Face.suggested_person_id.in_((other_id, person_id)), Face.person_id == person_id)
         .values(suggested_person_id=None, suggested_similarity=None, suggestion_state=None)
     )
+    # And the count of what a re-check pass got right: a guess made for the
+    # one that is going was a guess about this person.
+    await db.execute(
+        update(Face).where(Face.recheck_person_id == other_id).values(recheck_person_id=person_id)
+    )
     await db.delete(source)
     await db.commit()
     await _relearn(db, target)
+    await face_recheck.learned(db)
     count = _rows(moved)
     log.info("people.merged", into=str(person_id), from_=str(other_id), faces=count)
     return {"faces_moved": count}
@@ -937,6 +952,7 @@ async def face_settings(_user: CurrentUser, db: DbDep) -> FaceSettingsOut:
     return FaceSettingsOut(
         enabled=config.enabled,
         suggest_across_libraries=config.suggest_across_libraries,
+        recheck_joins_unreviewed=config.recheck_joins_unreviewed,
         people_count=people_count,
         faces_count=faces_count,
         unnamed_clusters=unnamed,
@@ -953,6 +969,8 @@ async def update_face_settings(
         config.enabled = bool(fields["enabled"])
     if "suggest_across_libraries" in fields:
         config.suggest_across_libraries = bool(fields["suggest_across_libraries"])
+    if "recheck_joins_unreviewed" in fields:
+        config.recheck_joins_unreviewed = bool(fields["recheck_joins_unreviewed"])
     await save_face_config(db, config)
     log.info("people.settings_updated", enabled=config.enabled)
     return await face_settings(_user, db)

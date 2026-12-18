@@ -718,9 +718,73 @@ function bulkBody(pick: BulkPick) {
 export interface FaceSettings {
   enabled: boolean;
   suggest_across_libraries: boolean;
+  /** May a re-check let a strong match join a named person unreviewed? */
+  recheck_joins_unreviewed: boolean;
   people_count: number;
   faces_count: number;
   unnamed_clusters: number;
+}
+
+/** The People page's figures, the ones a re-check is judged by. */
+export interface FaceMeasures {
+  faces: number;
+  faces_with_a_name: number;
+  named_share: number;
+  loose_faces: number;
+  unnamed_groups: number;
+  suggestions_waiting: number;
+  small_set_aside: number;
+}
+
+/** What a re-check would change, or did. */
+export interface FaceRecheckReport {
+  considered: number;
+  joins: number;
+  suggestions: number;
+  groups_grown: number;
+  faces_into_groups: number;
+  new_groups: number;
+  faces_into_new_groups: number;
+  small: number;
+  sets_small_aside: boolean;
+  unmeasured: number;
+  people: { id: string; name: string; joins: number; suggestions: number }[];
+  people_more: number;
+}
+
+export interface FaceRecheckRun {
+  id: string;
+  /** button | review | overnight | ops */
+  trigger: string;
+  /** queued | reporting | reported | applying | done | failed */
+  state: string;
+  applied: boolean;
+  phase: string;
+  done: number;
+  total: number;
+  message: string;
+  report: FaceRecheckReport | null;
+  before: FaceMeasures | null;
+  after: FaceMeasures | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface FaceRecheck {
+  enabled: boolean;
+  run: FaceRecheckRun | null;
+  measures: FaceMeasures;
+  /** The newest pass that made a guess or a suggestion, and its answers. */
+  last_pass: {
+    run_id: string;
+    finished_at: string | null;
+    trigger: string;
+    made: number;
+    accepted: number;
+    refused: number;
+    waiting: number;
+  } | null;
+  joins_unreviewed: boolean;
 }
 
 export interface TagHit {
@@ -3743,6 +3807,10 @@ export const api = {
     }),
   forgetPerson: (id: string) => request<void>(`/people/${id}`, { method: "DELETE" }),
   faceSettings: () => request<FaceSettings>("/people/settings/current"),
+  faceRecheck: () => request<FaceRecheck>("/people/recheck/current"),
+  startFaceRecheck: () => request<FaceRecheckRun>("/people/recheck/start", { method: "POST" }),
+  applyFaceRecheck: (runId: string) =>
+    request<FaceRecheckRun>(`/people/recheck/${runId}/apply`, { method: "POST" }),
   updateFaceSettings: (patch: Partial<FaceSettings>) =>
     request<FaceSettings>("/people/settings/current", {
       method: "PUT",

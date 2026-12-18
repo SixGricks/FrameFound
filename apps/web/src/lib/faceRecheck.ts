@@ -1,0 +1,166 @@
+// "Re-check faces" on the People page, in words. The report is the server's
+// count of what a pass would change; nothing here decides anything.
+
+import type { FaceMeasures, FaceRecheck, FaceRecheckReport, FaceRecheckRun } from "./api";
+
+function many(count: number, one: string, more: string): string {
+  return count === 1 ? `1 ${one}` : `${count.toLocaleString("en-US")} ${more}`;
+}
+
+export function facesText(count: number): string {
+  return many(count, "face", "faces");
+}
+
+/** Is a pass waiting its turn or under way? */
+export function recheckActive(run: FaceRecheckRun | null | undefined): boolean {
+  return !!run && (run.state === "queued" || run.state === "reporting" || run.state === "applying");
+}
+
+/** Does a report wait for the operator's answer? */
+export function recheckWaitsForAnswer(run: FaceRecheckRun | null | undefined): boolean {
+  return !!run && run.state === "reported" && !!run.report;
+}
+
+/** Would the pass in this report change anything at all? */
+export function reportChangesAnything(report: FaceRecheckReport): boolean {
+  return (
+    report.joins +
+      report.suggestions +
+      report.faces_into_groups +
+      report.faces_into_new_groups +
+      (report.sets_small_aside ? report.small : 0) >
+    0
+  );
+}
+
+/** One line for each thing a pass would do ("would") or did ("did"). */
+export function reportLines(report: FaceRecheckReport, tense: "would" | "did"): string[] {
+  const would = tense === "would";
+  const lines: string[] = [];
+  if (report.joins > 0) {
+    lines.push(
+      `${facesText(report.joins)} ${would ? "would join" : "joined"} a named person as ${
+        report.joins === 1 ? "an unreviewed guess" : "unreviewed guesses"
+      }, to confirm or refuse on that person's page.`,
+    );
+  }
+  if (report.suggestions > 0) {
+    lines.push(
+      `${facesText(report.suggestions)} ${would ? "would be" : "were"} offered as ${
+        report.suggestions === 1 ? "a suggestion" : "suggestions"
+      }. A suggestion does not move the face.`,
+    );
+  }
+  if (report.faces_into_groups > 0) {
+    lines.push(
+      `${facesText(report.faces_into_groups)} ${would ? "would join" : "joined"} ${many(
+        report.groups_grown,
+        "unnamed group that is already there",
+        "unnamed groups that are already there",
+      )}.`,
+    );
+  }
+  if (report.new_groups > 0) {
+    lines.push(
+      `${many(report.new_groups, "new unnamed group", "new unnamed groups")} ${
+        would ? "would be made" : report.new_groups === 1 ? "was made" : "were made"
+      } from ${facesText(report.faces_into_new_groups)}.`,
+    );
+  }
+  if (report.small > 0) {
+    lines.push(
+      report.sets_small_aside
+        ? `${facesText(report.small)} under 40 pixels ${
+            would ? "would be" : "were"
+          } set aside: kept, but in no group and never matched.`
+        : `${facesText(report.small)} under 40 pixels ${
+            would ? "would be" : "were"
+          } left out of matching. Press Re-check faces to set them aside.`,
+    );
+  }
+  return lines;
+}
+
+/** "Stef Grick: 12 to join, 3 suggested", for each person in the report. */
+export function peopleLines(report: FaceRecheckReport): string[] {
+  const lines = report.people.map((person) => {
+    const parts: string[] = [];
+    if (person.joins > 0) parts.push(`${person.joins.toLocaleString("en-US")} to join`);
+    if (person.suggestions > 0) {
+      parts.push(`${person.suggestions.toLocaleString("en-US")} suggested`);
+    }
+    return `${person.name}: ${parts.join(", ")}`;
+  });
+  if (report.people_more > 0) {
+    lines.push(`and ${many(report.people_more, "more person", "more people")}`);
+  }
+  return lines;
+}
+
+export function shareText(share: number): string {
+  return `${Math.round(share * 100)}%`;
+}
+
+export interface MeasureRow {
+  label: string;
+  now: string;
+  /** What it was before the last pass that changed anything; "" when unknown. */
+  before: string;
+}
+
+/** The figures a pass is judged by, with what they were before it. */
+export function measureRows(now: FaceMeasures, before: FaceMeasures | null): MeasureRow[] {
+  const n = (value: number) => value.toLocaleString("en-US");
+  const was = (pick: (m: FaceMeasures) => string) => (before ? pick(before) : "");
+  return [
+    {
+      label: "Faces with a name",
+      now: `${shareText(now.named_share)} (${n(now.faces_with_a_name)} of ${n(now.faces)})`,
+      before: was((m) => shareText(m.named_share)),
+    },
+    { label: "Unnamed groups", now: n(now.unnamed_groups), before: was((m) => n(m.unnamed_groups)) },
+    { label: "Loose faces", now: n(now.loose_faces), before: was((m) => n(m.loose_faces)) },
+    {
+      label: "Suggestions waiting",
+      now: n(now.suggestions_waiting),
+      before: was((m) => n(m.suggestions_waiting)),
+    },
+    {
+      label: "Small faces set aside",
+      now: n(now.small_set_aside),
+      before: was((m) => n(m.small_set_aside)),
+    },
+  ];
+}
+
+/** What the operator made of the last pass's guesses: how we know whether it is learning. */
+export function lastPassText(last: FaceRecheck["last_pass"]): string {
+  if (!last || last.made === 0) return "";
+  const answered = last.accepted + last.refused;
+  if (answered === 0) {
+    return `The last pass made ${many(last.made, "guess", "guesses")}. None has been answered yet.`;
+  }
+  return `Of the last pass's ${many(last.made, "guess", "guesses")}, you accepted ${last.accepted.toLocaleString(
+    "en-US",
+  )} and refused ${last.refused.toLocaleString("en-US")}; ${last.waiting.toLocaleString(
+    "en-US",
+  )} still wait.`;
+}
+
+/** What a pass under way is doing. */
+export function progressText(run: FaceRecheckRun): string {
+  if (run.state === "queued") return "Waiting for the worker to pick it up.";
+  const doing = run.phase || (run.state === "applying" ? "Saving" : "Reading faces");
+  if (run.total > 0) {
+    return `${doing}: ${run.done.toLocaleString("en-US")} of ${run.total.toLocaleString("en-US")}.`;
+  }
+  return `${doing}.`;
+}
+
+/** What started a pass, in the page's words. */
+export function triggerText(trigger: string): string {
+  if (trigger === "review") return "after your last review session";
+  if (trigger === "overnight") return "overnight";
+  if (trigger === "ops") return "from the command line";
+  return "from this page";
+}

@@ -1298,3 +1298,15 @@ watch for while doing the rest.
     pitch. Do the same import in Resolve if you use it. On the cut's page
     in FrameFound, confirm the "synthetic voice" pill, and download the
     cut again from there to confirm the reading comes with it.
+24. **Re-check faces (added 2026-12-18, phase 3).** Tested on made-up face
+    vectors and blank frames; never run on the real catalogue. On
+    **People**, press **Re-check faces** and read the report before
+    pressing **Do it**: note how long the report takes (every face that is
+    nobody yet is read into memory), and whether the count of faces under
+    40 pixels looks right against a few you know. After **Do it**, open a
+    named person and judge the unreviewed guesses: the card's "accepted and
+    refused" line is the figure that says whether the bar is right. If the
+    guesses are poor, untick "Let a strong match join" and everything waits
+    as a suggestion. The automatic passes need the worker and the
+    scheduler running; the next morning the card should say "The last
+    pass, overnight".
