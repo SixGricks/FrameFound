@@ -1361,3 +1361,11 @@ watch for while doing the rest.
     ten offers are right, say so: the offers are not worth having
     without a voice model. Then say **Yes, on all of them** on one clip,
     press **Done naming**, and confirm the names read in the transcript.
+30. **The sort plan (added 2026-12-18, phase 4).** With a real shoot
+    waiting in GELCO's **To Sort**, open **Libraries**, GELCO, **Sort
+    plan**. For each folder suggested, say whether that is where you
+    would have put those files. Write down every one that is wrong and
+    every file with no suggestion that you knew where to put; those are
+    what the planner needs next. Then move one group on the share and
+    confirm, a few minutes later, that the plan no longer lists them and
+    the files show under their new folder.

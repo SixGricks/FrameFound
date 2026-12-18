@@ -6,6 +6,16 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 4, local jobs: the sort planner
+Written and tested on Linux with SQLite; not run on the Mac.
+- **Libraries → a library → "Sort plan".** For each file waiting in To
+  Sort, the folder it belongs in and why, from where files shot at the
+  same course or place already are, or the same camera on the same day.
+- Last year's folder is offered for this year and marked "new folder".
+  A suggestion most neighbours do not agree with is marked "not sure".
+- A report: nothing is moved. A sheet can be downloaded, and Claude has
+  `sort_plan`.
+
 ### Added (2026-12-18) — Phase 3, quality: who is talking
 Written and tested on Linux with SQLite; not run on the Mac.
 - **A clip's transcript → "Who is talking".** A name is offered beside a

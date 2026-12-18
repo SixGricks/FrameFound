@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 
@@ -756,3 +756,67 @@ async def choose_library_tags(
         tags=len(chosen) if chosen is not None else None,
     )
     return await library_tags(library_id, user, db)
+
+
+class SortMoveOut(BaseModel):
+    asset_id: uuid.UUID
+    filename: str
+    from_folder: str
+    # None: nothing to go on.
+    to_folder: str | None
+    # course | place | day | none
+    basis: str
+    why: str
+    new_folder: bool
+    # Most of the files it was compared with are in `to_folder`.
+    sure: bool
+
+
+class SortPlanOut(BaseModel):
+    hot_folders: list[str]
+    waiting: int
+    placed: int
+    sorted_files: int
+    moves: list[SortMoveOut]
+
+
+@router.get("/{library_id}/sort-plan", response_model=None)
+async def library_sort_plan(
+    library_id: uuid.UUID,
+    _user: CurrentUser,
+    db: DbDep,
+    folder: str | None = None,
+    format: str = "json",
+) -> SortPlanOut | Response:
+    """Where each file waiting in this library's hot folders belongs, from
+    where files like it already are (media/sort_plan.py). A report: nothing
+    is moved. `format=csv` gives the same plan as a sheet."""
+    from framefound.media import sort_plan
+
+    library = await _get_library(db, library_id)
+    found = await sort_plan.for_library(db, library, folder)
+    if format == "csv":
+        return Response(
+            content=sort_plan.as_csv(found),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="sort-plan.csv"'},
+        )
+    return SortPlanOut(
+        hot_folders=found.hot_folders,
+        waiting=len(found.moves),
+        placed=found.placed,
+        sorted_files=found.sorted_files,
+        moves=[
+            SortMoveOut(
+                asset_id=move.asset_id,
+                filename=move.filename,
+                from_folder=move.from_folder,
+                to_folder=move.to_folder,
+                basis=move.basis,
+                why=move.why,
+                new_folder=move.new_folder,
+                sure=move.sure,
+            )
+            for move in found.moves
+        ],
+    )

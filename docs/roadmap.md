@@ -3,6 +3,106 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: the sort planner (phase 4, part 1)
+
+Item 1 of "Phase 4, written without the December brief", below. "Built"
+means written and tested, nothing more: **it has not run on the Mac or
+on a real To Sort folder.** Tests ran on Linux, on SQLite; the Libraries
+page was driven once in a browser against made-up files.
+
+**What it does.** For each file waiting in a library's hot folders (To
+Sort unless changed) it says which folder the file belongs in, from where
+files like it already are, and why in one line: "6 of 6 FC8482 files shot
+at the same place are in Jacobs Creek/2026/Drone."
+
+- **The evidence, strongest first:** the same course outline (part 5 of
+  Phase 3), then within 750 m of files already sorted, then no position
+  but the same camera on the same day.
+- **Its own kind.** A drone file follows the drone files there, not the
+  photos shot beside them: the same camera where it has been there
+  before, the same kind of file (video, photo, sound) otherwise.
+- **Last year's folder, for this year.** When the only neighbours are
+  from another year and their folder has the year in its path, the year
+  is swapped: `Ledgerock/2025/Drone` becomes `Ledgerock/2026/Drone`,
+  marked "new folder" when nothing is in it yet.
+- **Not sure is said.** When fewer than half of the neighbours agree the
+  folder is still suggested, marked "not sure". Nothing to go on is said
+  too, with the reason.
+- **It moves nothing.** FrameFound does not change originals. Move the
+  files on the share and the catalogue follows them, as it has since
+  "sort a file before it is processed".
+
+**Where to find it.** Libraries → a library → **Sort plan**, with a
+sheet to download; `sort_plan` for Claude (a token that can read is
+enough); `GET /libraries/{id}/sort-plan`.
+
+**Not in this part.** No model is asked: it is counting, on purpose, so
+the reason can be checked. It does not read file names or what is in the
+picture, so a first visit to a new place gets no suggestion. It does not
+rename files. Moving them for you is not built and would need the
+standing rule about originals changed first.
+
+**Where it lives.** `media/sort_plan.py`, `api/v1/libraries.py`,
+`mcp/ingest.py`, `components/LibrarySortPlan.tsx`. Tests:
+`tests/test_sort_plan.py`, `tests/test_mcp_sort_plan.py`,
+`apps/web/tests/sortPlan.test.mjs`.
+
+### 2026-12-18 — Planned: Phase 4, written without the December brief
+
+The operator asked for Phase 4 on 2026-12-18, on the same pull request as
+Phase 3. The roadmap names Phase 4's items in one line ("The sort
+planner, quote digests and `find_quotes`, `render_cut`, captions and
+graphics, cut-history import, black detection, then `revise_cut`") and
+the brief that said what each meant is lost. Below is what I take each to
+mean, how sure I am, and the order. **Correct any of these and the item
+changes.** "Local jobs" I read as: work the Mac does by itself, with no
+Claude tokens spent.
+
+1. **The sort planner.** *Reading: a guess, but a useful one.* **Built
+   2026-12-18 (above).** Says where each file in To Sort belongs. Reports;
+   moves nothing.
+2. **Quote digests and `find_quotes`.** *Reading: fairly sure.* Today
+   Claude finds a quote by searching transcripts and then reading them,
+   which costs tokens. Scope: `find_quotes` returns whole spoken
+   sentences that match, each with the clip, the cut points already
+   stored (phase 2), how loud it is, and who said it where a name is on
+   the line (phase 3, part 6), short enough to choose from without
+   opening a transcript. A "digest" I take to be one short entry per
+   interview: who speaks, how long, and its strongest few lines, so a
+   whole shoot can be skimmed. First pull request: `find_quotes` and a
+   digest made by rule (longest clean sentences), no model. Open: whether
+   the digest was meant to be written by the local Editor model.
+3. **`render_cut`.** *Reading: fairly sure.* A rough cut is an XML file
+   for Premiere today; nobody can watch it without opening Premiere.
+   Scope: render a cut from cut history to one MP4 on the Mac with
+   ffmpeg, from the proxies, as a preview to watch or send. Not a
+   finished export: proxy quality, straight cuts.
+4. **Captions and graphics.** *Reading: half a guess.* Scope: on a
+   rendered preview, burn in the captions from the transcript, and a
+   name line under a speaker where the line has a name. "Graphics" may
+   have meant more (titles, logos); the first pull request stops at
+   captions and name lines.
+5. **Cut-history import.** *Reading: fairly sure.* `framefound ops shots
+   import-cut` already records a finished Premiere timeline in cut
+   history, from the command line. Scope: the same from the Cuts page
+   (choose an XML file, see what it would record, record it), so cuts
+   made before history began count as "used".
+6. **Black detection.** *Reading: fairly sure.* Clips that start or end
+   on black, or with the lens cap on, are offered as shots today. Scope:
+   find black stretches when a clip is analysed, keep them, and leave
+   them out of `find_shots` and of cuts.
+7. **`revise_cut`.** *Reading: fairly sure.* Scope: change a cut that is
+   in cut history without building it again from nothing: drop a piece,
+   swap one, trim one, reorder. Writes a new XML beside the old and a new
+   row in cut history that names the one it came from.
+
+Also waiting, from the brief's item 12 and moved here on 2026-12-12:
+stereo music written as two linked left and right tracks. It goes after
+item 7 unless the operator wants it sooner.
+
+Each item is its own commit on the pull request, with its own roadmap
+entry saying what was and was not built.
+
 ### 2026-12-18 — Built: who is talking, offered from who is on screen (phase 3, part 6)
 
 Item 2 of "the rest of Phase 3, written without the December brief",

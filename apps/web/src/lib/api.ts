@@ -217,6 +217,30 @@ export interface AssetDetail extends AssetSummary {
   look: AssetLook | null;
 }
 
+/** Where one waiting file belongs. The server works it out by counting
+ *  where files like it already are; nothing is moved. */
+export interface SortMove {
+  asset_id: string;
+  filename: string;
+  from_folder: string;
+  to_folder: string | null;
+  basis: "course" | "place" | "day" | "none";
+  why: string;
+  new_folder: boolean;
+  sure: boolean;
+}
+
+export interface SortPlan {
+  hot_folders: string[];
+  waiting: number;
+  placed: number;
+  sorted_files: number;
+  moves: SortMove[];
+}
+
+export const sortPlanCsvUrl = (libraryId: string) =>
+  `/api/v1/libraries/${libraryId}/sort-plan?format=csv`;
+
 /** The transcript as a caption file (the session cookie authorises it). */
 export const subtitlesUrl = (assetId: string, format: "srt" | "vtt") =>
   `/api/v1/assets/${assetId}/subtitles?format=${format}`;
@@ -4042,6 +4066,7 @@ export const api = {
     request<{ faces_moved: number; merge_id: string }>(`/people/${into}/merge/${from}`, {
       method: "POST",
     }),
+  sortPlan: (libraryId: string) => request<SortPlan>(`/libraries/${libraryId}/sort-plan`),
   libraryTags: (libraryId: string) => request<LibraryTags>(`/libraries/${libraryId}/tags`),
   chooseLibraryTags: (libraryId: string, tagIds: string[] | null) =>
     request<LibraryTags>(`/libraries/${libraryId}/tags`, {

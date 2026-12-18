@@ -257,6 +257,7 @@ async def test_the_tools_are_what_the_docs_promise(env: dict) -> None:
         "recent_cuts",
         # Bringing files in (framefound/mcp/ingest.py; test_mcp_scan.py).
         "scan",
+        "sort_plan",
         # What processing is doing (framefound/mcp/status.py;
         # test_mcp_processing_status.py).
         "processing_status",

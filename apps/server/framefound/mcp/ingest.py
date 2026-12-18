@@ -172,3 +172,61 @@ def register(server: MCPServer) -> None:
                 "processing_status shows what has arrived and what is being worked on.",
             ],
         )
+
+    @server.tool()
+    async def sort_plan(library: str, folder: str | None = None, limit: int = 40) -> CallToolResult:
+        """Where each file waiting in a library's hot folders (To Sort unless
+        changed) belongs, from where files like it already are: the same
+        course outline or place first, failing that the same camera on the
+        same day. Give one `folder` to plan only that. The answer groups the
+        files by the folder suggested, with the reason, then lists the ones
+        nothing could be said about; `limit` caps the folders shown.
+
+        A report only. Nothing is moved, and FrameFound never moves an
+        original: somebody moves the files on the share, and the catalogue
+        follows them. Counting, not a model, so check a folder marked
+        "(new folder)" or "(not sure)" before acting on it."""
+        from framefound.mcp.server import _libraries, _library_id
+        from framefound.media import sort_plan as planner
+
+        principal()
+        limit = max(1, min(limit, 200))
+        async with open_session() as db:
+            library_id = await _library_id(db, library)
+            if library_id is None:
+                names = ", ".join(sorted(lib.name for lib in (await _libraries(db)).values()))
+                raise ToolError(f"Say which library to plan. Libraries: {names or 'none'}")
+            found = await db.get(Library, library_id)
+            if found is None:
+                raise ToolError(f"The library {library!r} is no longer there. overview lists them.")
+            made = await planner.for_library(db, found, folder)
+        where = ", ".join(made.hot_folders) or "no hot folder"
+        if not made.moves:
+            return compact.table(f"Nothing is waiting in {where} of {made.library}.", [])
+        groups: dict[str, list[planner.Move]] = {}
+        for move in made.moves:
+            if move.to_folder is not None:
+                groups.setdefault(move.to_folder, []).append(move)
+        lines: list[str] = []
+        for to, moves in list(groups.items())[:limit]:
+            marks = "".join(
+                [
+                    " (new folder)" if moves[0].new_folder else "",
+                    "" if all(m.sure for m in moves) else " (not sure)",
+                ]
+            )
+            names = ", ".join(m.filename for m in moves[:4])
+            more = f", and {len(moves) - 4} more" if len(moves) > 4 else ""
+            lines.append(f"{to}{marks}: {len(moves)} file(s): {names}{more}. {moves[0].why}")
+        if len(groups) > limit:
+            lines.append(f"{len(groups) - limit} more folder(s) not shown; raise `limit`.")
+        unplaced = [m for m in made.moves if m.to_folder is None]
+        if unplaced:
+            names = ", ".join(m.filename for m in unplaced[:6])
+            more = f", and {len(unplaced) - 6} more" if len(unplaced) > 6 else ""
+            lines.append(f"No suggestion for {len(unplaced)} file(s): {names}{more}.")
+        header = (
+            f"{made.library}, {where}: {len(made.moves)} waiting, a folder suggested for "
+            f"{made.placed}. Nothing was moved."
+        )
+        return compact.table(header, lines)
