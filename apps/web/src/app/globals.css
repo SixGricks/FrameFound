@@ -6431,3 +6431,45 @@ s.pill.compare-truth-tag {
     scroll-margin-top: 128px;
   }
 }
+
+/* Tag the selection (components/BulkTagBar.tsx), on Browse and Search: the
+   Tags page's review bar, pinned to the foot of the screen in the same way.
+   Its list of names opens upward, the bar being at the bottom. */
+.bulktag-form {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.bulktag-name {
+  flex: 1;
+  min-width: 200px;
+  max-width: 420px;
+}
+.bulktag-bar .autocomplete-list {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.bulktag-note {
+  margin-top: 8px;
+  font-size: 0.84rem;
+}
+/* The tick that selects a Browse tile, in the picture's corner as on the
+   Tags page. */
+.browse-tile[data-selected="true"] {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 1px var(--amber), var(--shadow);
+}
+.browse-tile[data-selected="true"] .tile-meta {
+  background: var(--amber-soft);
+}
+/* The viewer's tag box (T): a row of its own under the buttons. */
+.preview-tags {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.browse-tile[data-selected="true"] .tagpick-check {
+  border-color: var(--amber);
+}

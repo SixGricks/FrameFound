@@ -80,6 +80,32 @@ class BulkDecisionResult(BaseModel):
     skipped: int
 
 
+# The most assets one bulk tagging may name: a page of Browse is far under
+# this, and "everything shown" on a long search is still within it.
+MAX_BULK_TAGGED = 500
+
+
+class BulkTagRequest(BaseModel):
+    """One tag put on, or taken off, many assets at once."""
+
+    asset_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_BULK_TAGGED)
+    name: str = Field(min_length=1, max_length=120)
+    # False puts the tag on; true takes it off.
+    remove: bool = False
+
+
+class BulkTagResult(BaseModel):
+    tag_id: uuid.UUID
+    name: str
+    slug: str
+    # Assets whose tag changed: now tagged, or no longer.
+    changed: int
+    # Assets that were already as asked: tagged before, or never tagged.
+    already: int
+    # Ids that are no asset any more (deleted since the page was drawn).
+    missing: int
+
+
 class PendingSuggestion(BaseModel):
     asset_id: uuid.UUID
     filename: str
@@ -358,6 +384,105 @@ async def remove_tag_from_asset(
     link.confidence = None
     await db.commit()
     _relearn(tag_id)
+
+
+async def tag_many(
+    db: AsyncSession,
+    asset_ids: list[uuid.UUID],
+    name: str,
+    remove: bool,
+    user_id: uuid.UUID | None,
+) -> BulkTagResult:
+    """Put one tag on many assets, or take it off them, in one transaction,
+    then re-learn the tag once.
+
+    The same rules as tagging one asset at a time. Putting a tag on by hand
+    overrides a suggestion or a past rejection, because the operator is the
+    authority. Taking one off is recorded as a rejection, not a deletion, so
+    the same suggestion does not come back. What differs is the cost: forty
+    assets tagged one by one queued forty passes over the library.
+    """
+    slug = slugify(name)
+    if not slug:
+        raise ValueError("That tag name has no usable characters")
+    wanted = set(asset_ids)
+    found = set((await db.execute(select(Asset.id).where(Asset.id.in_(wanted)))).scalars().all())
+    missing = len(wanted) - len(found)
+
+    tag = (await db.execute(select(Tag).where(Tag.slug == slug))).scalar_one_or_none()
+    if tag is None:
+        if remove:
+            # Nothing can carry a tag that does not exist; and taking a tag
+            # off must never be what creates it.
+            raise LookupError(f"There is no tag called {name.strip()}")
+        if not found:
+            raise LookupError("None of those assets exist any more")
+        tag = Tag(name=name.strip(), slug=slug)
+        db.add(tag)
+        await db.flush()
+
+    links = {
+        link.asset_id: link
+        for link in (
+            await db.execute(
+                select(AssetTag).where(AssetTag.tag_id == tag.id, AssetTag.asset_id.in_(found))
+            )
+        )
+        .scalars()
+        .all()
+    }
+    changed = 0
+    for asset_id in found:
+        link = links.get(asset_id)
+        if remove:
+            # Never tagged and never suggested: nothing to take off, and no
+            # rejection is invented for it.
+            if link is None or link.source == "rejected":
+                continue
+            link.source = "rejected"
+            link.confidence = None
+            link.created_by = user_id
+        elif link is None:
+            db.add(AssetTag(asset_id=asset_id, tag_id=tag.id, source="manual", created_by=user_id))
+        elif link.source in ("manual", "confirmed"):
+            continue
+        else:
+            link.source = "manual"
+            link.confidence = None
+            link.created_by = user_id
+        changed += 1
+    result = BulkTagResult(
+        tag_id=tag.id,
+        name=tag.name,
+        slug=tag.slug,
+        changed=changed,
+        already=len(found) - changed,
+        missing=missing,
+    )
+    await db.commit()
+    if changed:
+        _relearn(result.tag_id)
+    log.info(
+        "tagging.bulk_tagged",
+        tag_id=str(result.tag_id),
+        remove=remove,
+        changed=changed,
+        already=result.already,
+        missing=missing,
+    )
+    return result
+
+
+@router.post("/bulk", response_model=BulkTagResult)
+async def tag_assets_in_bulk(body: BulkTagRequest, user: CurrentUser, db: DbDep) -> BulkTagResult:
+    """Put one tag on many assets at once, or take it off them (a selection
+    on Browse or Search). The tag is re-learned once."""
+    try:
+        return await tag_many(db, body.asset_ids, body.name, body.remove, user.id)
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
 
 
 @router.post("/assets/{asset_id}/{tag_id}/decide", response_model=list[AssetTagOut])

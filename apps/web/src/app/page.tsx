@@ -7,6 +7,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
+import BulkTagBar from "@/components/BulkTagBar";
 import Shell from "@/components/Shell";
 import { setChatContext } from "@/lib/chatContext";
 import { usePageTitle } from "@/lib/hooks";
@@ -536,7 +537,7 @@ function SearchPage() {
             const caption = captionShown(hit);
             return (
               <div key={hit.asset_id} className="hit-row">
-                <label className="hit-pick" title="Select for Premiere">
+                <label className="hit-pick" title="Select, to tag or to send to Premiere">
                   <input
                     type="checkbox"
                     checked={picked.has(hit.asset_id)}
@@ -598,6 +599,14 @@ function SearchPage() {
               </div>
             );
           })}
+          {/* The same ticks tag as well: one tag put on, or taken off, every
+              ticked result in one request. */}
+          {picked.size > 0 && (
+            <BulkTagBar
+              ids={selectable.filter((hit) => picked.has(hit.asset_id)).map((hit) => hit.asset_id)}
+              onClear={() => choose(new Set())}
+            />
+          )}
         </section>
       )}
 
