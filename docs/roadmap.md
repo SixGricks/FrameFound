@@ -3,6 +3,58 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: who is talking, offered from who is on screen (phase 3, part 6)
+
+Item 2 of "the rest of Phase 3, written without the December brief",
+below, built on my reading of "speaker names". "Built" means written and
+tested, nothing more: **it has not run on the Mac or on a real
+interview.** Tests ran on Linux, on SQLite; the clip page was driven once
+in a browser against a made-up clip.
+
+**What it does.** On a clip's page, the transcript has a **Who is
+talking** button. It lists the lines, and beside a line it offers a name
+where one named person was alone on screen while the line was said.
+**Yes** puts the name on the line, **No** says the person on screen is
+not the one talking and the offer is not made again, and a chooser names
+anybody else seen in the clip. **Yes, on all of them** answers every line
+still on offer for one person. A named line reads "Brian Ley: ..." in the
+transcript from then on.
+
+**Nobody listens to the voice.** The offer is a guess from the picture,
+and the person in the picture is often not the person talking (an
+interviewer off camera, a voice over course footage). So:
+
+- An offer is never stored and never shown as a name when reading. Only
+  a line somebody answered carries a name.
+- The rule is strict. Every sampled frame during the line must show that
+  one named person and nobody else. Frames are sampled 5 to 60 seconds
+  apart, so many lines have none inside them; then the sample before the
+  line and the sample after it must both show that person alone, each
+  within 30 seconds. Two people, an unnamed face, a sample with nobody
+  in it, or nothing near enough: no offer.
+- The name is read through the person, so renaming or merging follows.
+  Undoing a merge puts the names back, except on lines changed since.
+  Forgetting a person takes their name off every line.
+
+**Not in this part, said plainly.**
+
+- **No voice model.** Telling two voices apart is a new model and has to
+  pass the AI models page's licence and maker checks first. Until then
+  two people in one shot get no offer at all.
+- **Search and the chat tools do not filter by who said it yet**, and
+  the SRT and VTT downloads carry no names. The roadmap scope had the
+  search filter in it; it is the next piece and is small once names
+  exist on real clips.
+- **Listening again replaces the lines, and the names go with them.**
+- Whether offers from a face alone are right often enough to be worth
+  the clicks is the open question from the plan. It is not answered
+  here; Mac check 29 is how to answer it.
+
+**Where it lives.** `media/who_spoke.py`, `api/v1/who_spoke.py`, two
+nullable columns on `transcript_segments` (migration `0051`),
+`components/TranscriptSpeakers.tsx`. Tests: `tests/test_who_spoke.py`,
+`apps/web/tests/whoSpoke.test.mjs`.
+
 ### 2026-12-18 — Built: courses on the Places map (phase 3, part 5)
 
 Item 3 of "the rest of Phase 3, written without the December brief",
@@ -225,7 +277,7 @@ that learn, items 1 and 2 (above).
    because the plan says it ships only if the accepted-and-refused figure
    improves on the mini's own people, and that can only be measured
    there.
-2. **Speaker names.** *Reading: fairly sure.* Transcript segments have a
+2. **Speaker names.** *Reading: fairly sure.* **Built 2026-12-18 (above), without the search filter.** Transcript segments have a
    `speaker` column that nothing fills. Scope: say who is talking in a
    clip by using the people already named. A clip where one named person
    is on screen while words are said gets that name offered for those

@@ -30,6 +30,7 @@ from framefound.ai import face_recheck, merge_suggestions
 from framefound.ai import people as people_lib
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep, require_admin
 from framefound.db.models import Asset, Face, Frame, Person, PersonMerge, catalogued
+from framefound.media import who_spoke
 from framefound.media.maps_store import load_face_config, save_face_config
 
 log = structlog.get_logger()
@@ -863,11 +864,14 @@ async def fold_into(db: DbDep, target: Person, source: Person) -> tuple[int, uui
         .scalars()
         .all()
     )
+    # Lines of transcript the one that is going was said to have spoken.
+    spoke = await who_spoke.moved(db, other_id, person_id)
     record = PersonMerge(
         target_id=person_id,
         source_id=other_id,
         source_name=source.name,
         source_row={
+            "spoke": spoke,
             "name": source.name,
             "slug": source.slug,
             "threshold": source.threshold,
@@ -935,6 +939,7 @@ async def forget_person(person_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> 
 
     await db.execute(sql_delete(Face).where(Face.person_id == person_id))
     await merge_suggestions.drop_for(db, person_id, forgotten=True)
+    await who_spoke.forgotten(db, person_id)
     await db.delete(person)
     await db.commit()
     log.info("people.forgotten", person_id=str(person_id))

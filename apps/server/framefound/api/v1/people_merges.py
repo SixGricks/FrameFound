@@ -24,6 +24,7 @@ from framefound.api.v1 import people as people_api
 from framefound.api.v1.people import FaceOut
 from framefound.auth.deps import CurrentUser, DbDep, require_admin
 from framefound.db.models import Face, Person, PersonMerge, PersonMergeSuggestion
+from framefound.media import who_spoke
 
 log = structlog.get_logger()
 
@@ -258,6 +259,7 @@ async def undo_merge(merge_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> Undo
     )
     db.add(back)
     await db.flush()
+    await who_spoke.restored(db, list(was.get("spoke") or []), target.id, back.id)
 
     then = {uuid.UUID(f["id"]): f for f in record.faces or []}
     now = (

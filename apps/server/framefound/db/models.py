@@ -477,6 +477,12 @@ class TranscriptSegment(Base):
     end_ms: Mapped[int] = mapped_column()
     text: Mapped[str] = mapped_column(Text)
     speaker: Mapped[str | None] = mapped_column(String(50), default=None)  # diarization later
+    # Who the operator said was talking (media/who_spoke.py), and which
+    # answer the line has: 'confirmed', or 'refused' (the person on screen
+    # is not the one talking; do not offer again). No foreign key: a merge
+    # or a forgetting moves or clears these itself.
+    speaker_person_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None, index=True)
+    speaker_state: Mapped[str | None] = mapped_column(String(16), default=None)
     confidence: Mapped[float | None] = mapped_column(Float, default=None)
     # Each word's timing as [start_ms, end_ms, text], as the recogniser wrote
     # it. None when the source gave none (a subtitle file, an older run).

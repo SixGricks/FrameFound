@@ -240,6 +240,30 @@ export interface TranscriptSegment {
   heard?: string | null;
 }
 
+/** Who said one line. Only "confirmed" is somebody's answer; "offered" is
+ *  a guess from who was alone on screen, and nothing is stored for it. */
+export interface SpeakerLine {
+  segment_id: string;
+  start_ms: number;
+  state: "confirmed" | "offered" | "refused" | "none";
+  person_id: string | null;
+  name: string | null;
+}
+
+export interface SpeakerPerson {
+  person_id: string;
+  name: string;
+  frames: number;
+}
+
+export interface Speakers {
+  lines: SpeakerLine[];
+  /** Named people seen in this clip, most often first. */
+  people: SpeakerPerson[];
+  confirmed: number;
+  offered: number;
+}
+
 export interface Transcript {
   language: string;
   language_confidence: number | null;
@@ -3772,6 +3796,23 @@ export const api = {
   },
   asset: (id: string) => request<AssetDetail>(`/assets/${id}`),
   transcript: (id: string) => request<Transcript>(`/assets/${id}/transcript`),
+  speakers: (id: string) => request<Speakers>(`/assets/${id}/transcript/speakers`),
+  saySpeaker: (
+    id: string,
+    segmentId: string,
+    answer: { person_id?: string; refused?: boolean },
+  ) =>
+    request<Speakers>(`/assets/${id}/transcript/segments/${segmentId}/speaker`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(answer),
+    }),
+  acceptSpeakers: (id: string, personId: string) =>
+    request<Speakers & { accepted: number }>(`/assets/${id}/transcript/speakers/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ person_id: personId }),
+    }),
   reprocess: (id: string) => request<unknown>(`/assets/${id}/reprocess`, { method: "POST" }),
   rewriteLine: (id: string, segmentId: string, text: string) =>
     request<TranscriptSegment>(`/assets/${id}/transcript/segments/${segmentId}`, {

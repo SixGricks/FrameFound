@@ -6,6 +6,18 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 3, quality: who is talking
+Written and tested on Linux with SQLite; not run on the Mac.
+- **A clip's transcript → "Who is talking".** A name is offered beside a
+  line where one named person was alone on screen while it was said.
+  Yes, No, or choose somebody else; "Yes, on all of them" for one person.
+- Nobody listens to the voice: an offer is a guess from the picture and
+  is never stored. Only an answered line carries a name.
+- A rename or a merge is followed; forgetting a person removes their
+  name from every line.
+- Not yet: a voice model, search by who said it, names in SRT and VTT.
+- Migration `0051`: two nullable columns on `transcript_segments`.
+
 ### Added (2026-12-18) — Phase 3, quality: courses on the Places map
 Written and tested on Linux with SQLite; not run on the Mac.
 - **Places → Courses.** A course is a named outline: a circle round a

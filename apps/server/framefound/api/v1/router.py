@@ -39,6 +39,7 @@ from framefound.api.v1.speaker import router as speaker_router
 from framefound.api.v1.storage import router as storage_router
 from framefound.api.v1.system import router as system_router
 from framefound.api.v1.tags import router as tags_router
+from framefound.api.v1.who_spoke import router as who_spoke_router
 from framefound.auth.router import router as auth_router
 
 api_v1 = APIRouter()
@@ -46,6 +47,7 @@ api_v1.include_router(auth_router)
 api_v1.include_router(system_router)
 api_v1.include_router(libraries_router)
 api_v1.include_router(assets_router)
+api_v1.include_router(who_spoke_router)
 api_v1.include_router(media_router)
 api_v1.include_router(search_router)
 api_v1.include_router(selects_router)

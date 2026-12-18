@@ -1352,3 +1352,12 @@ watch for while doing the rest.
     first. Then **Remove outline** on one and confirm the map is as it
     was. Write down any course a circle fits badly; those are the case
     for drawing outlines by hand.
+29. **Who is talking (added 2026-12-18, phase 3).** Open a GELCO
+    interview where Brian Ley is named, and press **Who is talking** on
+    its transcript. For the first twenty lines with a name on offer,
+    play each and write down whether the name is right. Do the same on a
+    clip with two people and on one with a voice over course footage;
+    those should offer little or nothing. If fewer than about nine in
+    ten offers are right, say so: the offers are not worth having
+    without a voice model. Then say **Yes, on all of them** on one clip,
+    press **Done naming**, and confirm the names read in the transcript.
