@@ -593,6 +593,19 @@ class GeocodeCache(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class Geofence(Base):
+    """A course: a named outline on the map (media/geofences.py). Everything
+    located inside it is listed as one place under its name. `ring` is
+    [[lat, lon], ...]."""
+
+    __tablename__ = "geofences"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    ring: Mapped[list[list[float]]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 TAG_SOURCES = ("manual", "suggested", "confirmed", "rejected")
 
 

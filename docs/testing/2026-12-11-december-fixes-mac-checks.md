@@ -1342,3 +1342,13 @@ watch for while doing the rest.
     one GELCO picture by hand with a tag you unticked and confirm the tag
     is ticked again in the list. Leave the other libraries alone and
     confirm their suggestions are as before.
+28. **Courses on the Places map (added 2026-12-18, phase 3).** On
+    **Places**, note how the GELCO courses are grouped now: which run
+    together and which are split. Open **Courses**, choose one of them,
+    set how far out, name it, and press **See what is inside**; the
+    count should be about what was shot there. Save it and confirm the
+    tile carries the name and a "course" mark and that its neighbours
+    are no longer mixed in. Try a second course that sits next to the
+    first. Then **Remove outline** on one and confirm the map is as it
+    was. Write down any course a circle fits badly; those are the case
+    for drawing outlines by hand.

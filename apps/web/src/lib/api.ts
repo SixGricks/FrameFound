@@ -487,7 +487,9 @@ export interface OldCopiesResult {
 
 export interface Place {
   name: string;
-  named_from: "folder" | "geocode" | "unknown";
+  named_from: "course" | "folder" | "geocode" | "unknown";
+  /** Set when the place is a course outline somebody drew, not a cluster. */
+  course_id: string | null;
   lat: number;
   lon: number;
   radius_km: number;
@@ -496,6 +498,31 @@ export interface Place {
   first_captured_at: string | null;
   last_captured_at: string | null;
   cover_asset_id: string | null;
+}
+
+/** A named outline on the map; anything located inside it is that place. */
+export interface Course {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  points: number;
+  asset_count: number;
+}
+
+/** A circle (lat, lon, radius_km) or GeoJSON holding one polygon. */
+export interface CourseDraft {
+  name: string;
+  lat?: number;
+  lon?: number;
+  radius_km?: number;
+  geojson?: string;
+}
+
+export interface CoursePreview {
+  asset_count: number;
+  in_another_course: number;
+  points: number;
 }
 
 export interface MapConfig {
@@ -3783,6 +3810,20 @@ export const api = {
     request<Place[]>(
       `/places${query({ radius_km: radiusKm, include_inferred: includeInferred })}`,
     ),
+  courses: () => request<Course[]>("/places/courses"),
+  previewCourse: (draft: CourseDraft) =>
+    request<CoursePreview>("/places/courses/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    }),
+  addCourse: (draft: CourseDraft) =>
+    request<Course>("/places/courses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    }),
+  removeCourse: (id: string) => request<void>(`/places/courses/${id}`, { method: "DELETE" }),
   assetsNear: (lat: number, lon: number, radiusKm: number) =>
     request<NearbyAsset[]>(
       // The server's maximum. A place view is silently capped at this many;

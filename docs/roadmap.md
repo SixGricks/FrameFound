@@ -3,6 +3,55 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: courses on the Places map (phase 3, part 5)
+
+Item 3 of "the rest of Phase 3, written without the December brief",
+below, built on my reading of "GPS course geofences". "Built" means
+written and tested, nothing more: **it has not run on the Mac or on the
+real catalogue.** Tests ran on Linux, on SQLite; the Places page was
+driven once in a browser against made-up locations.
+
+**What it does.** A course is a named outline on the map. Everything
+located inside it is shown as that one place on **Places**, under the
+name it was given, however the grouping-by-distance would have fallen:
+two courses side by side stay two, and one course spread wide stays one.
+
+- **Places → Courses.** Give an outline one of two ways: a circle round
+  a place already on the map (choose the place, set how far out), or
+  GeoJSON holding one polygon, pasted from a mapping site. **See what is
+  inside** says how many located photos and clips the outline would
+  gather, and how many of those another course already holds, before
+  anything is saved. **Save course** is unavailable until that has been
+  looked at. **Remove outline** takes the course away again.
+- **Nothing is written on a photo or clip.** Places are worked out when
+  the page is asked for, as they always were; an outline only changes
+  how they are grouped and named. Removing it puts the map back exactly.
+- Where two outlines overlap, the one made first keeps what is in both.
+- An outline is refused, with the reason, when it is not a polygon, has
+  fewer than 3 or more than 2,000 points, is more than 60 km across, or
+  is a line. A circle may be 20 m to 30 km out.
+- Adding and removing are for an administrator; anyone signed in sees
+  the courses.
+
+**Not in this part, said plainly.**
+
+- **Drawing on the map.** The outline is a circle or a pasted file, not
+  drawn by hand. The roadmap left open where outlines come from; these
+  were the two that need no map library work.
+- **A drone clip is still placed by its one stored position**, not by
+  where it flew. The flight track is not kept per clip today.
+- **Opening a course** still opens the pictures within a distance of its
+  centre, as every place does, so a long thin course can show a
+  neighbour's pictures or miss a far corner in that view. The count on
+  the tile is by the outline and is right.
+- Search, Showcase and the nearest-town name on a single picture do not
+  use courses yet.
+
+**Where it lives.** `media/geofences.py` (outlines, inside or not),
+`media/places.py` `group()`, `api/v1/places.py` (`/places/courses`),
+table `geofences` (migration `0050`), `components/Courses.tsx`.
+Tests: `tests/test_geofences.py`, `apps/web/tests/courses.test.mjs`.
+
 ### 2026-12-18 — Built: a tag list for each library (phase 3, part 4)
 
 Item 4 of "the rest of Phase 3, written without the December brief",
@@ -187,7 +236,7 @@ that learn, items 1 and 2 (above).
    licence and maker checks first. Open: whether a name from a face alone
    is good enough to be worth offering, since the person on screen is
    often not the person talking.
-3. **GPS course geofences.** *Reading: fairly sure.* GELCO's work is
+3. **GPS course geofences.** *Reading: fairly sure.* **Built 2026-12-18 (above), without drawing by hand or flight tracks.** GELCO's work is
    golf courses and Showcase already groups by place. Scope: draw (or
    import) an outline for each course on the Places map; a photo or clip
    whose GPS falls inside one gets that course as its place, in place of

@@ -6,6 +6,18 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 3, quality: courses on the Places map
+Written and tested on Linux with SQLite; not run on the Mac.
+- **Places → Courses.** A course is a named outline: a circle round a
+  place, or one polygon pasted as GeoJSON. Everything located inside is
+  shown as that one place, so two courses side by side stay two.
+- **See what is inside** counts what an outline would gather before it
+  is saved. Nothing is written on a photo or clip; removing an outline
+  puts the map back.
+- Not yet: drawing on the map, placing a drone clip by where it flew,
+  and courses in Search or Showcase.
+- Migration `0050`: one new table, `geofences`.
+
 ### Added (2026-12-18) — Phase 3, quality: a tag list for each library
 Written and tested on Linux with SQLite; not run on the Mac.
 - **Libraries → a library → "Tags suggested here".** Untick the tags
