@@ -22,8 +22,10 @@ a steady static shot.
   capped lens gives one black window and then its shots, instead of one
   window that starts on black. Black shorter than a second is treated as
   a transition and ignored.
-- **`find_shots`, the contact sheet and the local Editor's shot list
-  leave black windows out**, and `find_shots` says how many.
+- **`find_shots` and the local Editor's shot list leave black windows
+  out**, and `find_shots` says how many. A contact sheet of one clip
+  still shows every window of it, black included: it shows the clip as
+  it is.
 - **`build_rough_cut` says so** when half or more of a piece lies on
   black, naming the piece. It still builds: the editor decides.
 - The clip's black stretches are kept in its motion track file.

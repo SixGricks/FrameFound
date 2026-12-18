@@ -10,8 +10,8 @@ versioning: [Semantic Versioning](https://semver.org/).
 Written and tested on Linux on made-up frames; not run on the Mac.
 - A stretch with no picture (lens cap, a fade to black) ends a shot and
   is marked black when a clip is analysed. Nothing more is decoded.
-- `find_shots`, the contact sheet and the local Editor leave black out;
-  `build_rough_cut` names a piece that lies on black.
+- `find_shots` and the local Editor leave black out; `build_rough_cut`
+  names a piece that lies on black.
 - Wholly black shots already in the catalogue are left out at once.
   A clip that only starts or ends on black needs
   `framefound ops shots backfill --redo`.
