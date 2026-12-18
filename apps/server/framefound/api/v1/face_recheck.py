@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from framefound.ai import face_recheck
 from framefound.auth.deps import CurrentUser, DbDep, require_admin
-from framefound.db.models import FaceRecheckRun
+from framefound.db.models import FaceRecheckRun, Person
 from framefound.media.maps_store import load_face_config
 
 log = structlog.get_logger()
@@ -48,6 +48,8 @@ class LastPass(BaseModel):
     run_id: uuid.UUID
     finished_at: datetime | None
     trigger: str
+    # Were people compared by their nearest look, or by one reference?
+    looks: bool = False
     made: int
     accepted: int
     refused: int
@@ -62,7 +64,13 @@ class RecheckOut(BaseModel):
     # The newest pass that made a guess or a suggestion, and what the
     # operator made of them.
     last_pass: LastPass | None
+    # The newest pass made the other way (by looks if the last was not, and
+    # the reverse), so the two can be compared. None until there is one.
+    last_pass_other: LastPass | None = None
     joins_unreviewed: bool
+    looks_per_person: bool = False
+    # Named people who have more than one look learned.
+    people_with_looks: int = 0
 
 
 def _out(run: FaceRecheckRun) -> RunOut:
@@ -96,12 +104,21 @@ async def current(_user: CurrentUser, db: DbDep) -> RecheckOut:
         )
     ).scalar_one_or_none()
     last = await face_recheck.last_pass(db)
+    other = await face_recheck.last_pass(db, looks=not last["looks"]) if last is not None else None
+    with_looks = sum(
+        1
+        for looks in (await db.execute(select(Person.looks).where(Person.name != ""))).scalars()
+        if looks
+    )
     return RecheckOut(
         enabled=config.active,
         run=_out(run) if run is not None else None,
         measures=await face_recheck.measures(db),
         last_pass=LastPass(**last) if last is not None else None,
+        last_pass_other=LastPass(**other) if other is not None else None,
         joins_unreviewed=config.recheck_joins_unreviewed,
+        looks_per_person=config.looks_per_person,
+        people_with_looks=with_looks,
     )
 
 

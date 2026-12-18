@@ -103,6 +103,8 @@ class Plan:
     # are treated as large enough.
     unmeasured: int = 0
     names: dict[uuid.UUID, str] = field(default_factory=dict)
+    # Were people compared by their nearest look, or by the one mean?
+    looks: bool = False
     # Unnamed groups that lose or gain faces: their reference is made again.
     touched_groups: set[uuid.UUID] = field(default_factory=set)
 
@@ -132,6 +134,7 @@ class Plan:
             "faces_into_new_groups": sum(len(group) for group in self.new_groups),
             "small": len(self.small),
             "sets_small_aside": sets_small_aside,
+            "looks": self.looks,
             "unmeasured": self.unmeasured,
             "people": [
                 {
@@ -172,6 +175,7 @@ async def plan(
     match_named: bool = True,
     measure_small: bool = True,
     join_unreviewed: bool = True,
+    use_looks: bool = False,
     progress: Progress = _nothing,
 ) -> Plan:
     """Work out what a pass would change. Reads only.
@@ -182,15 +186,16 @@ async def plan(
     import numpy as np
 
     out = Plan()
+    out.looks = use_looks
 
     named = (
         await db.execute(
-            select(Person.id, Person.name, Person.prototype, Person.threshold).where(
+            select(Person.id, Person.name, Person.prototype, Person.threshold, Person.looks).where(
                 Person.name != "", Person.prototype.is_not(None)
             )
         )
     ).all()
-    out.names = {pid: name for pid, name, _, _ in named}
+    out.names = {pid: name for pid, name, _, _, _ in named}
     unnamed_ids = select(Person.id).where(Person.name == "").scalar_subquery()
 
     # Faces that are nobody yet: loose, or in a group nobody has named.
@@ -296,10 +301,13 @@ async def plan(
 
     joined: set[int] = set()
     if match_named and named:
-        named_ids = [pid for pid, _, _, _ in named]
-        prototypes = np.asarray([p for _, _, p, _ in named], dtype="float32")
-        bars = [float(t or people_lib.DEFAULT_THRESHOLD) for _, _, _, t in named]
-        floors = [people_lib.discovery_threshold(bar) for bar in bars]
+        named_ids = [pid for pid, _, _, _, _ in named]
+        # What each person is compared by: their looks, each with its own
+        # bar, when that is on and they have them; else the one mean.
+        person_refs = [
+            people_lib.references(prototype, threshold, looks, use_looks)
+            for _, _, prototype, threshold, looks in named
+        ]
 
         # What the operator has refused, per person.
         refused: set[tuple[uuid.UUID, str]] = set()
@@ -323,8 +331,20 @@ async def plan(
                 refused.add((said_no, round_key(embedding)))
         refusing = {person_id for person_id, _ in refused}
 
-        scores = matrix @ prototypes.T
-        lowest = min(floors)
+        # A face's score for a person is its likeness to their nearest look,
+        # and the bar it must reach is that look's.
+        scores = np.zeros((count, len(named_ids)), dtype="float32")
+        bars = np.zeros((count, len(named_ids)), dtype="float32")
+        for p, refs in enumerate(person_refs):
+            if not refs:
+                bars[:, p] = 2.0  # nothing to compare: nobody reaches it
+                continue
+            to_looks = matrix @ np.asarray([ref for ref, _ in refs], dtype="float32").T
+            nearest = to_looks.argmax(axis=1)
+            scores[:, p] = to_looks[np.arange(count), nearest]
+            bars[:, p] = np.asarray([bar for _, bar in refs], dtype="float32")[nearest]
+        floors = np.maximum(people_lib.DISCOVERY_FLOOR, bars - people_lib.DISCOVERY_MARGIN)
+        lowest = float(floors.min())
         best = scores.max(axis=1)
         # Best match first, so the strongest face in a frame is the one a
         # person gets from it.
@@ -338,7 +358,7 @@ async def plan(
             offer: tuple[int, float] | None = None
             for p in (int(p) for p in np.argsort(-row)):
                 score = float(row[p])
-                if score < floors[p]:
+                if score < float(floors[i, p]):
                     if score < lowest:
                         break
                     continue
@@ -352,7 +372,7 @@ async def plan(
                         key = round_key(matrix[i])
                     if (person, key) in refused:
                         continue
-                if join_unreviewed and score >= bars[p]:
+                if join_unreviewed and score >= float(bars[i, p]):
                     out.joins.append((ids[i], person, round(score, 4)))
                     taken[person].add(frames[i])
                     joined.add(i)
@@ -689,8 +709,12 @@ async def answers(db: AsyncSession, run_id: uuid.UUID) -> dict[str, int]:
     }
 
 
-async def last_pass(db: AsyncSession) -> dict[str, Any] | None:
-    """The newest pass that made a guess or a suggestion, and its answers."""
+async def last_pass(db: AsyncSession, looks: bool | None = None) -> dict[str, Any] | None:
+    """The newest pass that made a guess or a suggestion, and its answers.
+
+    `looks` asks for the newest that compared people by their looks (True)
+    or by the one mean (False): the two figures side by side are how "more
+    than one look per person" is judged."""
     runs = (
         (
             await db.execute(
@@ -705,8 +729,11 @@ async def last_pass(db: AsyncSession) -> dict[str, Any] | None:
     )
     for run in runs:
         report = run.report or {}
+        if looks is not None and bool(report.get("looks", False)) != looks:
+            continue
         if int(report.get("joins", 0)) + int(report.get("suggestions", 0)) > 0:
             return {
+                "looks": bool(report.get("looks", False)),
                 "run_id": str(run.id),
                 "finished_at": run.finished_at,
                 "trigger": run.trigger,
@@ -869,7 +896,13 @@ async def run(
 
     try:
         async with factory() as db:
-            found = await plan(db, data_dir, join_unreviewed=join_unreviewed, progress=progress)
+            found = await plan(
+                db,
+                data_dir,
+                join_unreviewed=join_unreviewed,
+                use_looks=config.looks_per_person,
+                progress=progress,
+            )
             # Only a pass somebody asked for by hand sets small faces aside:
             # that cannot be undone from the review queue.
             sets_small = not automatic

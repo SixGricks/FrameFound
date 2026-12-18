@@ -687,6 +687,10 @@ class Person(Base):
     # Derived from confirmed and rejected faces, per person — a fixed cutoff
     # cannot work across a bearded man and a clean-shaven one.
     threshold: Mapped[float] = mapped_column(Float, default=0.42)
+    # Their confirmed faces grouped by look, largest first: [{"reference",
+    # "threshold", "faces"}]. Null for one look. Compared against only when
+    # FaceConfig.looks_per_person is on (ai/people.py, `looks_for`).
+    looks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, default=None)
     face_count: Mapped[int] = mapped_column(default=0)
     cover_face_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

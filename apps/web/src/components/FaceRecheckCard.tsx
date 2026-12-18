@@ -13,7 +13,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type FaceRecheck } from "@/lib/api";
 import {
   lastPassText,
+  looksText,
   measureRows,
+  otherPassText,
   peopleLines,
   progressText,
   recheckActive,
@@ -80,6 +82,7 @@ export default function FaceRecheckCard({ onChanged }: { onChanged: () => void }
   const finished = run && run.state === "done" && report ? run : null;
   const rows = measureRows(state.measures, finished?.before ?? null);
   const learned = lastPassText(state.last_pass);
+  const compared = otherPassText(state.last_pass, state.last_pass_other);
 
   return (
     <div className="card" style={{ marginBottom: 16 }}>
@@ -181,6 +184,11 @@ export default function FaceRecheckCard({ onChanged }: { onChanged: () => void }
       )}
 
       {learned && <p style={{ margin: "10px 0 0" }}>{learned}</p>}
+      {compared && (
+        <p className="faint" style={{ margin: "4px 0 0", fontSize: "0.86rem" }}>
+          {compared}
+        </p>
+      )}
 
       <table className="mono" style={{ marginTop: 12, fontSize: "0.84rem", borderSpacing: "0 2px" }}>
         <tbody>
@@ -208,6 +216,25 @@ export default function FaceRecheckCard({ onChanged }: { onChanged: () => void }
           <span className="faint">
             {" "}
             — off, everything a pass finds waits as a suggestion instead
+          </span>
+        </span>
+      </label>
+
+      <label className="field" data-layout="row" style={{ marginTop: 6 }}>
+        <input
+          type="checkbox"
+          checked={state.looks_per_person}
+          disabled={busy}
+          onChange={(e) =>
+            act(() => api.updateFaceSettings({ looks_per_person: e.target.checked }))
+          }
+        />
+        <span>
+          Compare a face to the nearest of a person&apos;s looks (an age, a beard, glasses)
+          <span className="faint">
+            {" "}
+            — off, to the one average of all their confirmed faces. A trial
+            {state.looks_per_person ? `: ${looksText(state.people_with_looks)}` : ""}.
           </span>
         </span>
       </label>

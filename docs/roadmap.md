@@ -3,6 +3,49 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: more than one look per person, as a trial (phase 3, part 3)
+
+The third of the three pull requests planned on 2026-12-14, below.
+"Built" means written and tested, nothing more: **it has not run on the
+Mac or on the real catalogue, and it is off.** The plan says it ships
+only if the accepted-and-refused figure improves on the mini's own
+people; that can only be measured there, so this part ends at a checkbox.
+Migration **0048**, one nullable column.
+
+**What the owner can now do:**
+
+- **Tick "Compare a face to the nearest of a person's looks"** on the
+  People page's re-check card. A person's confirmed faces are grouped by
+  look (an age, a beard, glasses, a profile), up to four, and a face is
+  compared to the nearest look in place of the one average of them all.
+  A merge then adds a look instead of blurring two.
+- **Judge it.** The card says, for the last pass made each way, what
+  share of the answered guesses were right. Leave it on only if that
+  share is better with looks.
+- **Untick it** to go back. Nothing is lost either way: looks are worked
+  out from the confirmed faces each time a person is learned.
+
+**How** (`looks_for` in `ai/people.py`): the first look starts from the
+face nearest the person's average; a confirmed face under 0.45 like every
+look so far starts another, up to four; a look with fewer than three
+faces gives them to the nearest that has. A person with under six
+confirmed faces, or with one look, keeps the one average. Each look has
+its own match bar, learned as a person's bar is now, and a refusal counts
+against every look. With the setting on, looks are used by the re-check
+pass, by matching of newly detected faces, by "Find more of them", by the
+guesses on a photograph, and for the order of the review queue.
+
+**Not changed by looks:** merge suggestions still compare groups by
+their averages. A refused face is still never given or offered to that
+person, whichever look it is near.
+
+**Known limit, not new:** a look's bar cannot go above 0.75, as a
+person's cannot. A person whose confirmed faces all sit very close has a
+bar pinned there with looks too.
+
+**To confirm with the operator:** the three numbers (four looks, 0.45
+apart, three faces) are reasoned, not measured.
+
 ### 2026-12-18 — Built: merge suggestions, and undoing a merge (phase 3, part 2)
 
 The second of the three pull requests planned on 2026-12-14, below.
@@ -66,8 +109,8 @@ that may be one person". A merge asks for the next pass, as a name does.
 same" cannot be taken back from the page; a refusal carried into a merge
 is not carried back out by an undo.
 
-**Still to build in Phase 3:** more than one look per person (item 3
-below), then the items scoped in the entry that follows.
+**Still to build in Phase 3:** the items scoped in the entry that
+follows. More than one look per person is built as a trial (above).
 
 ### 2026-12-18 — Planned: the rest of Phase 3, written without the December brief
 
@@ -85,7 +128,7 @@ Already built: questions for the Looker (phase 2, part 9), and faces
 that learn, items 1 and 2 (above).
 
 1. **More than one look per person.** *Reading: certain; it is item 3 of
-   the 2026-12-14 plan below.* Built behind a setting that starts off,
+   the 2026-12-14 plan below.* **Built 2026-12-18 (above)** behind a setting that starts off,
    because the plan says it ships only if the accepted-and-refused figure
    improves on the mini's own people, and that can only be measured
    there.
@@ -201,7 +244,7 @@ Migration **0046**, which only adds a table and two columns.
 
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
-Items 1 and 2 are built (2026-12-18, above); item 3 is not. Asked for by the operator: "it doesn't learn
+Items 1 and 2 are built (2026-12-18, above); item 3 is built as a trial that is off until measured. Asked for by the operator: "it doesn't learn
 as someone is named and merged. It should be able to reindex at points and
 suggest merges of people." Proposed for **Phase 3 (quality)**, ahead of
 speaker names, which lean on the same people. Three pull requests, in the

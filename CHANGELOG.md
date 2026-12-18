@@ -6,6 +6,17 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 3, quality: more than one look per person (a trial, off)
+Written and tested on Linux with made-up face vectors. Off until it has
+been judged on the real catalogue.
+- **A checkbox on the People page's re-check card:** compare a face to
+  the nearest of a person's looks (an age, a beard, glasses) in place of
+  the one average of all their confirmed faces. Up to four looks a
+  person, each with its own match bar.
+- **A figure to judge it by:** for the last pass made each way, the share
+  of answered guesses that were right.
+- Migration `0048`: one nullable column, `people.looks`.
+
 ### Added (2026-12-18) — Phase 3, quality: merge suggestions and undo
 Written and tested on Linux, with SQLite and made-up face vectors: nothing
 below has run on the Mac or on the real catalogue.

@@ -152,6 +152,11 @@ class FaceConfig:
     # person's own bar join them as an unreviewed guess, the rule a new
     # detection gets. Off: everything a pass finds waits as a suggestion.
     recheck_joins_unreviewed: bool = True
+    # Compare a face to the nearest of a person's looks (an age, a beard,
+    # glasses) in place of the one mean of all their confirmed faces
+    # (ai/people.py, `looks_for`). Off until it has been judged on the real
+    # catalogue: it stays only if the accepted-and-refused figure improves.
+    looks_per_person: bool = False
 
     @property
     def active(self) -> bool:

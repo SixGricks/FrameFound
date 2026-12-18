@@ -152,6 +152,38 @@ export function lastPassText(last: FaceRecheck["last_pass"]): string {
   )} still wait.`;
 }
 
+/**
+ * The same figure for the newest pass made the other way, so "more than one
+ * look per person" can be judged: it stays on only if this share improves.
+ */
+export function otherPassText(
+  last: FaceRecheck["last_pass"],
+  other: FaceRecheck["last_pass_other"],
+): string {
+  if (!last || !other || other.made === 0) return "";
+  const share = (pass: NonNullable<FaceRecheck["last_pass"]>) => {
+    const answered = pass.accepted + pass.refused;
+    return answered === 0 ? null : Math.round((pass.accepted / answered) * 100);
+  };
+  const way = (pass: NonNullable<FaceRecheck["last_pass"]>) =>
+    pass.looks ? "by each person's looks" : "by one reference per person";
+  const [mine, theirs] = [share(last), share(other)];
+  if (mine === null || theirs === null) {
+    return `To compare: the last pass was made ${way(last)}, and an earlier one ${way(other)}. Answer some of each pass's guesses to see which is right more often.`;
+  }
+  return `Made ${way(last)}, ${mine}% of the answered guesses were right. The last pass made ${way(other)}: ${theirs}%.`;
+}
+
+/** What turning looks on would use, said under the checkbox. */
+export function looksText(peopleWithLooks: number): string {
+  if (peopleWithLooks === 0) {
+    return "nobody has more than one look learned yet, so this changes nothing so far";
+  }
+  return peopleWithLooks === 1
+    ? "1 person has more than one look learned"
+    : `${peopleWithLooks.toLocaleString("en-US")} people have more than one look learned`;
+}
+
 /** What a pass under way is doing. */
 export function progressText(run: FaceRecheckRun): string {
   if (run.state === "queued") return "Waiting for the worker to pick it up.";

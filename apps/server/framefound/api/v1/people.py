@@ -93,6 +93,9 @@ class FaceSettingsOut(BaseModel):
     enabled: bool
     suggest_across_libraries: bool
     recheck_joins_unreviewed: bool
+    looks_per_person: bool
+    # Named people who have more than one look learned.
+    people_with_looks: int
     people_count: int
     faces_count: int
     unnamed_clusters: int
@@ -102,6 +105,7 @@ class FaceSettingsUpdate(BaseModel):
     enabled: bool | None = None
     suggest_across_libraries: bool | None = None
     recheck_joins_unreviewed: bool | None = None
+    looks_per_person: bool | None = None
 
 
 def _reviewable() -> Any:
@@ -632,7 +636,19 @@ async def discover_more(
             detail="Confirm a few faces first; there is nothing yet to match against.",
         )
 
-    floor = people_lib.discovery_threshold(person.threshold)
+    # Each look with the bar for offering a face against it; one mean when
+    # looks are off or the person has one.
+    refs = [
+        (ref, people_lib.discovery_threshold(bar))
+        for ref, bar in people_lib.references(
+            person.prototype,
+            person.threshold,
+            person.looks,
+            (await load_face_config(db)).looks_per_person,
+        )
+    ]
+    # The lowest of them is the one reported: nothing under it was offered.
+    floor = min(bar for _, bar in refs)
     unnamed = select(Person.id).where(Person.name == "").scalar_subquery()
     eligible = (
         Face.embedding.is_not(None),
@@ -658,11 +674,13 @@ async def discover_more(
 
     if db.get_bind().dialect.name == "postgresql":
         # Embeddings are L2-normalised, so cosine distance is 1 - similarity.
-        distance = Face.embedding.cosine_distance(person.prototype)
+        distances = [Face.embedding.cosine_distance(ref) for ref, _ in refs]
+        distance = func.least(*distances) if len(distances) > 1 else distances[0]
+        near = or_(*(d <= 1.0 - bar for d, (_, bar) in zip(distances, refs, strict=True)))
         rows = (
             await db.execute(
                 select(Face.id, distance.label("distance"))
-                .where(*eligible, distance <= 1.0 - floor)
+                .where(*eligible, near)
                 .order_by(distance)
                 .limit(limit)
             )
@@ -674,7 +692,7 @@ async def discover_more(
             (
                 (face_id, sim)
                 for face_id, vector in loose
-                if (sim := people_lib.similarity(person.prototype, vector)) >= floor
+                if (sim := (best := people_lib.nearest_look(refs, vector))[0]) >= best[1]
             ),
             key=lambda pair: pair[1],
             reverse=True,
@@ -935,9 +953,10 @@ async def _relearn(db: DbDep, person: Person) -> None:
     """
     rows = (
         await db.execute(
-            select(Face.id, Face.embedding, Face.source).where(
-                Face.person_id == person.id, Face.embedding.is_not(None)
-            )
+            select(Face.id, Face.embedding, Face.source)
+            .where(Face.person_id == person.id, Face.embedding.is_not(None))
+            # In a fixed order, so the same faces give the same looks.
+            .order_by(Face.id)
         )
     ).all()
     confirmed = [e for _, e, s in rows if s == "confirmed" and e]
@@ -960,7 +979,16 @@ async def _relearn(db: DbDep, person: Person) -> None:
 
     person.prototype = people_lib.prototype_for(confirmed)
     person.threshold = people_lib.threshold_for(person.prototype, confirmed, rejected)
+    # Always worked out, used only when the setting is on: turning it on
+    # then needs nothing but the comparison to change.
+    person.looks = people_lib.looks_for(confirmed, rejected)
     person.face_count = len(confirmed)
+    refs = people_lib.references(
+        person.prototype,
+        person.threshold,
+        person.looks,
+        (await load_face_config(db)).looks_per_person,
+    )
 
     # Re-score this person's faces against the prototype that just changed.
     #
@@ -976,7 +1004,7 @@ async def _relearn(db: DbDep, person: Person) -> None:
     # score to say the question is closed, not open at some low confidence.
     if person.prototype:
         rescored = [
-            {"id": face_id, "similarity": people_lib.similarity(person.prototype, embedding)}
+            {"id": face_id, "similarity": people_lib.nearest_look(refs, embedding)[0]}
             for face_id, embedding, source in rows
             if source != "rejected" and embedding
         ]
@@ -997,6 +1025,12 @@ async def face_settings(_user: CurrentUser, db: DbDep) -> FaceSettingsOut:
         enabled=config.enabled,
         suggest_across_libraries=config.suggest_across_libraries,
         recheck_joins_unreviewed=config.recheck_joins_unreviewed,
+        looks_per_person=config.looks_per_person,
+        people_with_looks=sum(
+            1
+            for looks in (await db.execute(select(Person.looks).where(Person.name != ""))).scalars()
+            if looks
+        ),
         people_count=people_count,
         faces_count=faces_count,
         unnamed_clusters=unnamed,
@@ -1015,7 +1049,18 @@ async def update_face_settings(
         config.suggest_across_libraries = bool(fields["suggest_across_libraries"])
     if "recheck_joins_unreviewed" in fields:
         config.recheck_joins_unreviewed = bool(fields["recheck_joins_unreviewed"])
+    relearn = False
+    if "looks_per_person" in fields:
+        relearn = bool(fields["looks_per_person"]) != config.looks_per_person
+        config.looks_per_person = bool(fields["looks_per_person"])
     await save_face_config(db, config)
+    if relearn:
+        # Scores in the review queue are against the nearest look or the
+        # mean, whichever is now in use; and a person not learned since
+        # looks were added has none yet.
+        for person in (await db.execute(select(Person).where(Person.name != ""))).scalars().all():
+            await _relearn(db, person)
+        await face_recheck.learned(db)
     log.info("people.settings_updated", enabled=config.enabled)
     return await face_settings(_user, db)
 
@@ -1195,25 +1240,30 @@ async def faces_in_asset(asset_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> 
 
     people = (await db.execute(select(Person).where(Person.name != ""))).scalars().all()
     named = {p.id: p for p in people}
-    with_prototype = [p for p in people if p.prototype]
+    use_looks = (await load_face_config(db)).looks_per_person
+    with_prototype = [
+        (p, people_lib.references(p.prototype, p.threshold, p.looks, use_looks))
+        for p in people
+        if p.prototype
+    ]
 
     out: list[FaceInPhoto] = []
     for face in faces:
         guesses: list[FaceGuess] = []
         if face.embedding:
             scored = [
-                (people_lib.similarity(face.embedding, person.prototype), person)
-                for person in with_prototype
+                (*people_lib.nearest_look(refs, face.embedding), person)
+                for person, refs in with_prototype
             ]
-            scored.sort(key=lambda pair: pair[0], reverse=True)
+            scored.sort(key=lambda found: found[0], reverse=True)
             guesses = [
                 FaceGuess(
                     person_id=person.id,
                     name=person.name,
                     similarity=round(score, 4),
-                    confident=score >= person.threshold,
+                    confident=score >= bar,
                 )
-                for score, person in scored[:MAX_GUESSES]
+                for score, bar, person in scored[:MAX_GUESSES]
                 if score > 0
             ]
 

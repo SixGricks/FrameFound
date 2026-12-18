@@ -10,7 +10,9 @@ import { test } from "node:test";
 
 import {
   lastPassText,
+  looksText,
   measureRows,
+  otherPassText,
   peopleLines,
   progressText,
   recheckActive,
@@ -162,4 +164,26 @@ test("progress and what started a pass, in words", () => {
   assert.equal(triggerText("review"), "after your last review session");
   assert.equal(triggerText("overnight"), "overnight");
   assert.equal(triggerText("button"), "from this page");
+});
+
+test("looks are judged by comparing a pass made each way", () => {
+  const pass = (looks, accepted, refused) => ({
+    run_id: "r",
+    finished_at: null,
+    trigger: "overnight",
+    looks,
+    made: 100,
+    accepted,
+    refused,
+    waiting: 100 - accepted - refused,
+  });
+  assert.equal(otherPassText(pass(true, 45, 5), null), "");
+  assert.equal(
+    otherPassText(pass(true, 45, 5), pass(false, 30, 10)),
+    "Made by each person's looks, 90% of the answered guesses were right. The last pass made by one reference per person: 75%.",
+  );
+  assert.match(otherPassText(pass(true, 0, 0), pass(false, 30, 10)), /^To compare: the last pass was made by each person's looks/);
+  assert.equal(looksText(0), "nobody has more than one look learned yet, so this changes nothing so far");
+  assert.equal(looksText(1), "1 person has more than one look learned");
+  assert.equal(looksText(3), "3 people have more than one look learned");
 });

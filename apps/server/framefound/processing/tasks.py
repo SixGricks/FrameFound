@@ -1380,6 +1380,7 @@ def detect_faces(asset_id: str) -> None:
     import numpy as np
     from sqlalchemy import select
 
+    from framefound.ai import people as people_lib
     from framefound.ai.faces import FaceModelUnavailable, get_face_provider
     from framefound.db.models import Face, Frame, Person
     from framefound.media.maps_store import load_face_config
@@ -1487,6 +1488,18 @@ def detect_faces(asset_id: str) -> None:
                     if embedding
                 }
 
+                # Each person's looks with their bars, or the one mean.
+                use_looks = (await load_face_config(db)).looks_per_person
+                compared_by = {
+                    person.id: [
+                        (np.asarray(ref, dtype="float32"), bar)
+                        for ref, bar in people_lib.references(
+                            person.prototype, person.threshold, person.looks, use_looks
+                        )
+                    ]
+                    for person in named
+                }
+
                 matched = 0
                 for face in new_faces:
                     if not face.embedding:
@@ -1496,8 +1509,11 @@ def detect_faces(asset_id: str) -> None:
                     for person in named:
                         if (str(person.id), _round_key(face.embedding)) in rejected:
                             continue  # already told no for this person
-                        score = float(vector @ np.asarray(person.prototype, dtype="float32"))
-                        if score >= person.threshold and score > best_score:
+                        score, bar = max(
+                            ((float(vector @ ref), bar) for ref, bar in compared_by[person.id]),
+                            default=(0.0, 1.0),
+                        )
+                        if score >= bar and score > best_score:
                             best, best_score = person, score
                     if best is not None:
                         face.person_id = best.id

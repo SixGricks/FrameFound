@@ -1323,3 +1323,14 @@ watch for while doing the rest.
     with its faces and that the pair is not offered again after the next
     pass. Press **Not the same** on a pair of siblings and confirm it
     stays away after the next pass.
+26. **More than one look per person (added 2026-12-18, phase 3; a trial,
+    off).** This is the measurement the plan asks for. First, with the
+    box unticked, run **Re-check faces**, answer at least thirty of the
+    pass's guesses across your named people, and note the card's line "Of
+    the last pass's … you accepted … and refused …". Then tick **Compare
+    a face to the nearest of a person's looks**; the line under it should
+    say how many people have more than one look (Brian Ley, merged across
+    years, is the one to watch). Run **Re-check faces** again and answer
+    at least thirty of the new guesses. The card then shows the share
+    right for each way. Leave the box ticked only if the share with looks
+    is higher; untick it otherwise and say so, and the trial is removed.

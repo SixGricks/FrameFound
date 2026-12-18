@@ -720,6 +720,9 @@ export interface FaceSettings {
   suggest_across_libraries: boolean;
   /** May a re-check let a strong match join a named person unreviewed? */
   recheck_joins_unreviewed: boolean;
+  /** Compare a face to the nearest of a person's looks, not one mean of them all. */
+  looks_per_person: boolean;
+  people_with_looks: number;
   people_count: number;
   faces_count: number;
   unnamed_clusters: number;
@@ -749,6 +752,8 @@ export interface FaceRecheckReport {
   faces_into_new_groups: number;
   small: number;
   sets_small_aside: boolean;
+  /** Were people compared by their nearest look? Absent on passes from before 2026-12-18. */
+  looks?: boolean;
   unmeasured: number;
   people: { id: string; name: string; joins: number; suggestions: number }[];
   people_more: number;
@@ -813,16 +818,23 @@ export interface FaceRecheck {
   run: FaceRecheckRun | null;
   measures: FaceMeasures;
   /** The newest pass that made a guess or a suggestion, and its answers. */
-  last_pass: {
-    run_id: string;
-    finished_at: string | null;
-    trigger: string;
-    made: number;
-    accepted: number;
-    refused: number;
-    waiting: number;
-  } | null;
+  last_pass: FaceLastPass | null;
+  /** The newest pass made the other way (by looks, or by one reference), to compare. */
+  last_pass_other: FaceLastPass | null;
   joins_unreviewed: boolean;
+  looks_per_person: boolean;
+  people_with_looks: number;
+}
+
+export interface FaceLastPass {
+  run_id: string;
+  finished_at: string | null;
+  trigger: string;
+  looks?: boolean;
+  made: number;
+  accepted: number;
+  refused: number;
+  waiting: number;
 }
 
 export interface TagHit {
