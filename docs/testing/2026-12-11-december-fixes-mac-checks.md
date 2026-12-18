@@ -1378,3 +1378,12 @@ watch for while doing the rest.
     digest of the 10 December interviews" and say whether the lines
     picked for each clip are ones you would have looked at. After check
     29 has put names on a clip, ask for "what Brian said about crews".
+32. **Watching a cut (added 2026-12-18, phase 4).** First run
+    `ffmpeg -hide_banner -filters | grep " ass "` in Terminal: a line
+    back means captions can be drawn. Open a real cut of about a minute
+    on the Cuts page, press Render a preview, and time it. Watch it:
+    every piece in order, sound level even, nothing black. Then tick
+    Captions and Name lines, render again, and say whether the captions
+    are the right size and whether each name appears under the right
+    person. Try one cut holding a clip that has no proxy yet and check
+    the refusal names the clip.

@@ -88,7 +88,8 @@ so a quote is cut on its words (a name it spells wrongly is put right with
 correct_transcript, which reports first); find_quotes gives whole sentences that say
 something, or that a named person said, each with the in and out to cut on, and
 quote_digest skims a shoot's interviews before any is read; get_scenes gives each shot's
-start and end. To see
+start and end; render_cut makes a cut from history into one video to watch on the Cuts
+page, on the Mac, costing no tokens. To see
 a moment of a video — a scene's frame_ms, or a search hit's at_ms — call
 view_media(id, ts_ms=...); it returns the nearest sampled frame as a picture. The
 signed links in results are for the person to open; you cannot fetch them.
@@ -1279,11 +1280,12 @@ def build_server() -> MCPServer:
         log.info("mcp.review_started", queued=queued, by=who.token_name)
         return ReviewStarted(queued=queued, message=message)
 
-    from framefound.mcp import ingest, quotes, shots, status, video
+    from framefound.mcp import ingest, quotes, render, shots, status, video
 
     video.register(server)
     shots.register(server)
     ingest.register(server)
     status.register(server)
     quotes.register(server)
+    render.register(server)
     return server

@@ -241,6 +241,23 @@ export interface SortPlan {
 export const sortPlanCsvUrl = (libraryId: string) =>
   `/api/v1/libraries/${libraryId}/sort-plan?format=csv`;
 
+/** A cut's preview: one MP4 the Mac renders from the search copies. */
+export interface CutRender {
+  state: "none" | "queued" | "working" | "done" | "failed";
+  message: string;
+  captions: boolean;
+  names: boolean;
+  pieces: number;
+  pieces_done: number;
+  duration_s: number;
+  bytes: number;
+  asked_at: string | null;
+  finished_at: string | null;
+  left_out: string[];
+  /** Where the finished file is (the session cookie authorises it). */
+  url: string | null;
+}
+
 /** The transcript as a caption file (the session cookie authorises it). */
 export const subtitlesUrl = (assetId: string, format: "srt" | "vtt") =>
   `/api/v1/assets/${assetId}/subtitles?format=${format}`;
@@ -4765,6 +4782,13 @@ export const api = {
   cutReviewRequest: (id: string) =>
     request<CutReviewRequest>(`/cuts/${encodeURIComponent(id)}/review-request`),
   /** Deletes one version; the others keep their numbers. */
+  cutRender: (id: string) =>
+    request<CutRender>(`/cuts/${encodeURIComponent(id)}/render`, { cache: "no-store" }),
+  askCutRender: (id: string, want: { captions: boolean; names: boolean }) =>
+    request<CutRender>(`/cuts/${encodeURIComponent(id)}/render`, {
+      method: "POST",
+      body: JSON.stringify(want),
+    }),
   deleteCut: (id: string) => request<void>(`/cuts/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Folders and looking. A refusal's message is the sentence to show.

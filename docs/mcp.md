@@ -191,6 +191,7 @@ not fit its platform.
 | `scan` | Have the scanner read a library now, or one `folder` of it (a path from the library's top, such as "To Sort"), instead of asking someone to press **Scan now**; the scan is queued and the answer comes at once | scan, on an admin's token |
 | `find_quotes` | Whole spoken sentences that say the words asked for, or that a named person said (`said_by`), each with the in and out to give `build_rough_cut`, its length, loudness and speaker | read |
 | `quote_digest` | A shoot's interviews at a glance: sentences and seconds said in each clip, who by, and a few sentences picked by rule | read |
+| `render_cut` | Render a cut from history into one MP4 to watch on the Cuts page, from the search copies, with captions and name lines burned in when asked. Starts the render and, called again, says how far it is. Costs no tokens | read (not a read-only account) |
 | `sort_plan` | Where each file waiting in a library's hot folders belongs, from where files shot at the same course or place (or by the same camera that day) already are; grouped by folder, with the reason. A report: nothing is moved | read |
 | `processing_status` | What has arrived and what each file still waits for, for everything, one `library` or one `folder`: files in each state, work still to do, the queues, any failing stage with its error and fix, damaged files, the last scan, any library whose share cannot be read, and the newest arrivals | read |
 

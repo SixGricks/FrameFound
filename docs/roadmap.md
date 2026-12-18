@@ -3,6 +3,62 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: a cut you can watch, with captions and name lines (phase 4, parts 3 and 4)
+
+Items 3 and 4 of "Phase 4, written without the December brief", below.
+"Built" means written and tested, nothing more: **it has not run on the
+Mac or on a real cut.** Tests ran on Linux with ffmpeg 6 on made-up
+test patterns.
+
+**What it does.** A version of a cut can be rendered into one MP4 and
+watched on its page, without opening Premiere.
+
+- **Cuts → a cut → "Watch it" → Render a preview.** The worker encodes
+  each piece from the clip's search copy (the proxy), with the cut's in
+  and out, speed and volume, and joins them. 1280x720, 30 frames a
+  second, straight cuts. The page says how many pieces are done and
+  plays the file when it is finished.
+- **Captions** (a tick box) burns in what is said, from the transcript
+  lines inside each piece.
+- **Name lines** (a tick box) puts a person's name lower left for a few
+  seconds the first time a line named under Who is talking (phase 3,
+  part 6) is heard in a piece.
+- **`render_cut`** is the same for Claude: the first call starts the
+  render, the next says how far it is. No model reads anything, so it
+  costs no tokens.
+
+**What it refuses, by name.** A clip with no search copy yet (the
+answer names the clip), more than 150 pieces or 15 minutes, and
+captions or names on a machine whose ffmpeg was built without libass.
+A clip no longer in the catalogue is left out and listed.
+
+**Not in this part.**
+
+- **Not an export.** Proxy quality, no transitions, no music bed, no
+  reading from the Speaker under it. The Premiere timeline is still the
+  way to finish a cut.
+- **No titles, logos or lower-third designs.** "Graphics" stops at a
+  plain name line. If the brief meant more, that is a further step.
+- **Pieces whose speed was changed play silent.**
+- **One preview per version.** Rendering again replaces it. Deleting the
+  version deletes its preview.
+- **The state is kept as files** beside the video
+  (`<data>/renders/cuts/`), not in the database, so there is no
+  migration. A render nobody has heard from in 45 minutes is called
+  stopped.
+- No link to send to somebody outside: the file is served to a signed-in
+  browser only.
+
+**To measure on the Mac:** how long a real 60-second cut takes, whether
+the Mac's ffmpeg has libass (check 32), and whether the caption size
+reads well on real footage.
+
+**Where it lives.** `media/cut_render.py`, the `render_cut_preview`
+task (queue `exports`), `api/v1/cuts.py` (`/cuts/{id}/render`),
+`mcp/render.py`; web `components/CutPreview.tsx`, `lib/cutRender.ts`.
+Tests: `tests/test_cut_render.py`, `tests/test_mcp_render.py`,
+`apps/web/tests/cutRender.test.mjs`. No migration.
+
 ### 2026-12-18 — Built: `find_quotes` and quote digests (phase 4, part 2)
 
 Item 2 of "Phase 4, written without the December brief", below. "Built"
@@ -118,12 +174,12 @@ Claude tokens spent.
    whole shoot can be skimmed. First pull request: `find_quotes` and a
    digest made by rule (longest clean sentences), no model. Open: whether
    the digest was meant to be written by the local Editor model.
-3. **`render_cut`.** *Reading: fairly sure.* A rough cut is an XML file
+3. **`render_cut`.** *Reading: fairly sure.* **Built 2026-12-18 (above).** A rough cut is an XML file
    for Premiere today; nobody can watch it without opening Premiere.
    Scope: render a cut from cut history to one MP4 on the Mac with
    ffmpeg, from the proxies, as a preview to watch or send. Not a
    finished export: proxy quality, straight cuts.
-4. **Captions and graphics.** *Reading: half a guess.* Scope: on a
+4. **Captions and graphics.** *Reading: half a guess.* **Built 2026-12-18 (above): captions and name lines only.** Scope: on a
    rendered preview, burn in the captions from the transcript, and a
    name line under a speaker where the line has a name. "Graphics" may
    have meant more (titles, logos); the first pull request stops at

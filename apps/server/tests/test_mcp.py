@@ -261,6 +261,8 @@ async def test_the_tools_are_what_the_docs_promise(env: dict) -> None:
         # Choosing what was said (framefound/mcp/quotes.py; test_quotes.py).
         "find_quotes",
         "quote_digest",
+        # Watching a cut (framefound/mcp/render.py; test_mcp_render.py).
+        "render_cut",
         # What processing is doing (framefound/mcp/status.py;
         # test_mcp_processing_status.py).
         "processing_status",

@@ -6,6 +6,16 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 4, local jobs: a cut you can watch
+Written and tested on Linux with ffmpeg; not run on the Mac.
+- **Cuts → a cut → "Watch it".** Render a version into one MP4 from the
+  search copies and play it on the page. Proxy quality, straight cuts:
+  a preview, not an export.
+- **Captions** and **Name lines** tick boxes burn in what is said and,
+  where a line is named under Who is talking, who says it.
+- Claude has `render_cut`. No model is used.
+- A clip with no search copy stops the render and is named.
+
 ### Added (2026-12-18) — Phase 4, local jobs: `find_quotes` and quote digests
 Written and tested on Linux with SQLite; not run on the Mac.
 - **`find_quotes`** (Claude's tool): whole sentences that say the words

@@ -50,6 +50,7 @@ from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,6 +76,7 @@ from framefound.db.models import (
 )
 from framefound.local_models import availability, jobs
 from framefound.local_models.kinds import is_demo_runtime
+from framefound.media import cut_render
 from framefound.media import folders as folders_lib
 from framefound.nle import drafts, roughcut, shotlist
 
@@ -1309,5 +1311,110 @@ async def delete_cut(cut_id: uuid.UUID, user: CurrentUser, db: DbDep, request: R
         db, "cuts.deleted", actor_user_id=user.id, ip=client_ip(request), detail=detail
     )
     await db.commit()
+    from framefound.config import get_settings
+
+    cut_render.forget(get_settings().data_dir, cut_id)
     log.info("cuts.deleted", cut_id=str(cut_id), by=str(user.id))
     return Response(status_code=204)
+
+
+# ------------------------------------------------------------- a preview
+
+
+class RenderIn(BaseModel):
+    # Burn the transcript's lines into the picture.
+    captions: bool = False
+    # Show the speaker's name at the start of a piece whose lines are named.
+    names: bool = False
+
+
+class RenderOut(_Out):
+    # none | queued | working | done | failed
+    state: str
+    message: str
+    captions: bool
+    names: bool
+    pieces: int
+    pieces_done: int
+    duration_s: float
+    bytes: int
+    asked_at: datetime | None
+    finished_at: datetime | None
+    left_out: list[str]
+    # Where the finished file is, for a browser that is signed in.
+    url: str | None
+
+
+def _render_out(cut_id: uuid.UUID, status: cut_render.Status) -> RenderOut:
+    def when(text: str | None) -> datetime | None:
+        try:
+            return datetime.fromisoformat(text) if text else None
+        except ValueError:
+            return None
+
+    return RenderOut(
+        state=status.state,
+        message=status.message,
+        captions=status.captions,
+        names=status.names,
+        pieces=status.pieces,
+        pieces_done=status.pieces_done,
+        duration_s=status.duration_s,
+        bytes=status.bytes,
+        asked_at=when(status.asked_at),
+        finished_at=when(status.finished_at),
+        left_out=status.left_out,
+        url=f"/api/v1/cuts/{cut_id}/render/file" if status.state == cut_render.DONE else None,
+    )
+
+
+@router.get("/{cut_id}/render", response_model=RenderOut)
+async def read_render(cut_id: uuid.UUID, _user: CurrentUser, db: DbDep, deps: DepsDep) -> RenderOut:
+    """Whether this version has a preview to watch, is being rendered, or
+    why the last render stopped."""
+    await _cut(db, cut_id)
+    return _render_out(cut_id, cut_render.read_status(deps.settings.data_dir, cut_id))
+
+
+@router.post("/{cut_id}/render", status_code=202, response_model=RenderOut)
+async def ask_render(
+    cut_id: uuid.UUID,
+    user: CurrentUser,
+    db: DbDep,
+    deps: DepsDep,
+    body: RenderIn | None = None,
+) -> RenderOut:
+    """Render this version to one MP4 from the proxies, to watch or send: a
+    preview, not an export (media/cut_render.py). Asked for again, it is made
+    again and replaces the last. One already under way is left to finish."""
+    if user.role == "readonly":
+        raise HTTPException(403, "A read-only account cannot start a render.")
+    cut = await _cut(db, cut_id)
+    wanted = body or RenderIn()
+    before = cut_render.read_status(deps.settings.data_dir, cut_id)
+    try:
+        status = await cut_render.ask(
+            db, deps.settings.data_dir, cut, captions=wanted.captions, names=wanted.names
+        )
+    except cut_render.CannotRender as err:
+        raise HTTPException(409, str(err)) from None
+    if before.state not in (cut_render.QUEUED, cut_render.WORKING):
+        cut_render.wake(cut_id)
+        log.info("cuts.render_asked", cut_id=str(cut_id), by=str(user.id))
+    return _render_out(cut_id, status)
+
+
+@router.get("/{cut_id}/render/file")
+async def render_file(
+    cut_id: uuid.UUID, _user: CurrentUser, db: DbDep, deps: DepsDep
+) -> FileResponse:
+    """The finished preview."""
+    cut = await _cut(db, cut_id)
+    status = cut_render.read_status(deps.settings.data_dir, cut_id)
+    path = cut_render.video_path(deps.settings.data_dir, cut_id)
+    if status.state != cut_render.DONE or not path.is_file():
+        raise HTTPException(404, "No preview has been rendered for this cut.")
+    from framefound.nle.selects import safe_filename
+
+    name = safe_filename(cut.title or "cut")
+    return FileResponse(path, media_type="video/mp4", filename=f"{name} preview.mp4")

@@ -1730,6 +1730,28 @@ def cluster_unassigned_faces(limit: int = 2000) -> None:
     asyncio.run(run())
 
 
+@celery_app.task(name="framefound.render_cut_preview", queue="exports", max_retries=0)
+def render_cut_preview(cut_id: str) -> None:
+    """Render one cut to a preview MP4 from its proxies (media/cut_render.py).
+
+    No autoretry, as with a slideshow: the failures worth having are plain
+    (a clip with no proxy yet) and are written where the Cuts page reads
+    them; asking again is the retry.
+    """
+    from framefound.media import cut_render
+
+    async def run() -> None:
+        engine = create_async_engine(get_settings().db_url)
+        try:
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            async with factory() as db:
+                await cut_render.run(db, get_settings().data_dir, uuid.UUID(cut_id))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
 @celery_app.task(name="framefound.recheck_faces", queue="vision")
 def recheck_faces(run_id: str | None = None, trigger: str = "button") -> None:
     """Carry what was learned about people back to the faces already in the
