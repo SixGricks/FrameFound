@@ -53,7 +53,7 @@ from framefound.db.models import (
     ShotWindow,
     catalogued,
 )
-from framefound.media import capture_time, folders, motion
+from framefound.media import black, capture_time, folders, motion
 
 # A piece counts as having used a window when they overlap by a second, or
 # by half the piece if it is shorter than two.
@@ -763,6 +763,26 @@ def best_window(windows: list[ShotWindow], in_s: float, out_s: float) -> ShotWin
     return best
 
 
+async def pieces_on_black(
+    db: AsyncSession, pieces: Sequence[tuple[uuid.UUID, str, float, float]]
+) -> list[str]:
+    """The pieces (clip id, name, in, out) of which half or more lies on a
+    black shot window, each as "name in-out s". A capped lens or a fade
+    is nothing to cut with (media/black.py); the caller says so and lets
+    the editor decide."""
+    windows = await windows_for(db, list({asset_id for asset_id, *_ in pieces}))
+    found: list[str] = []
+    for asset_id, name, in_s, out_s in pieces:
+        dark = [
+            (window.start_ms / 1000, window.end_ms / 1000)
+            for window in windows.get(asset_id, [])
+            if black.of_window(window.look)
+        ]
+        if dark and black.share(dark, in_s, out_s) >= 0.5:
+            found.append(f"{name} {in_s:.1f}-{out_s:.1f}s")
+    return found
+
+
 async def windows_for(
     db: AsyncSession, asset_ids: list[uuid.UUID]
 ) -> dict[uuid.UUID, list[ShotWindow]]:
@@ -964,6 +984,9 @@ class ShotScan:
     dropped: Dropped | None = None
     # The rows read stopped at the scan limit, so there may be more.
     cut_short: bool = False
+    # Windows with no picture (lens cap, a fade to black) that were left
+    # out before any filter was applied (media/black.py).
+    black: int = 0
 
     def look_of(self, window: ShotWindow, asset: Asset) -> Look | None:
         return self.looks.get((asset.id, window.start_ms, window.end_ms))
@@ -1065,6 +1088,11 @@ async def scan_shots(db: AsyncSession, f: ShotFilter, *, scan_limit: int | None 
             any_window
             and (await db.execute(query.where(scored_by.is_not(None)).limit(1))).first() is not None
         )
+    # Black is not a shot: left out before the filters, so it is never
+    # counted as a match, never blamed on a filter, and never used.
+    read = len(rows)
+    rows = [row for row in rows if not black.of_window(row[0].look)]
+    on_black = read - len(rows)
     pieces = await pieces_by_asset(db, list({a.id for _, a in rows}))
     looks = await shot_looks(db, list({a.id for _, a in rows}))
 
@@ -1163,7 +1191,8 @@ async def scan_shots(db: AsyncSession, f: ShotFilter, *, scan_limit: int | None 
         any_window=any_window,
         any_scored=any_scored,
         dropped=dropped,
-        cut_short=bool(rows) and len(rows) >= limit,
+        cut_short=read > 0 and read >= limit,
+        black=on_black,
     )
 
 

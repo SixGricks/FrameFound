@@ -3,6 +3,57 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: black is not a shot (phase 4, part 6)
+
+Item 6 of "Phase 4, written without the December brief", below.
+"Built" means written and tested, nothing more: **it has not run on the
+Mac or on real footage.** Tests ran on Linux on made-up frames. The two
+thresholds are reasoned, not measured.
+
+**What it does.** A stretch of a clip with no picture (the lens cap on,
+a fade to black, a camera left running in a bag) is no longer offered as
+a steady static shot.
+
+- **Found when a clip is analysed**, from the brightness and contrast
+  the motion pass already measures twice a second, so nothing more is
+  decoded. A frame is black when it is both dark and flat. A night shot
+  is dark but has lights in it, so it is kept.
+- **Black ends a shot**, as a hard cut does. A clip that opens on a
+  capped lens gives one black window and then its shots, instead of one
+  window that starts on black. Black shorter than a second is treated as
+  a transition and ignored.
+- **`find_shots`, the contact sheet and the local Editor's shot list
+  leave black windows out**, and `find_shots` says how many.
+- **`build_rough_cut` says so** when half or more of a piece lies on
+  black, naming the piece. It still builds: the editor decides.
+- The clip's black stretches are kept in its motion track file.
+
+**Clips already analysed.** A window that is black all through is left
+out at once, with nothing to run: its stored brightness and contrast
+say so. A clip that only starts or ends on black keeps its old window
+until it is analysed again (`framefound ops shots backfill --redo`,
+with `--folder` to do one shoot). I did not make every clip count as
+out of date, because that would re-analyse the whole library.
+
+**Not in this part.**
+
+- **The Looker still looks at black windows.** Skipping them would save
+  model time and is a small follow-up; it touches the counts on the
+  Models page, so it is not slipped in here.
+- **Nothing in the web app.** The clip page does not mark a black shot.
+- No migration: the mark lives in the window's stored look.
+- Not found: a white flash, a frozen frame, colour bars, or a clip that
+  is very dark but not flat.
+
+**To measure on the Mac (check 34):** whether real lens-cap and fade
+footage falls under the thresholds (brightness under 0.06 and contrast
+under 0.04, both on a 0 to 1 scale), and whether any night footage is
+wrongly dropped.
+
+**Where it lives.** `media/black.py`, `media/motion.py` (`windows`,
+`track`), `nle/shotlist.py` (`scan_shots`, `pieces_on_black`),
+`nle/roughcut.py`, `mcp/shots.py`. Tests: `tests/test_black.py`.
+
 ### 2026-12-18 — Built: a finished Premiere timeline recorded from the Cuts page (phase 4, part 5)
 
 Item 5 of "Phase 4, written without the December brief", below.
@@ -233,7 +284,7 @@ Claude tokens spent.
    history, from the command line. Scope: the same from the Cuts page
    (choose an XML file, see what it would record, record it), so cuts
    made before history began count as "used".
-6. **Black detection.** *Reading: fairly sure.* Clips that start or end
+6. **Black detection.** *Reading: fairly sure.* **Built 2026-12-18 (above).** Clips that start or end
    on black, or with the lens cap on, are offered as shots today. Scope:
    find black stretches when a clip is analysed, keep them, and leave
    them out of `find_shots` and of cuts.

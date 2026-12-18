@@ -464,6 +464,15 @@ async def build_rough_cut(
             "voice": reading.voice,
             "synthetic": True,
         }
+    # Asked before history is written: a failed write rolls the session
+    # back, and the clips' names could not be read after that.
+    on_black = await shotlist.pieces_on_black(
+        db,
+        [
+            (assets[cut.id].id, assets[cut.id].filename, piece.in_s, piece.out_s)
+            for cut, piece in zip(cuts, built, strict=True)
+        ],
+    )
     recorded = False
     cut_id: str | None = None
     version: int | None = None
@@ -511,6 +520,14 @@ async def build_rough_cut(
         note += (
             f" {snapped} in or out point{'s' if snapped != 1 else ''} moved to the gap between "
             f"words (at most {SNAP_WITHIN_S:g}s)."
+        )
+    if on_black:
+        shown = ", ".join(on_black[:4]) + (
+            f" and {len(on_black) - 4} more" if len(on_black) > 4 else ""
+        )
+        note += (
+            f" {len(on_black)} piece{'s are' if len(on_black) != 1 else ' is'} on black "
+            f"(a capped lens or a fade), check before using: {shown}."
         )
     if levels_given is None:
         note += levels.summary(gains, targets)

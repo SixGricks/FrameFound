@@ -1396,3 +1396,11 @@ watch for while doing the rest.
     (music, a graphic). Record it, open it from the list and check a
     few in and out points against Premiere. Choose the same file again:
     it should say it is already in history.
+34. **Black (added 2026-12-18, phase 4).** Find a clip that starts with
+    the lens cap on or ends in a fade, and one shot at night. Run
+    `framefound ops shots backfill --library GELCO --folder "<its
+    folder>" --redo --inline`. In Claude, ask for the shots in that
+    folder: the black stretch should be missing and the answer should
+    say one was left out; the night shot should still be listed. If
+    the black stretch is still offered, or the night shot is gone, send
+    me the clip names: the thresholds in `media/black.py` need moving.
