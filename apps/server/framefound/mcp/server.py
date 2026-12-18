@@ -89,7 +89,8 @@ correct_transcript, which reports first); find_quotes gives whole sentences that
 something, or that a named person said, each with the in and out to cut on, and
 quote_digest skims a shoot's interviews before any is read; get_scenes gives each shot's
 start and end; render_cut makes a cut from history into one video to watch on the Cuts
-page, on the Mac, costing no tokens. To see
+page, on the Mac, costing no tokens. revise_cut changes a cut in history (drop, trim, swap, add or
+move a piece) and keeps the result as its next version, without sending every piece again. To see
 a moment of a video — a scene's frame_ms, or a search hit's at_ms — call
 view_media(id, ts_ms=...); it returns the nearest sampled frame as a picture. The
 signed links in results are for the person to open; you cannot fetch them.

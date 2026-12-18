@@ -1404,3 +1404,10 @@ watch for while doing the rest.
     say one was left out; the night shot should still be listed. If
     the black stretch is still offered, or the night shot is gone, send
     me the clip names: the thresholds in `media/black.py` need moving.
+35. **Revising a cut (added 2026-12-18, phase 4).** In Claude, build a
+    short rough cut of five or six pieces, then ask: "drop the third
+    shot, end the fourth a second earlier, and open with the last
+    one". Check that `revise_cut` is used (not `build_rough_cut` with
+    every piece again), that the Cuts page shows version 2 beside
+    version 1, and that Compare shows exactly those three changes. Open
+    version 2 in Premiere and check the trimmed out point.

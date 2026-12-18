@@ -6,6 +6,13 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 4, local jobs: `revise_cut`
+Written and tested on Linux with SQLite; not used on a real cut.
+- **`revise_cut`** (Claude's tool): change a cut in history by naming
+  only what changes (drop, trim, swap, add or move a piece). The result
+  is the next version beside the one it came from.
+- Called with no changes, it lists the cut's numbered pieces.
+
 ### Added (2026-12-18) — Phase 4, local jobs: black is not a shot
 Written and tested on Linux on made-up frames; not run on the Mac.
 - A stretch with no picture (lens cap, a fade to black) ends a shot and

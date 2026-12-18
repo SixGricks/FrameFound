@@ -3,6 +3,57 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: `revise_cut` (phase 4, part 7)
+
+Item 7 of "Phase 4, written without the December brief", below, and the
+last of the seven. "Built" means written and tested, nothing more: **it
+has not been used on a real cut.** Tests ran on Linux, on SQLite.
+
+**What it does.** A tool for Claude. A cut that is in cut history is
+changed by naming only what changes, instead of sending every piece to
+`build_rough_cut` again:
+
+- **drop** a piece,
+- **trim** its in, its out or both,
+- **swap** it for another clip,
+- **add** a piece after one (or first),
+- **move** a piece to another place.
+
+The pieces are read from history, the changes are applied, and the
+result is built exactly as `build_rough_cut` builds a cut: the same
+file, the same checks, the same short answer, with a line saying what
+was changed. It is kept as the **next version** beside the cut it came
+from, so the Cuts page shows both and Compare works on them. Nothing is
+overwritten.
+
+Called with no changes, it lists the cut's pieces with their numbers,
+which is what a change names. A piece keeps its number whatever the
+other changes do, so "drop 3, trim 4" means the cut's own third and
+fourth pieces.
+
+**What it refuses, each in a sentence, building nothing:** a piece
+number the cut does not have, two changes to one piece, a trim that
+leaves no length, a swap or add with no clip, dropping every piece. A
+piece whose clip has left the catalogue is left out and named.
+
+**Not in this part.**
+
+- **Nothing in the web app.** The Cuts page has no drop or trim
+  buttons; revising is by asking Claude (the chat panel has the tool).
+  The local Editor's "Draft again" is unchanged.
+- **Dialogue levels are worked out again** for the whole cut, not
+  carried over piece by piece.
+- **Speed is not revised**: a cut's pieces are written at 100%, as
+  `build_rough_cut` writes them.
+- A reading from the Speaker under the cut is carried over whole; it is
+  not refitted to the new length.
+- "Add" was not in the roadmap's list (drop, swap, trim, reorder). It
+  is here because a revision that cannot add is half a tool.
+
+**Where it lives.** `nle/revise.py`, `mcp/video.py` (`revise_cut`, and
+`_build_and_save`, which `build_rough_cut` now shares). Tests:
+`tests/test_revise_cut.py`. No migration.
+
 ### 2026-12-18 — Built: black is not a shot (phase 4, part 6)
 
 Item 6 of "Phase 4, written without the December brief", below.
@@ -290,7 +341,7 @@ Claude tokens spent.
    on black, or with the lens cap on, are offered as shots today. Scope:
    find black stretches when a clip is analysed, keep them, and leave
    them out of `find_shots` and of cuts.
-7. **`revise_cut`.** *Reading: fairly sure.* Scope: change a cut that is
+7. **`revise_cut`.** *Reading: fairly sure.* **Built 2026-12-18 (above).** Scope: change a cut that is
    in cut history without building it again from nothing: drop a piece,
    swap one, trim one, reorder. Writes a new XML beside the old and a new
    row in cut history that names the one it came from.
