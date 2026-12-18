@@ -1237,6 +1237,11 @@ class Cut(Base):
     # carries a synthetic voice. Not a foreign key, as the family ids above:
     # those rows are history and are never deleted.
     narration_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+    # A sound file laid under the whole cut on two linked tracks, left and
+    # right (nle/fcp7.Music), and the level it was given. No foreign key:
+    # a song deleted from the catalogue is simply left out of a download.
+    music_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+    music_gain_db: Mapped[float | None] = mapped_column(Float, default=None)
 
     pieces: Mapped[list["CutPiece"]] = relationship(
         back_populates="cut", cascade="all, delete-orphan", order_by="CutPiece.position"

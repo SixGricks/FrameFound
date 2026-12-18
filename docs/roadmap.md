@@ -3,6 +3,49 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: music under a cut, on linked left and right tracks (brief item 12)
+
+The line left over from the lost brief: "stereo music written as two
+linked left and right tracks". A rough cut refused sound files, so
+there was no music in a cut at all and the line could be read two ways.
+The operator chose on 2026-12-18: **a music file under the cut**.
+"Built" means written and tested, nothing more: **the file has not been
+opened in Premiere**, and whether Premiere shows the pair as one linked
+stereo clip is exactly what check 36 is for.
+
+**What it does.** `build_rough_cut` takes `music`, the id of a sound
+file in a library, and `music_gain_db`, its level.
+
+- The song is laid from the first frame on two more audio tracks after
+  the clips' own: its left channel on one, its right on the next.
+- The two are **linked**, each naming the other, so Premiere should
+  select, move and trim them as one clip.
+- It stops where the picture stops, or where the song does if sooner.
+- With no level given it plays as recorded and the answer says so; -18
+  is a usual place to start under speech.
+- **Cut history keeps it** (which song, what level), so downloading the
+  cut again from the Cuts page has it, and `revise_cut` carries it to
+  the next version, or swaps it when given another.
+- A song that has since left the catalogue is left out; the cut still
+  opens.
+
+**Not in this part.**
+
+- No ducking under speech, no fade at the end, no cutting on the beat.
+  One song, from the start, at one level.
+- A reading from the Speaker keeps the track it had; the music goes
+  after it.
+- The preview from "Watch it" has no music.
+- The Cuts page does not show which song a cut has, and the local
+  Editor never picks one.
+- Each clip's own two sound tracks are still not linked to its picture.
+  That was the other reading and it was not chosen.
+
+**Where it lives.** `nle/fcp7.py` (`Music`), `nle/roughcut.py`,
+`nle/shotlist.py` (`record_cut`), `mcp/video.py`, migration `0052`
+(`cuts.music_asset_id`, `cuts.music_gain_db`, both nullable). Tests:
+`tests/test_music_bed.py`.
+
 ### 2026-12-18 — Built: `revise_cut` (phase 4, part 7)
 
 Item 7 of "Phase 4, written without the December brief", below, and the
@@ -348,7 +391,8 @@ Claude tokens spent.
 
 Also waiting, from the brief's item 12 and moved here on 2026-12-12:
 stereo music written as two linked left and right tracks. It goes after
-item 7 unless the operator wants it sooner.
+item 7 unless the operator wants it sooner. **Built 2026-12-18 (above)** as a
+music file under the cut, the reading the operator chose.
 
 Each item is its own commit on the pull request, with its own roadmap
 entry saying what was and was not built.

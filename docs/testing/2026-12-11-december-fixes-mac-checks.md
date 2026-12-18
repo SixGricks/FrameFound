@@ -1411,3 +1411,12 @@ watch for while doing the rest.
     every piece again), that the Cuts page shows version 2 beside
     version 1, and that Compare shows exactly those three changes. Open
     version 2 in Premiere and check the trimmed out point.
+36. **Music under a cut (added 2026-12-18).** Put a stereo .wav or .mp3
+    in a library folder and let it be scanned. In Claude, build a short
+    rough cut "with <the file> under it at -18". Open the timeline in
+    Premiere and check: the song is on two tracks below the clips'
+    sound, left on one and right on the other; clicking one selects
+    both and dragging one moves both; it ends where the picture ends;
+    and it sounds stereo, not the same channel twice. If the pair
+    imports as two separate clips, or as one channel doubled, tell me
+    which: that is the part I could not test without Premiere.

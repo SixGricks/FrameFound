@@ -517,6 +517,8 @@ async def _build_and_save(
     return_xml: bool = False,
     snap_to_speech: bool = False,
     narration: str | None = None,
+    music: str | None = None,
+    music_gain_db: float | None = None,
     also: list[str] | None = None,
 ) -> CallToolResult:
     """build_rough_cut from its arguments to its answer, in a session the
@@ -547,6 +549,8 @@ async def _build_and_save(
             parent=parent,
             snap_to_speech=snap_to_speech,
             narration=narration,
+            music=music,
+            music_gain_db=music_gain_db,
         )
     except roughcut.CutError as exc:
         raise ToolError(str(exc)) from exc
@@ -974,6 +978,8 @@ def register(server: MCPServer) -> None:
         return_xml: bool = False,
         snap_to_speech: bool = False,
         narration: str | None = None,
+        music: str | None = None,
+        music_gain_db: float | None = None,
     ) -> CallToolResult:
         """Lay clips end to end into an FCP7 XML sequence that Premiere Pro
         and DaVinci Resolve open as a timeline (Final Cut Pro 10/11 cannot:
@@ -1030,7 +1036,15 @@ def register(server: MCPServer) -> None:
         "Synthetic voice"; that mark is not optional. It is not fitted to
         the picture: the answer gives both lengths and the editor decides.
         A reading kept on the server because the library's folder could
-        not be written is refused, since no editing computer can open it."""
+        not be written is refused, since no editing computer can open it.
+
+        `music` is the id of a sound file in a library (find_media with
+        media_type "audio"). It is laid under the cut from the first frame
+        on two more audio tracks, left and right, linked so Premiere
+        handles them as one stereo clip, and it stops where the picture
+        stops. `music_gain_db` sets its level (say -18 under speech);
+        left out, it plays as recorded and the editor rides it. Cut
+        history keeps it, so a later download or revise_cut has it too."""
         who = principal()
         async with open_session() as db:
             return await _build_and_save(
@@ -1038,6 +1052,8 @@ def register(server: MCPServer) -> None:
                 who,
                 title,
                 cuts,
+                music=music,
+                music_gain_db=music_gain_db,
                 profile=profile,
                 still_s=still_s,
                 client=client,
@@ -1057,6 +1073,8 @@ def register(server: MCPServer) -> None:
         profile: str | None = None,
         output_path: str | None = None,
         snap_to_speech: bool = False,
+        music: str | None = None,
+        music_gain_db: float | None = None,
     ) -> CallToolResult:
         """Change a cut that is in cut history without sending every piece
         again: the pieces are read from history, `changes` are applied, and
@@ -1086,8 +1104,11 @@ def register(server: MCPServer) -> None:
         local draft. `title` renames the new version; left out, it keeps
         the cut's. `profile`, `output_path` and `snap_to_speech` are as in
         build_rough_cut, and the answer is the same short text with a
-        line for what was changed. Dialogue levels are worked out afresh
-        and a reading under the cut is carried over."""
+        line for what was changed. Dialogue levels are worked out afresh,
+        and a reading or music under the cut is carried over. `music` puts
+        another song under it and `music_gain_db` changes its level, as
+        in build_rough_cut; a change of music alone still needs one change
+        to a piece."""
         who = principal()
         async with open_session() as db:
             try:
@@ -1122,6 +1143,8 @@ def register(server: MCPServer) -> None:
                 output_path=output_path,
                 snap_to_speech=snap_to_speech,
                 narration=str(found.narration_id) if found.narration_id is not None else None,
+                music=music if music and music.strip() else await roughcut.kept_music(db, found),
+                music_gain_db=music_gain_db if music_gain_db is not None else found.music_gain_db,
                 also=also,
             )
 

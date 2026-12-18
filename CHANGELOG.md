@@ -6,6 +6,15 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 4: music under a cut
+Written and tested on Linux; the timeline has not been opened in Premiere.
+- `build_rough_cut` takes `music` (a sound file in a library) and
+  `music_gain_db`. The song lies under the cut on two more audio
+  tracks, left and right, linked to each other, and stops with the
+  picture.
+- Cut history keeps the song and its level (migration 0052), so a later
+  download or `revise_cut` has it.
+
 ### Added (2026-12-18) — Phase 4, local jobs: `revise_cut`
 Written and tested on Linux with SQLite; not used on a real cut.
 - **`revise_cut`** (Claude's tool): change a cut in history by naming
