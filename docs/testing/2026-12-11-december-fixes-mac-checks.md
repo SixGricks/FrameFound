@@ -1310,3 +1310,16 @@ watch for while doing the rest.
     as a suggestion. The automatic passes need the worker and the
     scheduler running; the next morning the card should say "The last
     pass, overnight".
+25. **Possibly the same person, and Undo merge (added 2026-12-18, phase
+    3).** Tested on made-up face vectors only. After a re-check pass, look
+    at **Possibly the same person** on **People**. Judge the first twenty
+    pairs: how many really are one person? Many wrong pairs means the two
+    bars in `ai/merge_suggestions.py` are too low for this catalogue; an
+    empty list beside groups you know are one person means too high. Note
+    the count and how long the pass took with the comparison added (every
+    group's faces are read into memory). Press **Merge** on a pair you
+    are sure of, open the person kept, confirm "Merged into this person"
+    is there, press **Undo merge** and confirm the other group is back
+    with its faces and that the pair is not offered again after the next
+    pass. Press **Not the same** on a pair of siblings and confirm it
+    stays away after the next pass.

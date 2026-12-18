@@ -13,6 +13,7 @@ import Link from "next/link";
 
 import FaceCrop from "@/components/FaceCrop";
 import FaceRecheckCard from "@/components/FaceRecheckCard";
+import MergeSuggestions from "@/components/MergeSuggestions";
 import Shell from "@/components/Shell";
 import { api, type FaceSettings, type PersonSummary } from "@/lib/api";
 import { usePageTitle } from "@/lib/hooks";
@@ -102,6 +103,8 @@ export default function PeoplePage() {
       )}
 
       {settings?.enabled && people && people.length > 0 && <FaceRecheckCard onChanged={load} />}
+
+      {people && people.length > 1 && <MergeSuggestions refreshKey={people} onChanged={load} />}
 
       {people && people.length === 0 && settings?.enabled && (
         <div className="empty">

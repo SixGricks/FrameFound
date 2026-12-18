@@ -6,6 +6,27 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 3, quality: merge suggestions and undo
+Written and tested on Linux, with SQLite and made-up face vectors: nothing
+below has run on the Mac or on the real catalogue.
+- **"Possibly the same person", on the People page.** After each re-check
+  pass, pairs of groups that may be one person are listed with both
+  groups' faces, how alike they are and how many faces agree. Three
+  answers: **Merge**, **Not the same**, **Later**. Nothing merges until
+  you say so.
+- **"Not the same" is remembered** for the pair and follows either side
+  into a later merge.
+- **Two groups seen in one picture are never offered.**
+- **Undo merge, on a person's page.** Every merge is recorded. Undo
+  brings back the person who was folded in, under the name they had,
+  with the faces that came with them as they were. Faces refused or
+  moved since the merge stay where they are, and the page says how many.
+- The re-check card shows how many pairs are waiting.
+- Migration `0047`: three new tables, `person_merge_suggestions`,
+  `person_pair_refusals` and `person_merges`.
+- `docs/roadmap.md`: the rest of Phase 3 written out as it is understood
+  without the December brief, for correction before it is built.
+
 ### Added (2026-12-18) — Phase 3, quality: re-check faces
 Written and tested on Linux, with SQLite and made-up face vectors: nothing
 below has run on the Mac or on the real catalogue.

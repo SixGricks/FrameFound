@@ -794,6 +794,78 @@ class FaceRecheckRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
+class PersonMergeSuggestion(Base):
+    """Two groups a re-check pass thinks may be the same person
+    (ai/merge_suggestions.py). A suggestion never merges: only the
+    operator's answer moves faces. Made again by each pass.
+
+    `keep_id` is the side that would stay: the named one, or the larger.
+    """
+
+    __tablename__ = "person_merge_suggestions"
+    __table_args__ = (UniqueConstraint("keep_id", "other_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    keep_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("people.id", ondelete="CASCADE"), index=True
+    )
+    other_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("people.id", ondelete="CASCADE"), index=True
+    )
+    # 1 an unnamed group into a named person, 2 two unnamed groups,
+    # 3 two named people. Shown in that order: most useful, least risky first.
+    kind: Mapped[int] = mapped_column(SmallInteger, default=2)
+    # How close the two references are.
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    # Of one side's faces, how many match the other side's reference: the
+    # weaker of the two sides.
+    agreeing: Mapped[int] = mapped_column(default=0)
+    compared: Mapped[int] = mapped_column(default=0)
+    # "Later": kept, shown after the ones not yet looked at.
+    later: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PersonPairRefusal(Base):
+    """ "Not the same person", remembered for a pair so it is not offered
+    again. The lower id is `a_id`. When either side is merged into somebody
+    the refusal moves to them: a refused pair must not come back under a
+    new id (siblings are the case). No foreign keys, for that reason: a
+    merge deletes a person's row before the refusal has been moved."""
+
+    __tablename__ = "person_pair_refusals"
+    __table_args__ = (UniqueConstraint("a_id", "b_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    a_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    b_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PersonMerge(Base):
+    """One merge, recorded so it can be undone: who was folded in (their
+    row as it was), which faces came with them and what each was then."""
+
+    __tablename__ = "person_merges"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    target_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("people.id", ondelete="CASCADE"), index=True
+    )
+    # The person who was folded in; their row is gone until an undo.
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    source_name: Mapped[str] = mapped_column(String(120), default="")
+    # name, slug, threshold, cover_face_id, prototype
+    source_row: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # [{"id", "source", "similarity"}] for each face that moved, and the ids
+    # of faces whose suggestion was for the one folded in.
+    faces: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    suggested: Mapped[list[str]] = mapped_column(JSON, default=list)
+    face_count: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
 class Slideshow(Base):
     """A slideshow the operator has asked for, and the video it produced.
 

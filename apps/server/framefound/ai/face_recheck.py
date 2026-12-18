@@ -641,7 +641,13 @@ async def measures(db: AsyncSession) -> dict[str, Any]:
             await db.execute(select(func.count()).select_from(Face).where(Face.source == SMALL))
         ).scalar_one()
     )
+    from framefound.db.models import PersonMergeSuggestion
+
+    merges = int(
+        (await db.execute(select(func.count()).select_from(PersonMergeSuggestion))).scalar_one()
+    )
     return {
+        "merge_suggestions": merges,
         "faces": faces,
         "faces_with_a_name": with_name,
         "named_share": round(with_name / faces, 4) if faces else 0.0,
@@ -869,6 +875,11 @@ async def run(
             sets_small = not automatic
             if applying:
                 await apply(db, found, the_id, set_small_aside=sets_small, progress=progress)
+            if applying:
+                # Groups have moved: say again which pairs may be one person.
+                from framefound.ai import merge_suggestions
+
+                await merge_suggestions.refresh(db)
             after = await measures(db) if applying else None
             await db.execute(
                 update(FaceRecheckRun)

@@ -126,6 +126,11 @@ export function measureRows(now: FaceMeasures, before: FaceMeasures | null): Mea
       before: was((m) => n(m.suggestions_waiting)),
     },
     {
+      label: "Groups that may be one person",
+      now: n(now.merge_suggestions ?? 0),
+      before: was((m) => (m.merge_suggestions === undefined ? "" : n(m.merge_suggestions))),
+    },
+    {
       label: "Small faces set aside",
       now: n(now.small_set_aside),
       before: was((m) => n(m.small_set_aside)),

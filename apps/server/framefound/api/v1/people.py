@@ -26,10 +26,10 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 
-from framefound.ai import face_recheck
+from framefound.ai import face_recheck, merge_suggestions
 from framefound.ai import people as people_lib
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep, require_admin
-from framefound.db.models import Asset, Face, Frame, Person, catalogued
+from framefound.db.models import Asset, Face, Frame, Person, PersonMerge, catalogued
 from framefound.media.maps_store import load_face_config, save_face_config
 
 log = structlog.get_logger()
@@ -812,7 +812,7 @@ async def reject_suggestions(
 @router.post("/{person_id}/merge/{other_id}", status_code=200, dependencies=[require_admin])
 async def merge_people(
     person_id: uuid.UUID, other_id: uuid.UUID, _user: CurrentUser, db: DbDep
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Fold one cluster into another.
 
     Clustering splits a person whenever lighting or a haircut moves them far
@@ -825,6 +825,45 @@ async def merge_people(
     target, source = await db.get(Person, person_id), await db.get(Person, other_id)
     if target is None or source is None:
         raise HTTPException(status_code=404, detail="No such person")
+    count, merge_id = await fold_into(db, target, source)
+    return {"faces_moved": count, "merge_id": str(merge_id)}
+
+
+async def fold_into(db: DbDep, target: Person, source: Person) -> tuple[int, uuid.UUID]:
+    """Fold `source` into `target`, recorded so it can be undone
+    (api/v1/people_merges.py). Returns the faces moved and the record's id."""
+    person_id, other_id = target.id, source.id
+    # What an undo needs: the row that is about to go, the faces that come
+    # with it and what each was, and whose suggestion slot named it.
+    held = (
+        await db.execute(
+            select(Face.id, Face.source, Face.similarity).where(Face.person_id == other_id)
+        )
+    ).all()
+    slots = (
+        (await db.execute(select(Face.id).where(Face.suggested_person_id == other_id)))
+        .scalars()
+        .all()
+    )
+    record = PersonMerge(
+        target_id=person_id,
+        source_id=other_id,
+        source_name=source.name,
+        source_row={
+            "name": source.name,
+            "slug": source.slug,
+            "threshold": source.threshold,
+            "cover_face_id": str(source.cover_face_id) if source.cover_face_id else None,
+            "prototype": list(source.prototype) if source.prototype is not None else None,
+        },
+        faces=[
+            {"id": str(face_id), "source": was, "similarity": similarity}
+            for face_id, was, similarity in held
+        ],
+        suggested=[str(face_id) for face_id in slots],
+        face_count=len(held),
+    )
+    db.add(record)
 
     moved = await db.execute(
         update(Face).where(Face.person_id == other_id).values(person_id=person_id)
@@ -850,13 +889,17 @@ async def merge_people(
     await db.execute(
         update(Face).where(Face.recheck_person_id == other_id).values(recheck_person_id=person_id)
     )
+    # "Not the same as X" said of the one that is going is now said of this
+    # person, so a refused pair is not offered again under a new id.
+    await merge_suggestions.carry_refusals(db, other_id, person_id)
+    await merge_suggestions.drop_for(db, other_id)
     await db.delete(source)
     await db.commit()
     await _relearn(db, target)
     await face_recheck.learned(db)
     count = _rows(moved)
     log.info("people.merged", into=str(person_id), from_=str(other_id), faces=count)
-    return {"faces_moved": count}
+    return count, record.id
 
 
 @router.delete("/{person_id}", status_code=204, dependencies=[require_admin])
@@ -873,6 +916,7 @@ async def forget_person(person_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> 
     from sqlalchemy import delete as sql_delete
 
     await db.execute(sql_delete(Face).where(Face.person_id == person_id))
+    await merge_suggestions.drop_for(db, person_id, forgotten=True)
     await db.delete(person)
     await db.commit()
     log.info("people.forgotten", person_id=str(person_id))

@@ -3,6 +3,138 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: merge suggestions, and undoing a merge (phase 3, part 2)
+
+The second of the three pull requests planned on 2026-12-14, below.
+"Built" means written and tested, nothing more: **it has not run on the
+Mac or on the real catalogue.** The tests ran on Linux, on SQLite, with
+made-up face vectors; the page was driven once in a browser against a
+made-up catalogue. Migration **0047**, which only adds three tables.
+
+**What the owner can now do:**
+
+- **Answer "Possibly the same person" on the People page.** Each pair
+  shows both groups' faces, how alike they are and how many faces agree,
+  with three answers: **Merge**, **Not the same**, **Later**. Nothing
+  merges until Merge is pressed. An unnamed group that may be a named
+  person comes first, then two unnamed groups, then two named people
+  ("Stef" and "Stef Grick").
+- **Say "Not the same" once.** It is remembered for the pair and follows
+  either side into a later merge, so siblings are not offered again under
+  a new id.
+- **Undo a merge.** Every merge is now recorded, whether it came from a
+  suggestion or from "Merge into" on a person's page. The person who was
+  kept shows "Merged into this person" with **Undo merge** for each one.
+  The person folded in comes back under the name and cover they had, with
+  the faces that came with them.
+
+**How a pair is found** (`ai/merge_suggestions.py`): the two groups'
+references must be at least 0.5 alike, and at least half of each group's
+own faces (two at least, where it has two) must match the other group's
+reference at the usual bar of 0.42. Two groups with a face each in one
+frame are never offered. The list is made again at the end of every
+re-check pass that is applied, and the card's figures gain "Groups
+that may be one person". A merge asks for the next pass, as a name does.
+
+**What an undo does and does not put back:**
+
+- Faces go back as they were at the merge. A guess confirmed *since* the
+  merge goes back as a guess: it was confirmed for the merged person, and
+  nobody has said which of the two that meant.
+- A face refused since the merge, or moved to somebody else since, stays
+  where it is. The page says how many stayed.
+- An undo says "not the same" for the pair, so the next pass does not
+  offer the merge that was just taken back.
+- It is refused, with the reason, when somebody else now has the name
+  that would come back.
+- A merge *into* a person who is later merged into somebody else can no
+  longer be undone, and "Forget this person" also deletes the record of
+  merges into them and of their own merge (it holds their reference).
+
+**Decided here, to confirm with the operator:**
+
+- **The two bars (0.5 and half the faces) are set by reasoning from the
+  match bar, not measured.** Too many poor pairs on the real catalogue
+  means raising them; none at all means lowering them.
+- **At most 200 pairs are kept** after a pass, best first.
+- **"Not the same" and "Later" are open to every signed-in account**, as
+  confirming a face is. Merge and Undo need an admin, as merging did.
+- **A merge moves an unnamed group's faces in as unreviewed guesses.** It
+  does not confirm them. This is what "Merge into" already did.
+
+**Not built:** the list is not paged past 50 pairs on the page; "Not the
+same" cannot be taken back from the page; a refusal carried into a merge
+is not carried back out by an undo.
+
+**Still to build in Phase 3:** more than one look per person (item 3
+below), then the items scoped in the entry that follows.
+
+### 2026-12-18 — Planned: the rest of Phase 3, written without the December brief
+
+The December brief that named Phase 3's items cannot be found (asked
+2026-12-18; it is not in the repository, its history or the project's
+files). The operator said to build without it. So this is **my reading of
+each item**, from the one line the roadmap kept ("Detections, log
+footage, questions for the Looker, the ranker, a tag vocabulary for each
+library (brief item 11), GPS course geofences, faces that learn, speaker
+names") and from the code. Each says how sure the reading is. **Correct
+any of these before it is built**; the three marked *a guess* are not
+started until someone confirms them.
+
+Already built: questions for the Looker (phase 2, part 9), and faces
+that learn, items 1 and 2 (above).
+
+1. **More than one look per person.** *Reading: certain; it is item 3 of
+   the 2026-12-14 plan below.* Built behind a setting that starts off,
+   because the plan says it ships only if the accepted-and-refused figure
+   improves on the mini's own people, and that can only be measured
+   there.
+2. **Speaker names.** *Reading: fairly sure.* Transcript segments have a
+   `speaker` column that nothing fills. Scope: say who is talking in a
+   clip by using the people already named. A clip where one named person
+   is on screen while words are said gets that name offered for those
+   segments; the operator confirms or corrects it on the clip's page, and
+   search and `find_quotes` can then filter by who said it. No voice
+   model in the first pull request: telling two voices apart
+   (diarization) is a new model and has to pass the AI models page's
+   licence and maker checks first. Open: whether a name from a face alone
+   is good enough to be worth offering, since the person on screen is
+   often not the person talking.
+3. **GPS course geofences.** *Reading: fairly sure.* GELCO's work is
+   golf courses and Showcase already groups by place. Scope: draw (or
+   import) an outline for each course on the Places map; a photo or clip
+   whose GPS falls inside one gets that course as its place, in place of
+   the nearest-town name; a drone clip is placed by where it flew, not
+   only where it took off. Reports first and changes nothing until
+   applied, by the standing rule. Open: where the outlines come from
+   (drawn by hand on the map, or a file).
+4. **A tag vocabulary for each library (brief item 11).** *Reading:
+   fairly sure.* Tags are one list for the whole catalogue today
+   (`tags.name` is unique). Scope: each library chooses which tags apply
+   to it, so GELCO footage is not offered real-estate tags and the other
+   way round. Suggestions, the review queue and the Looker's tagging use
+   only the library's list. No tag is deleted or split: one tag can
+   belong to several libraries. Open: whether a library with no list set
+   uses every tag (my default) or none.
+5. **The ranker.** *Reading: a guess.* Search fuses its lists with fixed
+   weights (`search/ranking.py`). My guess is a ranker that learns those
+   weights from what the operator opens, selects and exports after a
+   search. The other reading is a ranker for which shots go into a rough
+   cut. Not started.
+6. **Detections.** *Reading: a guess.* The only detector today is for
+   faces. My guess is object detection (machines, vehicles, flags, signs)
+   so tags can point at a thing in the frame and counts are possible. A
+   new model, so it goes through the AI models page's checks. Not
+   started.
+7. **Log footage.** *Reading: a guess.* Flat, log-encoded clips (D-Log,
+   S-Log, C-Log) look grey to the tagger and to the light and look
+   scores. My guess is: recognise a log clip when it is read, and judge
+   and thumbnail it through the camera's standard conversion, leaving the
+   file alone. Not started.
+
+Order: 1, then 4 and 3 (no new model, clear outcome), then 2. Items 5 to
+7 wait for a word on what they meant.
+
 ### 2026-12-18 — Built: re-check faces (phase 3, part 1)
 
 The first of the three pull requests planned on 2026-12-14, below, and the
@@ -65,14 +197,11 @@ Migration **0046**, which only adds a table and two columns.
 - There is no way on the page to bring a set-aside face back into
   matching. Naming it from its photograph still works.
 
-**Still to build in Phase 3:** merge suggestions and undoing a merge (item
-2 below), more than one look per person (item 3), then detections, log
-footage, the ranker, a tag vocabulary for each library, GPS course
-geofences and speaker names.
+**Still to build in Phase 3:** see the two entries above this one.
 
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
-Item 1 is built (2026-12-18, above); items 2 and 3 are not. Asked for by the operator: "it doesn't learn
+Items 1 and 2 are built (2026-12-18, above); item 3 is not. Asked for by the operator: "it doesn't learn
 as someone is named and merged. It should be able to reindex at points and
 suggest merges of people." Proposed for **Phase 3 (quality)**, ahead of
 speaker names, which lean on the same people. Three pull requests, in the

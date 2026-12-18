@@ -727,6 +727,8 @@ export interface FaceSettings {
 
 /** The People page's figures, the ones a re-check is judged by. */
 export interface FaceMeasures {
+  /** Pairs of groups that may be one person. Absent on passes from before 2026-12-18. */
+  merge_suggestions?: number;
   faces: number;
   faces_with_a_name: number;
   named_share: number;
@@ -768,6 +770,42 @@ export interface FaceRecheckRun {
   after: FaceMeasures | null;
   created_at: string;
   finished_at: string | null;
+}
+
+/** One side of a pair that may be the same person. */
+export interface MergeSide {
+  id: string;
+  name: string;
+  named: boolean;
+  faces: number;
+  cover: FaceRef | null;
+}
+
+/** Two groups a re-check pass thinks may be one person. `keep` is the side that would stay. */
+export interface MergeSuggestion {
+  id: string;
+  keep: MergeSide;
+  other: MergeSide;
+  /** 1 an unnamed group into a named person, 2 two unnamed groups, 3 two named people. */
+  kind: number;
+  score: number;
+  agreeing: number;
+  compared: number;
+  later: boolean;
+}
+
+/** A merge into a person that can still be undone. `name` is "" for an unnamed group. */
+export interface PersonMergeRecord {
+  id: string;
+  name: string;
+  faces: number;
+  merged_at: string;
+}
+
+export interface MergeUndone {
+  person_id: string;
+  faces_moved: number;
+  faces_left: number;
 }
 
 export interface FaceRecheck {
@@ -3891,7 +3929,23 @@ export const api = {
   suggestNames: (q: string, exclude?: string) =>
     request<NameSuggestion[]>(`/people/suggest/names${query({ q, exclude })}`),
   mergePeople: (into: string, from: string) =>
-    request<{ merged: number }>(`/people/${into}/merge/${from}`, { method: "POST" }),
+    request<{ faces_moved: number; merge_id: string }>(`/people/${into}/merge/${from}`, {
+      method: "POST",
+    }),
+  mergeSuggestions: () => request<MergeSuggestion[]>("/people/merge-suggestions"),
+  mergeSuggested: (id: string) =>
+    request<{ faces_moved: number; merge_id: string; person_id: string }>(
+      `/people/merge-suggestions/${id}/merge`,
+      { method: "POST" },
+    ),
+  notTheSamePerson: (id: string) =>
+    request<{ ok: boolean }>(`/people/merge-suggestions/${id}/not-same`, { method: "POST" }),
+  mergeLater: (id: string) =>
+    request<{ ok: boolean }>(`/people/merge-suggestions/${id}/later`, { method: "POST" }),
+  personMerges: (personId: string) =>
+    request<PersonMergeRecord[]>(`/people/merges?person_id=${encodeURIComponent(personId)}`),
+  undoMerge: (mergeId: string) =>
+    request<MergeUndone>(`/people/merges/${mergeId}/undo`, { method: "POST" }),
 
   basemaps: () => request<BasemapList>("/basemaps"),
   downloadBasemap: (name: string, bbox = "") =>
