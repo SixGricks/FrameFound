@@ -1369,3 +1369,12 @@ watch for while doing the rest.
     what the planner needs next. Then move one group on the share and
     confirm, a few minutes later, that the plan no longer lists them and
     the files show under their new folder.
+31. **Finding quotes (added 2026-12-18, phase 4).** In Claude, ask for
+    "the lines about how long the company has been here" in GELCO and
+    check that `find_quotes` is used and that each line is a whole
+    sentence. Build a rough cut from three of the lines with the in and
+    out as given, open it in Premiere, and listen to each cut: no
+    clipped first word, no start of the next sentence. Then ask for "a
+    digest of the 10 December interviews" and say whether the lines
+    picked for each clip are ones you would have looked at. After check
+    29 has put names on a clip, ask for "what Brian said about crews".

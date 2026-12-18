@@ -6,6 +6,15 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 4, local jobs: `find_quotes` and quote digests
+Written and tested on Linux with SQLite; not run on the Mac.
+- **`find_quotes`** (Claude's tool): whole sentences that say the words
+  asked for, or that a named person said, each with the in and out to
+  cut on, its length, its loudness and who said it.
+- **`quote_digest`**: a shoot's interviews at a glance, with a few
+  sentences from each picked by rule (whole, about six seconds, no "um").
+- No model is asked and nothing is stored.
+
 ### Added (2026-12-18) — Phase 4, local jobs: the sort planner
 Written and tested on Linux with SQLite; not run on the Mac.
 - **Libraries → a library → "Sort plan".** For each file waiting in To

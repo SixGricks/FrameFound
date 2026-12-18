@@ -189,6 +189,8 @@ not fit its platform.
 | `contact_sheet` | One JPEG of many moments: find_shots lines, `(id, ts_ms)` pairs or one clip's windows; `strip` shows start, middle and end of each shot side by side | read |
 | `recent_cuts` | The last cuts for a library or client: shot count, average shot length, speed, move, light and subject mix | read |
 | `scan` | Have the scanner read a library now, or one `folder` of it (a path from the library's top, such as "To Sort"), instead of asking someone to press **Scan now**; the scan is queued and the answer comes at once | scan, on an admin's token |
+| `find_quotes` | Whole spoken sentences that say the words asked for, or that a named person said (`said_by`), each with the in and out to give `build_rough_cut`, its length, loudness and speaker | read |
+| `quote_digest` | A shoot's interviews at a glance: sentences and seconds said in each clip, who by, and a few sentences picked by rule | read |
 | `sort_plan` | Where each file waiting in a library's hot folders belongs, from where files shot at the same course or place (or by the same camera that day) already are; grouped by folder, with the reason. A report: nothing is moved | read |
 | `processing_status` | What has arrived and what each file still waits for, for everything, one `library` or one `folder`: files in each state, work still to do, the queues, any failing stage with its error and fix, damaged files, the last scan, any library whose share cannot be read, and the newest arrivals | read |
 

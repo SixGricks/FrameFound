@@ -3,6 +3,52 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: `find_quotes` and quote digests (phase 4, part 2)
+
+Item 2 of "Phase 4, written without the December brief", below. "Built"
+means written and tested, nothing more: **it has not run on the Mac or
+on a real interview.** Tests ran on Linux, on SQLite, on a made-up
+transcript.
+
+**What it does.** Two tools for Claude, for a token that can read.
+
+- **`find_quotes`** gives whole spoken sentences that say the words
+  asked for, or that a named person said, or both. Each is one line: the
+  clip, the in and out in seconds, how long it runs, how loud it is, who
+  said it, and the words. The in and out are the cut points stored in
+  phase 2 (in the gaps either side of the words), so they go to
+  `build_rough_cut` as they are. A transcript line that holds two
+  sentences gives two.
+- **`quote_digest`** skims a shoot: for each clip with speech, how many
+  sentences and seconds are said, who by where lines are named, and its
+  few strongest sentences.
+
+This is where the cut points and the names from "Who is talking" were
+waiting to be used, and it closes the gap left in phase 3, part 6:
+`said_by` is the filter by who said it.
+
+**What "strongest" means.** A rule, not a reading: a whole sentence,
+about six seconds long, starting with a capital and not with "um" or
+"so". No model is asked. It ranks a dull complete sentence above a
+brilliant broken one, so the digest is for deciding which clips to look
+into, not for choosing lines blind. The tools say so in their answers.
+
+**Not in this part.**
+
+- **A digest written by the local Editor model.** If the brief meant
+  that, it is a second step on top of this one; the sentences and their
+  cut points are what such a model would be handed.
+- **Nothing in the web app.** These are Claude's tools. The clip page
+  shows the same sentences only as transcript lines.
+- **`said_by` finds only lines somebody named** under Who is talking.
+  Until names are put on real clips it finds little, and it says so.
+- Matching is by word, not by meaning: "crew" finds "crews", not
+  "team".
+- `get_transcript` still gives cues without names or cut points.
+
+**Where it lives.** `media/quotes.py`, `mcp/quotes.py`. Tests:
+`tests/test_quotes.py`. No migration.
+
 ### 2026-12-18 — Built: the sort planner (phase 4, part 1)
 
 Item 1 of "Phase 4, written without the December brief", below. "Built"
@@ -61,7 +107,7 @@ Claude tokens spent.
 1. **The sort planner.** *Reading: a guess, but a useful one.* **Built
    2026-12-18 (above).** Says where each file in To Sort belongs. Reports;
    moves nothing.
-2. **Quote digests and `find_quotes`.** *Reading: fairly sure.* Today
+2. **Quote digests and `find_quotes`.** *Reading: fairly sure.* **Built 2026-12-18 (above), by rule, no model.** Today
    Claude finds a quote by searching transcripts and then reading them,
    which costs tokens. Scope: `find_quotes` returns whole spoken
    sentences that match, each with the clip, the cut points already
