@@ -1334,3 +1334,11 @@ watch for while doing the rest.
     at least thirty of the new guesses. The card then shows the share
     right for each way. Leave the box ticked only if the share with looks
     is higher; untick it otherwise and say so, and the trial is removed.
+27. **A tag list for a library (added 2026-12-18, phase 3).** On
+    **Libraries**, open GELCO's **Tags suggested here**, press **Only the
+    ones used here**, read the line about suggestions already waiting,
+    and save. Copy a new clip into GELCO's hot folder and, once it is
+    processed, confirm it is offered only tags from the list. Then tag
+    one GELCO picture by hand with a tag you unticked and confirm the tag
+    is ticked again in the list. Leave the other libraries alone and
+    confirm their suggestions are as before.

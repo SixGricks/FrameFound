@@ -6,6 +6,17 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 3, quality: a tag list for each library
+Written and tested on Linux with SQLite; not run on the Mac.
+- **Libraries → a library → "Tags suggested here".** Untick the tags
+  that have no place in a library and they stop being suggested there, by
+  the learner, by Claude's review and by the Looker. A library with no
+  list is offered every tag, as before.
+- Tagging by hand, or saying yes to a suggestion, puts the tag on that
+  library's list. Tags already on a picture, and suggestions already
+  waiting, are not touched.
+- Migration `0049`: one new table, `library_tags`.
+
 ### Added (2026-12-18) — Phase 3, quality: more than one look per person (a trial, off)
 Written and tested on Linux with made-up face vectors. Off until it has
 been judged on the real catalogue.

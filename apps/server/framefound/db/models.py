@@ -625,6 +625,22 @@ class Tag(Base):
     )
 
 
+class LibraryTag(Base):
+    """A tag that applies to a library (media/tag_vocabulary.py). A library
+    with no rows uses every tag. The list limits what is *suggested* there;
+    the operator can still tag anything with anything."""
+
+    __tablename__ = "library_tags"
+    __table_args__ = (UniqueConstraint("library_id", "tag_id", name="uq_library_tag"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("libraries.id", ondelete="CASCADE"), index=True
+    )
+    tag_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tags.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AssetTag(Base):
     """One tag on one asset, and how it got there.
 

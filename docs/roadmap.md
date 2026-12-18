@@ -3,6 +3,50 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: a tag list for each library (phase 3, part 4)
+
+Item 4 of "the rest of Phase 3, written without the December brief",
+below, built on my reading of "a tag vocabulary for each library (brief
+item 11)". "Built" means written and tested, nothing more: **it has not
+run on the Mac or on the real catalogue.** Tests ran on Linux, on SQLite;
+the Libraries page was driven once in a browser against a made-up
+catalogue. Migration **0049**, one new table.
+
+**What the owner can now do:**
+
+- **Choose which tags are suggested in a library.** Libraries → the
+  library → **Tags suggested here**. Untick the tags that have no place
+  there (real-estate rooms in GELCO, say) and save. **Only the ones used
+  here** ticks just the tags already put on something in that library.
+- **Leave a library alone.** A library with no list is offered every
+  tag, as before. **Go back to every tag** removes a list.
+
+**What the list does** (`media/tag_vocabulary.py`):
+
+- The learner offers a tag only in libraries that use it, both when new
+  footage arrives and when it sweeps the catalogue for one tag.
+- Claude's review is shown the picture's own library's tags, and a tag
+  off the list that it proposes anyway is not written.
+- The Looker and Claude through the connector are held to the same list
+  when a suggestion is written, and are told "not one of this library's
+  tags".
+- A new word a reviewer proposes for a picture joins that picture's
+  library's list, as a suggestion like any other.
+- **It never limits you.** Tagging by hand, or saying yes to a
+  suggestion, puts the tag on that library's list.
+- **Nothing on a picture changes.** Tags already there stay, and
+  suggestions already waiting stay in the review queue; the page says how
+  many before you save.
+
+**Not built:** the Looker is still *shown* one list for a whole run, so
+on a run across libraries it can spend a guess on a tag that is then
+refused. Search and the Tags page are not filtered by library. A batch of
+Claude's review that spans libraries loses some of the saving from
+sending the same list each time.
+
+**To confirm with the operator:** that this is what brief item 11 meant,
+and that a library with no list should use every tag.
+
 ### 2026-12-18 — Built: more than one look per person, as a trial (phase 3, part 3)
 
 The third of the three pull requests planned on 2026-12-14, below.
@@ -152,7 +196,7 @@ that learn, items 1 and 2 (above).
    applied, by the standing rule. Open: where the outlines come from
    (drawn by hand on the map, or a file).
 4. **A tag vocabulary for each library (brief item 11).** *Reading:
-   fairly sure.* Tags are one list for the whole catalogue today
+   fairly sure.* **Built 2026-12-18 (above).** Tags are one list for the whole catalogue today
    (`tags.name` is unique). Scope: each library chooses which tags apply
    to it, so GELCO footage is not offered real-estate tags and the other
    way round. Suggestions, the review queue and the Looker's tagging use

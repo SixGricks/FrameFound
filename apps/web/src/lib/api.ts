@@ -777,6 +777,22 @@ export interface FaceRecheckRun {
   finished_at: string | null;
 }
 
+/** One tag, as one library sees it. */
+export interface LibraryTag {
+  id: string;
+  name: string;
+  /** Suggested in this library. Every tag is, while the library has no list. */
+  listed: boolean;
+  used_here: number;
+  waiting_here: number;
+}
+
+export interface LibraryTags {
+  /** False: no list was chosen, so every tag is suggested here. */
+  has_list: boolean;
+  tags: LibraryTag[];
+}
+
 /** One side of a pair that may be the same person. */
 export interface MergeSide {
   id: string;
@@ -3943,6 +3959,13 @@ export const api = {
   mergePeople: (into: string, from: string) =>
     request<{ faces_moved: number; merge_id: string }>(`/people/${into}/merge/${from}`, {
       method: "POST",
+    }),
+  libraryTags: (libraryId: string) => request<LibraryTags>(`/libraries/${libraryId}/tags`),
+  chooseLibraryTags: (libraryId: string, tagIds: string[] | null) =>
+    request<LibraryTags>(`/libraries/${libraryId}/tags`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tag_ids: tagIds }),
     }),
   mergeSuggestions: () => request<MergeSuggestion[]>("/people/merge-suggestions"),
   mergeSuggested: (id: string) =>
