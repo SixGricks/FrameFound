@@ -217,7 +217,10 @@ async def plan(
     paths: list[str | None] = []
     slots: list[tuple[uuid.UUID | None, str | None]] = []
     matrix = np.zeros((total, 0), dtype="float32")
-    rows = await db.stream(
+    # Read a page at a time, by id, with each page finished before progress
+    # is written: progress is a commit from another session, and on SQLite a
+    # commit waits for every open read (the read would wait for it in turn).
+    columns = (
         select(
             Face.id,
             Face.person_id,
@@ -232,33 +235,28 @@ async def plan(
         .outerjoin(Frame, Frame.id == Face.frame_id)
         .where(*nobody)
         .order_by(Face.id)
-        .execution_options(yield_per=CHUNK)
+        .limit(CHUNK * 4)
     )
-    async for (
-        face_id,
-        person_id,
-        frame_id,
-        embedding,
-        box_w,
-        box_h,
-        s_person,
-        s_state,
-        path,
-    ) in rows:
-        vector = np.asarray(embedding, dtype="float32")
-        if matrix.shape[1] == 0:
-            matrix = np.zeros((total, vector.shape[0]), dtype="float32")
-        if len(ids) >= total or vector.shape[0] != matrix.shape[1]:
-            continue  # arrived since the count, or not a face vector
-        matrix[len(ids)] = vector
-        ids.append(face_id)
-        group_of.append(person_id)
-        frames.append(frame_id)
-        boxes.append((float(box_w), float(box_h)))
-        paths.append(path)
-        slots.append((s_person, s_state))
-        if len(ids) % (CHUNK * 4) == 0:
-            await progress("Reading faces", len(ids), total)
+    last: uuid.UUID | None = None
+    while len(ids) < total:
+        page = (await db.execute(columns if last is None else columns.where(Face.id > last))).all()
+        if not page:
+            break
+        last = page[-1][0]
+        for face_id, person_id, frame_id, embedding, box_w, box_h, s_person, s_state, path in page:
+            vector = np.asarray(embedding, dtype="float32")
+            if matrix.shape[1] == 0:
+                matrix = np.zeros((total, vector.shape[0]), dtype="float32")
+            if len(ids) >= total or vector.shape[0] != matrix.shape[1]:
+                continue  # arrived since the count, or not a face vector
+            matrix[len(ids)] = vector
+            ids.append(face_id)
+            group_of.append(person_id)
+            frames.append(frame_id)
+            boxes.append((float(box_w), float(box_h)))
+            paths.append(path)
+            slots.append((s_person, s_state))
+        await progress("Reading faces", len(ids), total)
     count = len(ids)
     matrix = matrix[:count]
     out.considered = count
@@ -495,7 +493,15 @@ async def apply(
         for face_id, person_id, score in joins:
             await db.execute(
                 update(Face)
-                .where(Face.id == face_id, Face.source == "detected")
+                .where(
+                    Face.id == face_id,
+                    Face.source == "detected",
+                    # Refused as a suggestion for this person since the plan.
+                    or_(
+                        Face.suggested_person_id.is_distinct_from(person_id),
+                        func.coalesce(Face.suggestion_state, "") != "rejected",
+                    ),
+                )
                 .values(
                     person_id=person_id,
                     similarity=score,

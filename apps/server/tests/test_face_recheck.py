@@ -714,3 +714,39 @@ async def test_the_ops_tool_reports_and_only_changes_with_apply(
     assert "Loose faces: 2 -> 0" in said
     assert (await world.get(loose)).person_id == stef
     assert (await world.get(tiny)).source == "small"
+
+
+async def test_a_suggestion_refused_while_the_pass_was_worked_out_does_not_join(env: dict) -> None:
+    """A refusal holds, whenever it is made."""
+    world: World = env["world"]
+    stef = await world.person("Stef Grick", plane=0)
+    loose = await world.face(_vec(CLOSE), suggested_person_id=stef, suggestion_state="pending")
+
+    async with env["factory"]() as db:
+        found = await face_recheck.plan(db, world.data_dir)
+        assert [f for f, _, _ in found.joins] == [loose]
+        face = await db.get(Face, loose)
+        assert face is not None
+        face.suggestion_state = "rejected"
+        await db.commit()
+        await face_recheck.apply(db, found, None, set_small_aside=True)
+
+    face = await world.get(loose)
+    assert face.person_id is None
+    assert face.suggestion_state == "rejected"
+
+
+async def test_progress_is_written_while_many_faces_are_read(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Progress is a commit from another session. On SQLite that waits for
+    every open read, so the faces are read a finished page at a time."""
+    monkeypatch.setattr(face_recheck, "CHUNK", 1)
+    world: World = env["world"]
+    stef = await world.person("Stef Grick", plane=0)
+    faces = [await world.face(_vec(CLOSE + 0.01 * i)) for i in range(9)]
+
+    run = await _run(env, trigger="overnight")
+
+    assert run is not None and run.state == "done"
+    assert all([(await world.get(face_id)).person_id == stef for face_id in faces])
