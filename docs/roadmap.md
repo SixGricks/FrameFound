@@ -219,8 +219,8 @@ that learn, items 1 and 2 (above).
    and thumbnail it through the camera's standard conversion, leaving the
    file alone. Not started.
 
-Order: 1, then 4 and 3 (no new model, clear outcome), then 2. Items 5 to
-7 wait for a word on what they meant.
+Order: 1, then 4 and 3 (no new model, clear outcome), then 2. **Items 5
+to 7 are skipped for now, by the operator's word on 2026-12-18.**
 
 ### 2026-12-18 — Built: re-check faces (phase 3, part 1)
 
