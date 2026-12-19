@@ -569,11 +569,14 @@ async def answered_for_tag(
     db: DbDep,
     answer: str | None = Query(default=None, pattern="^(yes|no)$"),
     limit: int = Query(default=120, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ) -> list[AnsweredRow]:
     """What has been answered for a tag: where a wrong No is found again.
 
     Latest tagged or suggested first. The row does not record when it was
-    answered, so that is the nearest order there is."""
+    answered, so that is the nearest order there is. `offset` reads further
+    back, a page at a time: without it a tag with more answers than one page
+    kept its older ones out of reach."""
     wanted = (
         ("rejected",)
         if answer == "no"
@@ -588,6 +591,7 @@ async def answered_for_tag(
             .where(AssetTag.tag_id == tag_id, AssetTag.source.in_(wanted), catalogued())
             .order_by(AssetTag.id.desc())
             .limit(limit)
+            .offset(offset)
         )
     ).all()
     return [

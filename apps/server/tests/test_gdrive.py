@@ -175,13 +175,19 @@ def _fake_drive(state: dict[str, Any]) -> httpx.MockTransport:
         if request.method == "PATCH":
             if file_id not in state["files"]:
                 return httpx.Response(404)
-            state["files"][file_id] = json.loads(request.content)["name"]
+            change = json.loads(request.content)
+            if change.get("trashed"):
+                # Trashed files drop out of every listing, as in Drive.
+                state["files"].pop(file_id)
+                state["mimes"].pop(file_id, None)
+                state.setdefault("trashed", []).append(file_id)
+            else:
+                state["files"][file_id] = change["name"]
             return httpx.Response(200, json={"id": file_id})
         if request.method == "DELETE":
-            if state["files"].pop(file_id, None) is None:
-                return httpx.Response(404)
-            state["mimes"].pop(file_id, None)
-            return httpx.Response(204)
+            # A permanent delete needs Manager in a shared drive; the setup
+            # asks only for Content manager, so the client must not use it.
+            return httpx.Response(403, json={"error": {"code": 403}})
         return httpx.Response(500)
 
     return httpx.MockTransport(handler)
@@ -555,6 +561,8 @@ async def test_a_shoot_in_a_shared_drive_is_organized_and_undone(
     assert undone.json() == {"restored": 3, "failed": []}
     assert env["state"]["files"]["file0001"] == "IMG_0001.jpg"
     assert gdrive_lib.MANIFEST_NAME not in env["state"]["files"].values()
+    # The manifest went to the trash, which a Content manager may do.
+    assert len(env["state"]["trashed"]) == 1
 
 
 # --- the test button ---------------------------------------------------------

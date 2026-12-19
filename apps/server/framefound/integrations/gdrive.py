@@ -338,4 +338,11 @@ class GdriveClient:
         return dict(data)
 
     def delete(self, file_id: str) -> None:
-        self._request("DELETE", f"{API}/files/{file_id}")
+        """Move a file to the trash. Not a permanent delete: in a shared
+        drive only a Manager may do that, while a Content manager, the role
+        the setup asks for, may trash. Every listing here leaves trashed
+        files out, so to FrameFound the file is gone, and the operator can
+        still get it back from Drive's trash."""
+        self._request(
+            "PATCH", f"{API}/files/{file_id}", params={"fields": "id"}, json={"trashed": True}
+        )

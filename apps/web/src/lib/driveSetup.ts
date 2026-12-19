@@ -45,7 +45,7 @@ export const SETUP_STEPS: SetupStep[] = [
   {
     title: "Invite the account once",
     detail:
-      "In Google Drive, open the shared drive, Manage members, and add the address shown below. Content manager lets FrameFound rename; Viewer is enough for training pairs. Every folder in that drive is then visible, now and later.",
+      "In Google Drive, open the shared drive, Manage members, and add the address shown below. Content manager lets FrameFound rename and keep its undo record; Viewer is enough for training pairs. Every folder in that drive is then visible, now and later.",
   },
   {
     title: "Test the connection",

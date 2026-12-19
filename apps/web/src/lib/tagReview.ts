@@ -78,10 +78,17 @@ export function firstWaiting<T extends Waiting>(tags: readonly T[]): T | null {
   return tags.find((tag) => tag.pending_count > 0) ?? null;
 }
 
-/** "3 waiting", "Nothing waiting": beside the tag in the review's heading. */
-export function waitingLine(count: number | null): string {
+/** "3 waiting", "Nothing waiting": beside the tag in the review's heading.
+ *  The screen reads a couple of hundred at a time; when the tag has more
+ *  than are shown it says so ("200 of 1,737 waiting"), since a queue that
+ *  reads "200" and never shrinks looks stuck. */
+export function waitingLine(count: number | null, all?: number): string {
   if (count === null) return "";
-  return count ? `${count} waiting` : "Nothing waiting";
+  if (!count) return "Nothing waiting";
+  const shown = count.toLocaleString("en-US");
+  return all && all > count
+    ? `${shown} of ${all.toLocaleString("en-US")} waiting`
+    : `${shown} waiting`;
 }
 
 /**
@@ -101,7 +108,7 @@ export function arrivedLine(count: number): string {
 /** The button on the Tags page that starts a review of everything. */
 export function reviewAllLabel(tags: readonly Waiting[]): string {
   const waiting = tags.reduce((sum, tag) => sum + tag.pending_count, 0);
-  return `Review everything waiting (${waiting})`;
+  return `Review everything waiting (${waiting.toLocaleString("en-US")})`;
 }
 
 /** One set of answers given on the review screen, kept so it can be undone. */
@@ -160,3 +167,13 @@ export function whyLines(tag: {
   );
   return lines;
 }
+
+/** A tag's Answered list, for a tag with nothing waiting: its row on the
+ *  Tags page has no Review to lead there. */
+export function answeredHref(slug: string): string {
+  return `/tags/review?tag=${encodeURIComponent(slug)}&show=answered`;
+}
+
+/** Whether the Answered list may hold older rows than it shows: a page that
+ *  came back full. */
+export const ANSWERED_PAGE = 120;
