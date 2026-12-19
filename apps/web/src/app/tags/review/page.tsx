@@ -514,7 +514,7 @@ function TagReview() {
           Is this {open.name}?
         </h1>
         <span className="faint">
-          <strong>{waitingLine(pending ? pending.length : null)}</strong>
+          <strong>{waitingLine(pending ? pending.length : null, open.pending_count)}</strong>
           {pending ? " · " : ""}
           {/* The way to see what has been tagged, in a new tab, so the queue
               and the selection stay as they are. */}

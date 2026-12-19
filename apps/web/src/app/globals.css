@@ -6679,3 +6679,37 @@ s.pill.compare-truth-tag {
     min-height: 200px;
   }
 }
+
+/* The Tags table on a phone. It scrolls sideways; the least needed column
+   goes so the buttons are nearer, the buttons stack rather than run off,
+   and More's panel stays in view instead of scrolling away with the table. */
+.tagtable-actions {
+  display: flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+.tagtable-more-body {
+  position: sticky;
+  left: 14px;
+  width: fit-content;
+  min-width: min(100%, 320px);
+  max-width: calc(100vw - 64px);
+}
+@media (min-width: 701px) {
+  .tagtable-more-body {
+    width: auto;
+    max-width: none;
+  }
+}
+@media (max-width: 700px) {
+  .tagtable-learned {
+    display: none;
+  }
+  .tagtable-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .tagtable-actions .btn {
+    text-align: center;
+  }
+}

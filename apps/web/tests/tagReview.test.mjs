@@ -161,3 +161,11 @@ test("why these suggestions: a tag with no bar yet says so", () => {
   assert.match(lines[0], /1 example so far/);
   assert.equal(lines.length, 2);
 });
+
+test("a queue longer than the screen reads says how many there are in all", () => {
+  assert.equal(waitingLine(200, 1737), "200 of 1,737 waiting");
+  assert.equal(waitingLine(200, 200), "200 waiting");
+  assert.equal(waitingLine(3, 2), "3 waiting");
+  assert.equal(waitingLine(0, 5), "Nothing waiting");
+  assert.equal(reviewAllLabel([tag("a", 30000), tag("b", 28)]), "Review everything waiting (30,028)");
+});
