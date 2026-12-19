@@ -250,6 +250,7 @@ async def test_the_tools_are_what_the_docs_promise(env: dict) -> None:
         "correct_transcript",
         "get_scenes",
         "build_rough_cut",
+        "revise_cut",
         "build_selects",
         # Choosing shots (framefound/mcp/shots.py; test_mcp_shots.py).
         "find_shots",
@@ -257,6 +258,12 @@ async def test_the_tools_are_what_the_docs_promise(env: dict) -> None:
         "recent_cuts",
         # Bringing files in (framefound/mcp/ingest.py; test_mcp_scan.py).
         "scan",
+        "sort_plan",
+        # Choosing what was said (framefound/mcp/quotes.py; test_quotes.py).
+        "find_quotes",
+        "quote_digest",
+        # Watching a cut (framefound/mcp/render.py; test_mcp_render.py).
+        "render_cut",
         # What processing is doing (framefound/mcp/status.py;
         # test_mcp_processing_status.py).
         "processing_status",

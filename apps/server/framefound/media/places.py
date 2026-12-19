@@ -18,10 +18,15 @@ in is both more specific and already correct.
 """
 
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from framefound.media.geo import haversine_km
+
+if TYPE_CHECKING:
+    from framefound.media.geofences import Fence
 
 # A job site spans a few hundred metres; the next one is usually miles away.
 # Wide enough to hold one property including drone orbits, tight enough that
@@ -50,6 +55,10 @@ class Place:
     lat: float
     lon: float
     members: list[LocatedAsset] = field(default_factory=list)
+    # Set for a course (media/geofences.py): the outline's name and id. A
+    # place found by grouping has neither and is named from its folders.
+    course: str | None = None
+    course_id: str | None = None
 
     def add(self, asset: LocatedAsset) -> None:
         """Add a member and move the centroid to the running mean.
@@ -119,5 +128,36 @@ def cluster(assets: list[LocatedAsset], radius_km: float = DEFAULT_RADIUS_KM) ->
                 break
         else:
             places.append(Place(lat=asset.lat, lon=asset.lon, members=[asset]))
+    places.sort(key=lambda p: -len(p.members))
+    return places
+
+
+def group(
+    assets: list[LocatedAsset],
+    fences: Sequence["Fence"],
+    radius_km: float = DEFAULT_RADIUS_KM,
+) -> list[Place]:
+    """Places, largest first: one for each course that has anything inside
+    its outline, and the rest grouped by distance as before. An asset inside
+    two outlines belongs to the first, in the order given."""
+    if not fences:
+        return cluster(assets, radius_km)
+    held: dict[str, Place] = {}
+    loose: list[LocatedAsset] = []
+    for asset in assets:
+        for fence in fences:
+            if fence.holds(asset.lat, asset.lon):
+                place = held.get(fence.id)
+                if place is None:
+                    held[fence.id] = place = Place(
+                        lat=asset.lat, lon=asset.lon, course=fence.name, course_id=fence.id
+                    )
+                    place.members.append(asset)
+                else:
+                    place.add(asset)
+                break
+        else:
+            loose.append(asset)
+    places = [*held.values(), *cluster(loose, radius_km)]
     places.sort(key=lambda p: -len(p.members))
     return places

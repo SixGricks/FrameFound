@@ -64,7 +64,9 @@ async def _review(asset_ids: list[str]) -> None:
                 return
             api_key = config.api_key()
             model = config.review_model or config.model
-            vocab = await tag_review.vocabulary(db)
+            # Each picture is reviewed against its own library's tags. One
+            # list per library, read once.
+            vocabs: dict[uuid.UUID, list[tuple[str, int]]] = {}
             policy = tag_review.AdmissionPolicy()
 
             for raw_id in asset_ids[:MAX_BATCH]:
@@ -76,6 +78,9 @@ async def _review(asset_ids: list[str]) -> None:
                 if asset is None or asset.availability != "online":
                     state.skipped += 1
                     continue
+                if asset.library_id not in vocabs:
+                    vocabs[asset.library_id] = await tag_review.vocabulary(db, asset.library_id)
+                vocab = vocabs[asset.library_id]
                 relative_path = (
                     await db.execute(
                         select(Derivative.relative_path).where(

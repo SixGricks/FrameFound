@@ -69,7 +69,7 @@ from framefound.db.models import (
 from framefound.mcp import compact
 from framefound.mcp.auth import Principal, open_session, principal
 from framefound.media import transcript_fixes
-from framefound.nle import fcp7, output, roughcut
+from framefound.nle import fcp7, output, revise, roughcut
 from framefound.nle.roughcut import DEFAULT_STILL_S as DEFAULT_STILL_S
 from framefound.nle.roughcut import MAX_CUTS as MAX_CUTS
 from framefound.nle.roughcut import CutIn as CutIn
@@ -502,6 +502,86 @@ def _rough_cut_said(
     return lines
 
 
+async def _build_and_save(
+    db: Any,
+    who: Principal,
+    title: str,
+    cuts: list[CutIn],
+    *,
+    profile: str | None,
+    still_s: float = DEFAULT_STILL_S,
+    client: str | None = None,
+    record: bool = True,
+    parent: str | None = None,
+    output_path: str | None = None,
+    return_xml: bool = False,
+    snap_to_speech: bool = False,
+    narration: str | None = None,
+    music: str | None = None,
+    music_gain_db: float | None = None,
+    also: list[str] | None = None,
+) -> CallToolResult:
+    """build_rough_cut from its arguments to its answer, in a session the
+    caller holds: where the file may go is settled first, the cut is built
+    and recorded, the file is written, and the short answer is made.
+    `also` is more lines for that answer (what `revise_cut` changed)."""
+    _refuse_output_path(who, output_path)
+    where: output.Destination | None = None
+    if output_path and output_path.strip():
+        # Read before the cut is built: a path that is refused must
+        # not leave a cut in history for a file that was never made.
+        if profile and profile.strip():
+            await _profile_map(db, profile)
+        first = await _first_library(db, cuts)
+        if first is not None:
+            where = await _place(db, output_path, first, profile)
+    try:
+        result = await roughcut.build_rough_cut(
+            db,
+            title,
+            cuts,
+            profile=profile,
+            still_s=still_s,
+            client=client,
+            record=record,
+            created_by=who.user_id,
+            by=who.token_name,
+            parent=parent,
+            snap_to_speech=snap_to_speech,
+            narration=narration,
+            music=music,
+            music_gain_db=music_gain_db,
+        )
+    except roughcut.CutError as exc:
+        raise ToolError(str(exc)) from exc
+    home, offline = await _clips_used(db, [cut.id for cut in cuts])
+    written = await _save(
+        db,
+        who,
+        result.xml,
+        filename=result.filename,
+        title=result.title,
+        tool="build_rough_cut",
+        where=where,
+        output_path=output_path,
+        return_xml=return_xml,
+        home=home,
+        profile=profile,
+        detail={
+            "cuts": result.cuts,
+            "cut_id": result.cut_id,
+            # A timeline that carries a generated voice says so in
+            # the record of its export too (ADR-0029).
+            **({"synthetic_voice": result.narration["id"]} if result.narration is not None else {}),
+        },
+    )
+    if return_xml or written.path is None:
+        return _with_xml(RoughCutFile(**result.model_dump(), file=written))
+    said = _rough_cut_said(result, written, output.read_timeline(result.xml), offline)
+    said += also or []
+    return compact.table(said[0], said[1:])
+
+
 def _seconds(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")
 
@@ -898,6 +978,8 @@ def register(server: MCPServer) -> None:
         return_xml: bool = False,
         snap_to_speech: bool = False,
         narration: str | None = None,
+        music: str | None = None,
+        music_gain_db: float | None = None,
     ) -> CallToolResult:
         """Lay clips end to end into an FCP7 XML sequence that Premiere Pro
         and DaVinci Resolve open as a timeline (Final Cut Pro 10/11 cannot:
@@ -954,65 +1036,117 @@ def register(server: MCPServer) -> None:
         "Synthetic voice"; that mark is not optional. It is not fitted to
         the picture: the answer gives both lengths and the editor decides.
         A reading kept on the server because the library's folder could
-        not be written is refused, since no editing computer can open it."""
+        not be written is refused, since no editing computer can open it.
+
+        `music` is the id of a sound file in a library (find_media with
+        media_type "audio"). It is laid under the cut from the first frame
+        on two more audio tracks, left and right, linked so Premiere
+        handles them as one stereo clip, and it stops where the picture
+        stops. `music_gain_db` sets its level (say -18 under speech);
+        left out, it plays as recorded and the editor rides it. Cut
+        history keeps it, so a later download or revise_cut has it too."""
         who = principal()
         async with open_session() as db:
-            _refuse_output_path(who, output_path)
-            where: output.Destination | None = None
-            if output_path and output_path.strip():
-                # Read before the cut is built: a path that is refused must
-                # not leave a cut in history for a file that was never made.
-                if profile and profile.strip():
-                    await _profile_map(db, profile)
-                first = await _first_library(db, cuts)
-                if first is not None:
-                    where = await _place(db, output_path, first, profile)
-            try:
-                result = await roughcut.build_rough_cut(
-                    db,
-                    title,
-                    cuts,
-                    profile=profile,
-                    still_s=still_s,
-                    client=client,
-                    record=record,
-                    created_by=who.user_id,
-                    by=who.token_name,
-                    parent=parent,
-                    snap_to_speech=snap_to_speech,
-                    narration=narration,
-                )
-            except roughcut.CutError as exc:
-                raise ToolError(str(exc)) from exc
-            home, offline = await _clips_used(db, [cut.id for cut in cuts])
-            written = await _save(
+            return await _build_and_save(
                 db,
                 who,
-                result.xml,
-                filename=result.filename,
-                title=result.title,
-                tool="build_rough_cut",
-                where=where,
+                title,
+                cuts,
+                music=music,
+                music_gain_db=music_gain_db,
+                profile=profile,
+                still_s=still_s,
+                client=client,
+                record=record,
+                parent=parent,
                 output_path=output_path,
                 return_xml=return_xml,
-                home=home,
-                profile=profile,
-                detail={
-                    "cuts": result.cuts,
-                    "cut_id": result.cut_id,
-                    # A timeline that carries a generated voice says so in
-                    # the record of its export too (ADR-0029).
-                    **(
-                        {"synthetic_voice": result.narration["id"]}
-                        if result.narration is not None
-                        else {}
-                    ),
-                },
+                snap_to_speech=snap_to_speech,
+                narration=narration,
             )
-        if return_xml or written.path is None:
-            return _with_xml(RoughCutFile(**result.model_dump(), file=written))
-        said = _rough_cut_said(result, written, output.read_timeline(result.xml), offline)
-        return compact.table(said[0], said[1:])
+
+    @server.tool()
+    async def revise_cut(
+        cut: str,
+        changes: list[revise.ChangeIn] | None = None,
+        title: str | None = None,
+        profile: str | None = None,
+        output_path: str | None = None,
+        snap_to_speech: bool = False,
+        music: str | None = None,
+        music_gain_db: float | None = None,
+    ) -> CallToolResult:
+        """Change a cut that is in cut history without sending every piece
+        again: the pieces are read from history, `changes` are applied, and
+        the result is built as build_rough_cut builds it and kept as the
+        next version beside the cut it came from. Neither replaces the
+        other, so a revision can always be compared with what it revised.
+
+        Called with no `changes`, it lists the cut's pieces, numbered from
+        1, with each clip's id, in and out: read that first. Every change
+        names a piece by its number in that list, whatever the other
+        changes do, so their order does not matter (moves are made last,
+        in the order given):
+
+        - `{"do": "drop", "piece": 3}`
+        - `{"do": "trim", "piece": 4, "in_s": 12.5}` (or `out_s`, or both)
+        - `{"do": "swap", "piece": 5, "id": "<clip>", "in_s": 2, "out_s": 6}`
+        - `{"do": "add", "piece": 5, "id": "<clip>", "in_s": 0, "out_s": 4}`
+          puts a new piece after piece 5 (`"piece": 0` puts it first)
+        - `{"do": "move", "piece": 9, "to": 1}` gives it that place in the
+          revised cut
+
+        `note` on a trim, swap or add sets the piece's marker. A piece
+        whose clip has left the catalogue is left out and named. One
+        change for a piece (a move may come with another).
+
+        `cut` is an id from recent_cuts, or from the review request about a
+        local draft. `title` renames the new version; left out, it keeps
+        the cut's. `profile`, `output_path` and `snap_to_speech` are as in
+        build_rough_cut, and the answer is the same short text with a
+        line for what was changed. Dialogue levels are worked out afresh,
+        and a reading or music under the cut is carried over. `music` puts
+        another song under it and `music_gain_db` changes its level, as
+        in build_rough_cut; a change of music alone still needs one change
+        to a piece."""
+        who = principal()
+        async with open_session() as db:
+            try:
+                found = await roughcut.find_cut(db, cut)
+            except roughcut.CutError as err:
+                raise ToolError(str(err)) from err
+            short = compact.short_id(found.id)
+            if not changes:
+                entries, _missing = await revise.pieces_of(db, found)
+                return compact.table(
+                    f"Cut {short} {found.title!r}, version {found.version}: "
+                    f"{len(entries)} piece(s). Nothing was changed; give `changes` to revise it.",
+                    revise.listing(entries),
+                )
+            try:
+                revision = await revise.revise(db, found, changes)
+            except revise.ReviseError as err:
+                raise ToolError(f"{err} Nothing was built.") from err
+            also = [f"Revises cut {short}, version {found.version}. " + " ".join(revision.said)]
+            if revision.missing:
+                also.append(
+                    "No longer in the catalogue, left out: " + ", ".join(revision.missing[:6])
+                )
+            return await _build_and_save(
+                db,
+                who,
+                (title or "").strip() or found.title,
+                revision.cuts,
+                profile=profile,
+                client=found.client or None,
+                parent=str(found.id),
+                output_path=output_path,
+                snap_to_speech=snap_to_speech,
+                narration=str(found.narration_id) if found.narration_id is not None else None,
+                music=music if music and music.strip() else await roughcut.kept_music(db, found),
+                music_gain_db=music_gain_db if music_gain_db is not None else found.music_gain_db,
+                also=also,
+            )
 
     @server.tool()
     async def build_selects(

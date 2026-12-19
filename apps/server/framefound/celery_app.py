@@ -168,6 +168,15 @@ celery_app.conf.update(
             "task": "framefound.review_sweep",
             "schedule": crontab(hour=8, minute=20),  # 03:20 Eastern
         },
+        # What was learned about people that day, taken to the faces already
+        # in the catalogue (ai/face_recheck.py). The task checks whether
+        # faces are on. After the two sweeps above, so they do not share the
+        # processor.
+        "face-recheck-overnight": {
+            "task": "framefound.recheck_faces",
+            "schedule": crontab(hour=9, minute=0),  # 04:00 Eastern
+            "kwargs": {"trigger": "overnight"},
+        },
     },
 )
 

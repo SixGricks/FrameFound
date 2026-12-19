@@ -6,6 +6,171 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-18) — Phase 4: music under a cut
+Written and tested on Linux; the timeline has not been opened in Premiere.
+- `build_rough_cut` takes `music` (a sound file in a library) and
+  `music_gain_db`. The song lies under the cut on two more audio
+  tracks, left and right, linked to each other, and stops with the
+  picture.
+- Cut history keeps the song and its level (migration 0052), so a later
+  download or `revise_cut` has it.
+
+### Added (2026-12-18) — Phase 4, local jobs: `revise_cut`
+Written and tested on Linux with SQLite; not used on a real cut.
+- **`revise_cut`** (Claude's tool): change a cut in history by naming
+  only what changes (drop, trim, swap, add or move a piece). The result
+  is the next version beside the one it came from.
+- Called with no changes, it lists the cut's numbered pieces.
+
+### Added (2026-12-18) — Phase 4, local jobs: black is not a shot
+Written and tested on Linux on made-up frames; not run on the Mac.
+- A stretch with no picture (lens cap, a fade to black) ends a shot and
+  is marked black when a clip is analysed. Nothing more is decoded.
+- `find_shots` and the local Editor leave black out; `build_rough_cut`
+  names a piece that lies on black.
+- Wholly black shots already in the catalogue are left out at once.
+  A clip that only starts or ends on black needs
+  `framefound ops shots backfill --redo`.
+
+### Added (2026-12-18) — Phase 4, local jobs: record a finished timeline
+Written and tested on Linux; not tried with a real Premiere export.
+- **Cuts → "Record a finished Premiere timeline".** Choose the .xml
+  Premiere exports; the page says which clips it found and which it
+  would leave out, then records the cut so its shots count as used.
+- The same timeline is not recorded twice. Clips are matched by file
+  name; the footage is not opened.
+
+### Added (2026-12-18) — Phase 4, local jobs: a cut you can watch
+Written and tested on Linux with ffmpeg; not run on the Mac.
+- **Cuts → a cut → "Watch it".** Render a version into one MP4 from the
+  search copies and play it on the page. Proxy quality, straight cuts:
+  a preview, not an export.
+- **Captions** and **Name lines** tick boxes burn in what is said and,
+  where a line is named under Who is talking, who says it.
+- Claude has `render_cut`. No model is used.
+- A clip with no search copy stops the render and is named.
+
+### Added (2026-12-18) — Phase 4, local jobs: `find_quotes` and quote digests
+Written and tested on Linux with SQLite; not run on the Mac.
+- **`find_quotes`** (Claude's tool): whole sentences that say the words
+  asked for, or that a named person said, each with the in and out to
+  cut on, its length, its loudness and who said it.
+- **`quote_digest`**: a shoot's interviews at a glance, with a few
+  sentences from each picked by rule (whole, about six seconds, no "um").
+- No model is asked and nothing is stored.
+
+### Added (2026-12-18) — Phase 4, local jobs: the sort planner
+Written and tested on Linux with SQLite; not run on the Mac.
+- **Libraries → a library → "Sort plan".** For each file waiting in To
+  Sort, the folder it belongs in and why, from where files shot at the
+  same course or place already are, or the same camera on the same day.
+- Last year's folder is offered for this year and marked "new folder".
+  A suggestion most neighbours do not agree with is marked "not sure".
+- A report: nothing is moved. A sheet can be downloaded, and Claude has
+  `sort_plan`.
+
+### Added (2026-12-18) — Phase 3, quality: who is talking
+Written and tested on Linux with SQLite; not run on the Mac.
+- **A clip's transcript → "Who is talking".** A name is offered beside a
+  line where one named person was alone on screen while it was said.
+  Yes, No, or choose somebody else; "Yes, on all of them" for one person.
+- Nobody listens to the voice: an offer is a guess from the picture and
+  is never stored. Only an answered line carries a name.
+- A rename or a merge is followed; forgetting a person removes their
+  name from every line.
+- Not yet: a voice model, search by who said it, names in SRT and VTT.
+- Migration `0051`: two nullable columns on `transcript_segments`.
+
+### Added (2026-12-18) — Phase 3, quality: courses on the Places map
+Written and tested on Linux with SQLite; not run on the Mac.
+- **Places → Courses.** A course is a named outline: a circle round a
+  place, or one polygon pasted as GeoJSON. Everything located inside is
+  shown as that one place, so two courses side by side stay two.
+- **See what is inside** counts what an outline would gather before it
+  is saved. Nothing is written on a photo or clip; removing an outline
+  puts the map back.
+- Not yet: drawing on the map, placing a drone clip by where it flew,
+  and courses in Search or Showcase.
+- Migration `0050`: one new table, `geofences`.
+
+### Added (2026-12-18) — Phase 3, quality: a tag list for each library
+Written and tested on Linux with SQLite; not run on the Mac.
+- **Libraries → a library → "Tags suggested here".** Untick the tags
+  that have no place in a library and they stop being suggested there, by
+  the learner, by Claude's review and by the Looker. A library with no
+  list is offered every tag, as before.
+- Tagging by hand, or saying yes to a suggestion, puts the tag on that
+  library's list. Tags already on a picture, and suggestions already
+  waiting, are not touched.
+- Migration `0049`: one new table, `library_tags`.
+
+### Added (2026-12-18) — Phase 3, quality: more than one look per person (a trial, off)
+Written and tested on Linux with made-up face vectors. Off until it has
+been judged on the real catalogue.
+- **A checkbox on the People page's re-check card:** compare a face to
+  the nearest of a person's looks (an age, a beard, glasses) in place of
+  the one average of all their confirmed faces. Up to four looks a
+  person, each with its own match bar.
+- **A figure to judge it by:** for the last pass made each way, the share
+  of answered guesses that were right.
+- Migration `0048`: one nullable column, `people.looks`.
+
+### Added (2026-12-18) — Phase 3, quality: merge suggestions and undo
+Written and tested on Linux, with SQLite and made-up face vectors: nothing
+below has run on the Mac or on the real catalogue.
+- **"Possibly the same person", on the People page.** After each re-check
+  pass, pairs of groups that may be one person are listed with both
+  groups' faces, how alike they are and how many faces agree. Three
+  answers: **Merge**, **Not the same**, **Later**. Nothing merges until
+  you say so.
+- **"Not the same" is remembered** for the pair and follows either side
+  into a later merge.
+- **Two groups seen in one picture are never offered.**
+- **Undo merge, on a person's page.** Every merge is recorded. Undo
+  brings back the person who was folded in, under the name they had,
+  with the faces that came with them as they were. Faces refused or
+  moved since the merge stay where they are, and the page says how many.
+- The re-check card shows how many pairs are waiting.
+- Migration `0047`: three new tables, `person_merge_suggestions`,
+  `person_pair_refusals` and `person_merges`.
+- `docs/roadmap.md`: the rest of Phase 3 written out as it is understood
+  without the December brief, for correction before it is built.
+
+### Added (2026-12-18) — Phase 3, quality: re-check faces
+Written and tested on Linux, with SQLite and made-up face vectors: nothing
+below has run on the Mac or on the real catalogue.
+- **Re-check faces, on the People page.** Takes what naming, confirming
+  and merging have taught to the faces already in the catalogue. Every
+  face that is nobody yet is compared to every named person: a strong
+  match joins them as an unreviewed guess, a weaker one becomes a
+  suggestion and does not move. Loose faces join the unnamed groups that
+  exist before a new one is opened. The button reports first and changes
+  nothing until **Do it**.
+- **It also runs by itself:** five minutes after a review session goes
+  quiet, and at 04:00 Eastern each night. By day it gives way to new
+  footage.
+- **Faces under 40 pixels are set aside** by a pass you ask for: kept in
+  the database, in no group, never matched or suggested. Nothing is
+  deleted.
+- **Figures to judge it by:** faces with a name, unnamed groups, loose
+  faces and suggestions waiting, before and after the last pass, and how
+  many of its guesses you accepted and refused.
+- **A setting:** whether a strong match may join a named person
+  unreviewed (on by default), or everything waits as a suggestion.
+- `framefound ops recheck_faces` reports from a terminal; `--apply` does it.
+- A face you refused for a person is never given or offered to that
+  person by a pass, and two faces in one frame are never given to one
+  person.
+- Grouping new faces (the scanner's own pass) now compares them to the
+  existing unnamed groups first, and is no longer held to 2,000 a time.
+- Migration `0046`: a new table, `face_recheck_runs`, and two nullable
+  columns on `faces`.
+
+### Fixed (2026-12-18)
+- Merge conflict markers left in this file, `docs/roadmap.md` and
+  `docs/mac.md` by the merge of phase 2, parts 13 to 18. Both sides are
+  kept; only the markers are gone.
+
 ### Added (2026-12-12) — December fixes, phase 2: speed and transcripts (in progress)
 - **One read of each original.** A new video on the share was read three
   times: for its proxy, for its transcript and for its frames. The proxy
@@ -238,8 +403,6 @@ versioning: [Semantic Versioning](https://semver.org/).
   `GET /local-models/speech/compare/heard`). The page's regular refresh
   still carries the figures alone.
 
-<<<<<<< HEAD
-=======
 ### Added (2026-12-13) — December fixes, phase 2: search models, and a comparison on your catalogue
 - **Search models are added on the AI models page.** A new kind, **ONNX
   Runtime** (`onnx-search`), beside MLX-VLM, llama.cpp, MLX Whisper and
@@ -439,7 +602,6 @@ versioning: [Semantic Versioning](https://semver.org/).
 - Not in this part: search reading the new vectors, the nearest-neighbour
   index over them, rebuilding tag prototypes, and removing an index.
 
->>>>>>> origin/claude/phase2-say-as-1797178313
 ### Fixed (2026-12-11) — December fixes, phase 1: timelines, capture times, new footage, health
 Written and tested on Linux, with SQLite and stand-in files: nothing below
 has run on the Mac, against the share, or been imported into Premiere.

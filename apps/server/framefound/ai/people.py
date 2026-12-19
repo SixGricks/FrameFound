@@ -154,3 +154,127 @@ def threshold_for(
 
 def _clamp(value: float) -> float:
     return max(MIN_THRESHOLD, min(MAX_THRESHOLD, round(value, 4)))
+
+
+# ---------------------------------------------------------------- looks
+#
+# One reference per person is the mean of every confirmed face. Merge "Brian
+# in 2012" into "Brian in 2026" and the mean moves to a point between the
+# two that looks like neither, so a merge can make matching worse (roadmap,
+# 2026-12-14, item 3). A person can instead keep a few references, one per
+# look (an age, a beard, glasses, a profile), and a new face is compared to
+# the nearest. Used only when the setting is on (FaceConfig.looks_per_person).
+
+# A person never keeps more looks than this.
+MAX_LOOKS = 4
+# A confirmed face this unlike every look found so far starts another. Under
+# the default match bar's neighbourhood on purpose: two faces of one person
+# in one look sit above 0.5.
+LOOK_APART = 0.45
+# A look needs this many faces. Fewer is one odd photograph, or one wrong
+# confirmation, and would become a reference of its own.
+MIN_LOOK_FACES = 3
+# And a person needs this many confirmed faces before looks are tried.
+MIN_FACES_FOR_LOOKS = 2 * MIN_LOOK_FACES
+
+
+def _unit_mean(vectors: list[list[float]]) -> list[float]:
+    return prototype_for(vectors) or []
+
+
+def looks_for(
+    confirmed: list[list[float]], rejected: list[list[float]]
+) -> list[dict[str, object]] | None:
+    """A person's confirmed faces grouped by look, largest first, each with
+    its own reference and match bar. None when they have one look (the mean
+    says the same thing) or too few faces to tell.
+
+    The same faces in the same order give the same looks: the first look
+    starts from the face nearest the mean, and each further one from the
+    face least like every look so far.
+
+    A rejection counts against every look: "not Brian" is not "not Brian
+    with a beard".
+    """
+    faces = [e for e in confirmed if e]
+    if len(faces) < MIN_FACES_FOR_LOOKS:
+        return None
+    mean = _unit_mean(faces)
+    first = max(range(len(faces)), key=lambda i: similarity(mean, faces[i]))
+    seeds = [faces[first]]
+    nearest = [similarity(seeds[0], face) for face in faces]
+    while len(seeds) < MAX_LOOKS:
+        far = min(range(len(faces)), key=lambda i: nearest[i])
+        if nearest[far] >= LOOK_APART:
+            break
+        seeds.append(faces[far])
+        nearest = [
+            max(old, similarity(seeds[-1], face)) for old, face in zip(nearest, faces, strict=True)
+        ]
+    if len(seeds) < 2:
+        return None
+
+    centres = seeds
+
+    def assign() -> list[list[list[float]]]:
+        groups: list[list[list[float]]] = [[] for _ in centres]
+        for face in faces:
+            groups[max(range(len(centres)), key=lambda k: similarity(centres[k], face))].append(
+                face
+            )
+        return groups
+
+    for _ in range(3):
+        centres = [_unit_mean(group) for group in assign() if group]
+    # A look too small to trust gives its faces to the nearest that is not.
+    while len(centres) > 1:
+        groups = assign()
+        smallest = min(range(len(groups)), key=lambda k: len(groups[k]))
+        if len(groups[smallest]) >= MIN_LOOK_FACES:
+            break
+        centres = [centre for k, centre in enumerate(centres) if k != smallest]
+        centres = [_unit_mean(group) for group in assign() if group]
+    if len(centres) < 2:
+        return None
+    looks = [
+        {
+            "reference": centre,
+            "threshold": threshold_for(centre, group, rejected),
+            "faces": len(group),
+        }
+        for centre, group in zip(centres, assign(), strict=True)
+    ]
+    looks.sort(key=lambda look: -int(look["faces"]))  # type: ignore[call-overload]
+    return looks
+
+
+def references(
+    prototype: list[float] | None,
+    threshold: float | None,
+    looks: list[dict[str, object]] | None,
+    use_looks: bool,
+) -> list[tuple[list[float], float]]:
+    """What a face is compared to for one person: each look with its own
+    bar when looks are on and the person has them, else the one mean."""
+    if use_looks and looks:
+        found = [
+            (list(look["reference"]), float(look["threshold"]))  # type: ignore[call-overload,arg-type]
+            for look in looks
+            if look.get("reference")
+        ]
+        if found:
+            return found
+    if not prototype:
+        return []
+    return [(list(prototype), float(threshold or DEFAULT_THRESHOLD))]
+
+
+def nearest_look(
+    refs: list[tuple[list[float], float]], vector: list[float] | None
+) -> tuple[float, float]:
+    """How like a person a face is: its similarity to their nearest look,
+    and that look's bar. (0, the default bar) when there is nothing to
+    compare."""
+    if not refs or not vector:
+        return 0.0, DEFAULT_THRESHOLD
+    return max((similarity(ref, vector), bar) for ref, bar in refs)

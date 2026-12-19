@@ -11,15 +11,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 
 from framefound.auth import service as auth_service
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep, client_ip, require_admin
-from framefound.db.models import Asset, Library, PathMapping, Scan
+from framefound.db.models import Asset, AssetTag, Library, PathMapping, Scan, Tag
 from framefound.local_models import availability
-from framefound.media import capture_time, glossary, loudness
+from framefound.media import capture_time, glossary, loudness, tag_vocabulary
 from framefound.scanner import scan as scan_engine
 from framefound.scanner.paths import PathValidationError, relative_folder, validate_library_root
 from framefound.scanner.proxies import DEFAULT_PATTERN, ProxyPattern
@@ -672,3 +672,151 @@ async def replace_path_mappings(
     await db.commit()
     log.info("library.path_mappings_replaced", library_id=str(library_id), count=len(body))
     return await list_path_mappings(library_id, _user, db)
+
+
+# ------------------------------------------------- the library's tag list
+
+
+class LibraryTagOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    # On this library's list. Every tag is, while the library has no list.
+    listed: bool
+    # Pictures and clips in this library the operator put it on or said yes to.
+    used_here: int
+    # Suggestions of it still waiting in this library.
+    waiting_here: int
+
+
+class LibraryTagsOut(BaseModel):
+    # False: no list has been chosen, so every tag is suggested here.
+    has_list: bool
+    tags: list[LibraryTagOut]
+
+
+class LibraryTagsUpdate(BaseModel):
+    # The tags to suggest in this library. Null goes back to every tag.
+    tag_ids: list[uuid.UUID] | None = Field(default=None, max_length=5000)
+
+
+@router.get("/{library_id}/tags", response_model=LibraryTagsOut)
+async def library_tags(library_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> LibraryTagsOut:
+    """Every tag, with whether this library uses it (media/tag_vocabulary.py)."""
+    await _get_library(db, library_id)
+    on_list = await tag_vocabulary.listed(db, library_id)
+    here: dict[tuple[uuid.UUID, bool], int] = {}
+    for tag_id, source, count in await db.execute(
+        select(AssetTag.tag_id, AssetTag.source, func.count())
+        .join(Asset, Asset.id == AssetTag.asset_id)
+        .where(
+            Asset.library_id == library_id,
+            AssetTag.source.in_(("manual", "confirmed", "suggested")),
+        )
+        .group_by(AssetTag.tag_id, AssetTag.source)
+    ):
+        key = (tag_id, source == "suggested")
+        here[key] = here.get(key, 0) + int(count)
+    tags = (await db.execute(select(Tag.id, Tag.name).order_by(Tag.name))).all()
+    return LibraryTagsOut(
+        has_list=on_list is not None,
+        tags=[
+            LibraryTagOut(
+                id=tag_id,
+                name=name,
+                listed=on_list is None or tag_id in on_list,
+                used_here=here.get((tag_id, False), 0),
+                waiting_here=here.get((tag_id, True), 0),
+            )
+            for tag_id, name in tags
+        ],
+    )
+
+
+@router.put("/{library_id}/tags", response_model=LibraryTagsOut, dependencies=[require_admin])
+async def choose_library_tags(
+    library_id: uuid.UUID, body: LibraryTagsUpdate, user: CurrentUser, db: DbDep
+) -> LibraryTagsOut:
+    """Choose which tags are suggested in this library. Tags already on a
+    picture, and suggestions already waiting, are left as they are."""
+    await _get_library(db, library_id)
+    chosen: set[uuid.UUID] | None = None
+    if body.tag_ids is not None:
+        known = set((await db.execute(select(Tag.id))).scalars().all())
+        chosen = set(body.tag_ids) & known
+        if not chosen:
+            raise HTTPException(
+                status_code=400,
+                detail="Choose at least one tag, or go back to using every tag.",
+            )
+    await tag_vocabulary.choose(db, library_id, chosen)
+    await db.commit()
+    log.info(
+        "library.tags_chosen",
+        library_id=str(library_id),
+        tags=len(chosen) if chosen is not None else None,
+    )
+    return await library_tags(library_id, user, db)
+
+
+class SortMoveOut(BaseModel):
+    asset_id: uuid.UUID
+    filename: str
+    from_folder: str
+    # None: nothing to go on.
+    to_folder: str | None
+    # course | place | day | none
+    basis: str
+    why: str
+    new_folder: bool
+    # Most of the files it was compared with are in `to_folder`.
+    sure: bool
+
+
+class SortPlanOut(BaseModel):
+    hot_folders: list[str]
+    waiting: int
+    placed: int
+    sorted_files: int
+    moves: list[SortMoveOut]
+
+
+@router.get("/{library_id}/sort-plan", response_model=None)
+async def library_sort_plan(
+    library_id: uuid.UUID,
+    _user: CurrentUser,
+    db: DbDep,
+    folder: str | None = None,
+    format: str = "json",
+) -> SortPlanOut | Response:
+    """Where each file waiting in this library's hot folders belongs, from
+    where files like it already are (media/sort_plan.py). A report: nothing
+    is moved. `format=csv` gives the same plan as a sheet."""
+    from framefound.media import sort_plan
+
+    library = await _get_library(db, library_id)
+    found = await sort_plan.for_library(db, library, folder)
+    if format == "csv":
+        return Response(
+            content=sort_plan.as_csv(found),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="sort-plan.csv"'},
+        )
+    return SortPlanOut(
+        hot_folders=found.hot_folders,
+        waiting=len(found.moves),
+        placed=found.placed,
+        sorted_files=found.sorted_files,
+        moves=[
+            SortMoveOut(
+                asset_id=move.asset_id,
+                filename=move.filename,
+                from_folder=move.from_folder,
+                to_folder=move.to_folder,
+                basis=move.basis,
+                why=move.why,
+                new_folder=move.new_folder,
+                sure=move.sure,
+            )
+            for move in found.moves
+        ],
+    )

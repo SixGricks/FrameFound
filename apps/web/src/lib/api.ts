@@ -217,6 +217,76 @@ export interface AssetDetail extends AssetSummary {
   look: AssetLook | null;
 }
 
+/** Where one waiting file belongs. The server works it out by counting
+ *  where files like it already are; nothing is moved. */
+export interface SortMove {
+  asset_id: string;
+  filename: string;
+  from_folder: string;
+  to_folder: string | null;
+  basis: "course" | "place" | "day" | "none";
+  why: string;
+  new_folder: boolean;
+  sure: boolean;
+}
+
+export interface SortPlan {
+  hot_folders: string[];
+  waiting: number;
+  placed: number;
+  sorted_files: number;
+  moves: SortMove[];
+}
+
+export const sortPlanCsvUrl = (libraryId: string) =>
+  `/api/v1/libraries/${libraryId}/sort-plan?format=csv`;
+
+/** A finished timeline read for cut history (POST /cuts/import). */
+export interface CutImportLine {
+  name: string;
+  in_s: number;
+  out_s: number;
+  asset_id: string | null;
+  relative_path: string | null;
+}
+
+export interface CutImport {
+  title: string;
+  pieces: number;
+  matched: number;
+  duration_s: number;
+  unmatched: string[];
+  lines: CutImportLine[];
+  already_id: string | null;
+  recorded_id: string | null;
+}
+
+export interface CutImportAsk {
+  library_id: string;
+  xml: string;
+  filename: string;
+  title: string;
+  cut_on: string | null;
+  record: boolean;
+}
+
+/** A cut's preview: one MP4 the Mac renders from the search copies. */
+export interface CutRender {
+  state: "none" | "queued" | "working" | "done" | "failed";
+  message: string;
+  captions: boolean;
+  names: boolean;
+  pieces: number;
+  pieces_done: number;
+  duration_s: number;
+  bytes: number;
+  asked_at: string | null;
+  finished_at: string | null;
+  left_out: string[];
+  /** Where the finished file is (the session cookie authorises it). */
+  url: string | null;
+}
+
 /** The transcript as a caption file (the session cookie authorises it). */
 export const subtitlesUrl = (assetId: string, format: "srt" | "vtt") =>
   `/api/v1/assets/${assetId}/subtitles?format=${format}`;
@@ -238,6 +308,30 @@ export interface TranscriptSegment {
   confidence: number | null;
   /** What the recogniser wrote, when the line has been changed since. */
   heard?: string | null;
+}
+
+/** Who said one line. Only "confirmed" is somebody's answer; "offered" is
+ *  a guess from who was alone on screen, and nothing is stored for it. */
+export interface SpeakerLine {
+  segment_id: string;
+  start_ms: number;
+  state: "confirmed" | "offered" | "refused" | "none";
+  person_id: string | null;
+  name: string | null;
+}
+
+export interface SpeakerPerson {
+  person_id: string;
+  name: string;
+  frames: number;
+}
+
+export interface Speakers {
+  lines: SpeakerLine[];
+  /** Named people seen in this clip, most often first. */
+  people: SpeakerPerson[];
+  confirmed: number;
+  offered: number;
 }
 
 export interface Transcript {
@@ -520,7 +614,9 @@ export interface OldCopiesResult {
 
 export interface Place {
   name: string;
-  named_from: "folder" | "geocode" | "unknown";
+  named_from: "course" | "folder" | "geocode" | "unknown";
+  /** Set when the place is a course outline somebody drew, not a cluster. */
+  course_id: string | null;
   lat: number;
   lon: number;
   radius_km: number;
@@ -529,6 +625,31 @@ export interface Place {
   first_captured_at: string | null;
   last_captured_at: string | null;
   cover_asset_id: string | null;
+}
+
+/** A named outline on the map; anything located inside it is that place. */
+export interface Course {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  points: number;
+  asset_count: number;
+}
+
+/** A circle (lat, lon, radius_km) or GeoJSON holding one polygon. */
+export interface CourseDraft {
+  name: string;
+  lat?: number;
+  lon?: number;
+  radius_km?: number;
+  geojson?: string;
+}
+
+export interface CoursePreview {
+  asset_count: number;
+  in_another_course: number;
+  points: number;
 }
 
 export interface MapConfig {
@@ -762,9 +883,139 @@ function bulkBody(pick: BulkPick) {
 export interface FaceSettings {
   enabled: boolean;
   suggest_across_libraries: boolean;
+  /** May a re-check let a strong match join a named person unreviewed? */
+  recheck_joins_unreviewed: boolean;
+  /** Compare a face to the nearest of a person's looks, not one mean of them all. */
+  looks_per_person: boolean;
+  people_with_looks: number;
   people_count: number;
   faces_count: number;
   unnamed_clusters: number;
+}
+
+/** The People page's figures, the ones a re-check is judged by. */
+export interface FaceMeasures {
+  /** Pairs of groups that may be one person. Absent on passes from before 2026-12-18. */
+  merge_suggestions?: number;
+  faces: number;
+  faces_with_a_name: number;
+  named_share: number;
+  loose_faces: number;
+  unnamed_groups: number;
+  suggestions_waiting: number;
+  small_set_aside: number;
+}
+
+/** What a re-check would change, or did. */
+export interface FaceRecheckReport {
+  considered: number;
+  joins: number;
+  suggestions: number;
+  groups_grown: number;
+  faces_into_groups: number;
+  new_groups: number;
+  faces_into_new_groups: number;
+  small: number;
+  sets_small_aside: boolean;
+  /** Were people compared by their nearest look? Absent on passes from before 2026-12-18. */
+  looks?: boolean;
+  unmeasured: number;
+  people: { id: string; name: string; joins: number; suggestions: number }[];
+  people_more: number;
+}
+
+export interface FaceRecheckRun {
+  id: string;
+  /** button | review | overnight | ops */
+  trigger: string;
+  /** queued | reporting | reported | applying | done | failed */
+  state: string;
+  applied: boolean;
+  phase: string;
+  done: number;
+  total: number;
+  message: string;
+  report: FaceRecheckReport | null;
+  before: FaceMeasures | null;
+  after: FaceMeasures | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+/** One tag, as one library sees it. */
+export interface LibraryTag {
+  id: string;
+  name: string;
+  /** Suggested in this library. Every tag is, while the library has no list. */
+  listed: boolean;
+  used_here: number;
+  waiting_here: number;
+}
+
+export interface LibraryTags {
+  /** False: no list was chosen, so every tag is suggested here. */
+  has_list: boolean;
+  tags: LibraryTag[];
+}
+
+/** One side of a pair that may be the same person. */
+export interface MergeSide {
+  id: string;
+  name: string;
+  named: boolean;
+  faces: number;
+  cover: FaceRef | null;
+}
+
+/** Two groups a re-check pass thinks may be one person. `keep` is the side that would stay. */
+export interface MergeSuggestion {
+  id: string;
+  keep: MergeSide;
+  other: MergeSide;
+  /** 1 an unnamed group into a named person, 2 two unnamed groups, 3 two named people. */
+  kind: number;
+  score: number;
+  agreeing: number;
+  compared: number;
+  later: boolean;
+}
+
+/** A merge into a person that can still be undone. `name` is "" for an unnamed group. */
+export interface PersonMergeRecord {
+  id: string;
+  name: string;
+  faces: number;
+  merged_at: string;
+}
+
+export interface MergeUndone {
+  person_id: string;
+  faces_moved: number;
+  faces_left: number;
+}
+
+export interface FaceRecheck {
+  enabled: boolean;
+  run: FaceRecheckRun | null;
+  measures: FaceMeasures;
+  /** The newest pass that made a guess or a suggestion, and its answers. */
+  last_pass: FaceLastPass | null;
+  /** The newest pass made the other way (by looks, or by one reference), to compare. */
+  last_pass_other: FaceLastPass | null;
+  joins_unreviewed: boolean;
+  looks_per_person: boolean;
+  people_with_looks: number;
+}
+
+export interface FaceLastPass {
+  run_id: string;
+  finished_at: string | null;
+  trigger: string;
+  looks?: boolean;
+  made: number;
+  accepted: number;
+  refused: number;
+  waiting: number;
 }
 
 export interface TagHit {
@@ -3659,6 +3910,23 @@ export const api = {
   },
   asset: (id: string) => request<AssetDetail>(`/assets/${id}`),
   transcript: (id: string) => request<Transcript>(`/assets/${id}/transcript`),
+  speakers: (id: string) => request<Speakers>(`/assets/${id}/transcript/speakers`),
+  saySpeaker: (
+    id: string,
+    segmentId: string,
+    answer: { person_id?: string; refused?: boolean },
+  ) =>
+    request<Speakers>(`/assets/${id}/transcript/segments/${segmentId}/speaker`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(answer),
+    }),
+  acceptSpeakers: (id: string, personId: string) =>
+    request<Speakers & { accepted: number }>(`/assets/${id}/transcript/speakers/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ person_id: personId }),
+    }),
   reprocess: (id: string) => request<unknown>(`/assets/${id}/reprocess`, { method: "POST" }),
   rewriteLine: (id: string, segmentId: string, text: string) =>
     request<TranscriptSegment>(`/assets/${id}/transcript/segments/${segmentId}`, {
@@ -3697,6 +3965,20 @@ export const api = {
     request<Place[]>(
       `/places${query({ radius_km: radiusKm, include_inferred: includeInferred })}`,
     ),
+  courses: () => request<Course[]>("/places/courses"),
+  previewCourse: (draft: CourseDraft) =>
+    request<CoursePreview>("/places/courses/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    }),
+  addCourse: (draft: CourseDraft) =>
+    request<Course>("/places/courses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    }),
+  removeCourse: (id: string) => request<void>(`/places/courses/${id}`, { method: "DELETE" }),
   assetsNear: (lat: number, lon: number, radiusKm: number) =>
     request<NearbyAsset[]>(
       // The server's maximum. A place view is silently capped at this many;
@@ -3844,6 +4126,10 @@ export const api = {
     }),
   forgetPerson: (id: string) => request<void>(`/people/${id}`, { method: "DELETE" }),
   faceSettings: () => request<FaceSettings>("/people/settings/current"),
+  faceRecheck: () => request<FaceRecheck>("/people/recheck/current"),
+  startFaceRecheck: () => request<FaceRecheckRun>("/people/recheck/start", { method: "POST" }),
+  applyFaceRecheck: (runId: string) =>
+    request<FaceRecheckRun>(`/people/recheck/${runId}/apply`, { method: "POST" }),
   updateFaceSettings: (patch: Partial<FaceSettings>) =>
     request<FaceSettings>("/people/settings/current", {
       method: "PUT",
@@ -3924,7 +4210,31 @@ export const api = {
   suggestNames: (q: string, exclude?: string) =>
     request<NameSuggestion[]>(`/people/suggest/names${query({ q, exclude })}`),
   mergePeople: (into: string, from: string) =>
-    request<{ merged: number }>(`/people/${into}/merge/${from}`, { method: "POST" }),
+    request<{ faces_moved: number; merge_id: string }>(`/people/${into}/merge/${from}`, {
+      method: "POST",
+    }),
+  sortPlan: (libraryId: string) => request<SortPlan>(`/libraries/${libraryId}/sort-plan`),
+  libraryTags: (libraryId: string) => request<LibraryTags>(`/libraries/${libraryId}/tags`),
+  chooseLibraryTags: (libraryId: string, tagIds: string[] | null) =>
+    request<LibraryTags>(`/libraries/${libraryId}/tags`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tag_ids: tagIds }),
+    }),
+  mergeSuggestions: () => request<MergeSuggestion[]>("/people/merge-suggestions"),
+  mergeSuggested: (id: string) =>
+    request<{ faces_moved: number; merge_id: string; person_id: string }>(
+      `/people/merge-suggestions/${id}/merge`,
+      { method: "POST" },
+    ),
+  notTheSamePerson: (id: string) =>
+    request<{ ok: boolean }>(`/people/merge-suggestions/${id}/not-same`, { method: "POST" }),
+  mergeLater: (id: string) =>
+    request<{ ok: boolean }>(`/people/merge-suggestions/${id}/later`, { method: "POST" }),
+  personMerges: (personId: string) =>
+    request<PersonMergeRecord[]>(`/people/merges?person_id=${encodeURIComponent(personId)}`),
+  undoMerge: (mergeId: string) =>
+    request<MergeUndone>(`/people/merges/${mergeId}/undo`, { method: "POST" }),
 
   basemaps: () => request<BasemapList>("/basemaps"),
   downloadBasemap: (name: string, bbox = "") =>
@@ -4602,6 +4912,15 @@ export const api = {
   cutReviewRequest: (id: string) =>
     request<CutReviewRequest>(`/cuts/${encodeURIComponent(id)}/review-request`),
   /** Deletes one version; the others keep their numbers. */
+  importCut: (ask: CutImportAsk) =>
+    request<CutImport>("/cuts/import", { method: "POST", body: JSON.stringify(ask) }),
+  cutRender: (id: string) =>
+    request<CutRender>(`/cuts/${encodeURIComponent(id)}/render`, { cache: "no-store" }),
+  askCutRender: (id: string, want: { captions: boolean; names: boolean }) =>
+    request<CutRender>(`/cuts/${encodeURIComponent(id)}/render`, {
+      method: "POST",
+      body: JSON.stringify(want),
+    }),
   deleteCut: (id: string) => request<void>(`/cuts/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Folders and looking. A refusal's message is the sentence to show.

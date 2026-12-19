@@ -47,6 +47,8 @@ from typing import Any
 
 import numpy as np
 
+from framefound.media import black
+
 # Bump when the analysis changes enough that stored windows should be
 # rebuilt; the backfill re-runs anything older.
 VERSION = 1
@@ -502,6 +504,7 @@ def track(analysis: Analysis) -> dict[str, Any]:
         out["look_t"] = [round(t, 2) for t in analysis.look_t]
         for column, name in enumerate(("brightness", "saturation", "warmth", "contrast")):
             out[name] = [round(float(v), 4) for v in look[:, column]]
+        out["black"] = [list(pair) for pair in black_stretches(analysis)]
     cleaned: dict[str, Any] = _no_nan(out)
     return cleaned
 
@@ -844,6 +847,13 @@ def windows(
     act = np.array(analysis.act)
     look_t = np.array(analysis.look_t)
     look = np.array(analysis.look) if analysis.look else np.zeros((0, 4))
+    # Black ends a window as a hard cut does, so a clip that opens on a
+    # capped lens gives one black window and then its shots (media/black.py).
+    dark = black_stretches(analysis)
+    for start, end in dark:
+        for edge in (start, end):
+            if 0 < edge < duration:
+                cuts.add(int(round(edge * TRACK_HZ)))
 
     out: list[Window] = []
     for first, last in segment(vx, vy, vs, cuts, vp=vp):
@@ -887,6 +897,7 @@ def windows(
         if in_look.any():
             mean_look = look[in_look].mean(axis=0)
             window_look = describe_look(*(float(v) for v in mean_look))
+            window_look["black"] = black.share(dark, start_s, end_s) >= 0.5
         out.append(
             Window(
                 start_s=round(start_s, 3),
@@ -903,6 +914,18 @@ def windows(
             )
         )
     return out
+
+
+def black_stretches(analysis: Analysis) -> list[tuple[float, float]]:
+    """The clip's stretches with no picture, from its look samples."""
+    if not analysis.look:
+        return []
+    return black.stretches(
+        analysis.look_t,
+        [sample[0] for sample in analysis.look],
+        [sample[3] for sample in analysis.look],
+        analysis.duration_s,
+    )
 
 
 def describe_look(
