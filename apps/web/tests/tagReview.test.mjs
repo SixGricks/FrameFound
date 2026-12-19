@@ -8,7 +8,19 @@ import { test } from "node:test";
 
 import * as tagReview from "../src/lib/tagReview.ts";
 
-const { elsewhere, movedOn, neighbour, restLine, stepTitle } = tagReview;
+const {
+  arrivals,
+  arrivedLine,
+  elsewhere,
+  firstWaiting,
+  movedOn,
+  neighbour,
+  restLine,
+  reviewAllLabel,
+  reviewHref,
+  stepTitle,
+  waitingLine,
+} = tagReview;
 
 const tag = (id, pending_count) => ({ id, name: id.toUpperCase(), pending_count });
 const TABLE = [tag("a", 2), tag("b", 0), tag("c", 5), tag("d", 0), tag("e", 1)];
@@ -74,4 +86,34 @@ test("moving on by itself is said in words", () => {
     movedOn("Power Broom", tag("c", 5)),
     "Nothing left for Power Broom, so this is C (5 waiting).",
   );
+});
+
+test("a review has an address of its own, by the tag's slug", () => {
+  assert.equal(reviewHref("power-broom"), "/tags/review?tag=power-broom");
+  assert.equal(reviewHref("a&b"), "/tags/review?tag=a%26b");
+  assert.equal(reviewHref(), "/tags/review");
+});
+
+test("a review of everything starts at the first tag with something waiting", () => {
+  assert.equal(firstWaiting([tag("a", 0), tag("b", 3), tag("c", 9)])?.id, "b");
+  assert.equal(firstWaiting([tag("a", 0)]), null);
+  assert.equal(firstWaiting([]), null);
+});
+
+test("the heading says how many wait, and nothing before the queue is read", () => {
+  assert.equal(waitingLine(null), "");
+  assert.equal(waitingLine(0), "Nothing waiting");
+  assert.equal(waitingLine(12), "12 waiting");
+});
+
+test("only suggestions new to the screen count as arrived", () => {
+  assert.equal(arrivals(["a", "b"], ["b", "c", "d"]), 2);
+  assert.equal(arrivals(["a", "b"], ["a"]), 0);
+  assert.equal(arrivals([], []), 0);
+  assert.equal(arrivedLine(12), "12 more arrived.");
+  assert.equal(arrivedLine(0), "");
+});
+
+test("the Tags page's button counts everything waiting", () => {
+  assert.equal(reviewAllLabel(TABLE), "Review everything waiting (8)");
 });

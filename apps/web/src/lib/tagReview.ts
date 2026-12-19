@@ -67,3 +67,39 @@ export function restLine(tags: readonly Waiting[], openId: string): string {
 export function movedOn(from: string, to: Waiting): string {
   return `Nothing left for ${from}, so this is ${to.name} (${to.pending_count} waiting).`;
 }
+
+/** Where a tag's review lives. No tag: the first one with something waiting. */
+export function reviewHref(slug?: string): string {
+  return slug ? `/tags/review?tag=${encodeURIComponent(slug)}` : "/tags/review";
+}
+
+/** The tag a review screen with no tag named opens on: the first waiting. */
+export function firstWaiting<T extends Waiting>(tags: readonly T[]): T | null {
+  return tags.find((tag) => tag.pending_count > 0) ?? null;
+}
+
+/** "3 waiting", "Nothing waiting": beside the tag in the review's heading. */
+export function waitingLine(count: number | null): string {
+  if (count === null) return "";
+  return count ? `${count} waiting` : "Nothing waiting";
+}
+
+/**
+ * How many of a queue read again are new to the screen, for "12 more
+ * arrived" after the re-learn an answer started has finished.
+ */
+export function arrivals(before: readonly string[], after: readonly string[]): number {
+  const had = new Set(before);
+  return after.filter((id) => !had.has(id)).length;
+}
+
+/** Said when a queue read again brought more. "" when it brought none. */
+export function arrivedLine(count: number): string {
+  return count > 0 ? `${count} more arrived.` : "";
+}
+
+/** The button on the Tags page that starts a review of everything. */
+export function reviewAllLabel(tags: readonly Waiting[]): string {
+  const waiting = tags.reduce((sum, tag) => sum + tag.pending_count, 0);
+  return `Review everything waiting (${waiting})`;
+}
