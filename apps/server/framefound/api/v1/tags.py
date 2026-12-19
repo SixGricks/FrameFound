@@ -16,6 +16,7 @@ from datetime import datetime
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -127,6 +128,24 @@ class ChangeAnswersResult(BaseModel):
     changed: int
     # Named but not changed: still waiting, already as asked, or not there.
     skipped: int
+
+
+class RenameTag(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class MergeTag(BaseModel):
+    # The tag that is kept; the one in the address is folded into it.
+    into: uuid.UUID
+
+
+class MergeResult(BaseModel):
+    into: uuid.UUID
+    name: str
+    # Pictures whose answer or suggestion moved to the kept tag.
+    moved: int
+    # Pictures both tags were on, where the kept tag's own row stayed.
+    already: int
 
 
 async def _counts(db: DbDep) -> tuple[dict[uuid.UUID, int], dict[uuid.UUID, int]]:
@@ -630,6 +649,111 @@ async def change_answers_for_tag(
         return await change_answers(db, tag_id, body.asset_ids, body.to, user.id)
     except LookupError as err:
         raise HTTPException(status_code=404, detail=str(err)) from err
+
+
+# --- housekeeping: rename, merge, delete ------------------------------------
+
+# What a row says, weakest first: a merge never lets a guess replace an answer.
+_WEIGHT = {"suggested": 0, "rejected": 1, "confirmed": 2, "manual": 2}
+
+
+@router.patch("/{tag_id}", response_model=TagOut)
+async def rename_tag(tag_id: uuid.UUID, body: RenameTag, _user: CurrentUser, db: DbDep) -> TagOut:
+    """Give a tag another name. Its pictures, answers and what it has learned
+    stay; it is re-learned, because a tag's own words are part of how it is
+    matched. A name another tag already has is refused: that is a merge."""
+    tag = await db.get(Tag, tag_id)
+    if tag is None:
+        raise HTTPException(status_code=404, detail="No such tag")
+    name = body.name.strip()
+    slug = slugify(name)
+    if not slug:
+        raise HTTPException(status_code=400, detail="That tag name has no usable characters")
+    other = (
+        await db.execute(
+            select(Tag).where(
+                Tag.id != tag_id, (Tag.slug == slug) | (func.lower(Tag.name) == name.lower())
+            )
+        )
+    ).scalar_one_or_none()
+    if other is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"There is already a tag called {other.name}. Merge into it instead.",
+        )
+    changed = tag.name != name
+    tag.name = name
+    tag.slug = slug
+    await db.commit()
+    if changed:
+        _relearn(tag_id)
+    confirmed, pending = await _counts(db)
+    return _tag_out(tag, confirmed.get(tag.id, 0), pending.get(tag.id, 0))
+
+
+@router.post("/{tag_id}/merge", response_model=MergeResult)
+async def merge_tag(
+    tag_id: uuid.UUID, body: MergeTag, _user: CurrentUser, db: DbDep
+) -> MergeResult:
+    """Fold one tag into another: its examples, refusals and waiting
+    suggestions move to the kept tag, the folded tag is deleted, and the kept
+    tag is re-learned once.
+
+    Where a picture has a row under both, the kept tag's own answer stays; a
+    folded answer replaces only a guess (a suggestion still waiting)."""
+    if body.into == tag_id:
+        raise HTTPException(status_code=400, detail="A tag cannot be merged into itself")
+    gone = await db.get(Tag, tag_id)
+    kept = await db.get(Tag, body.into)
+    if gone is None or kept is None:
+        raise HTTPException(status_code=404, detail="No such tag")
+
+    theirs = (await db.execute(select(AssetTag).where(AssetTag.tag_id == tag_id))).scalars().all()
+    ours = {
+        link.asset_id: link
+        for link in (await db.execute(select(AssetTag).where(AssetTag.tag_id == kept.id)))
+        .scalars()
+        .all()
+    }
+    moved = already = 0
+    for link in theirs:
+        mine = ours.get(link.asset_id)
+        if mine is None:
+            link.tag_id = kept.id
+            moved += 1
+        elif (
+            _WEIGHT.get(link.source, 0) > _WEIGHT.get(mine.source, 0) and mine.source == "suggested"
+        ):
+            mine.source = link.source
+            mine.confidence = link.confidence
+            mine.created_by = link.created_by
+            await db.delete(link)
+            moved += 1
+        else:
+            await db.delete(link)
+            already += 1
+    await db.flush()
+    result = MergeResult(into=kept.id, name=kept.name, moved=moved, already=already)
+    # The rows are moved or gone; only the tag itself is left to delete.
+    await db.execute(sa_delete(Tag).where(Tag.id == tag_id))
+    await db.commit()
+    _relearn(result.into)
+    log.info("tagging.merged", gone=str(tag_id), into=str(result.into), moved=moved)
+    return result
+
+
+@router.delete("/{tag_id}", status_code=204)
+async def delete_tag(tag_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> None:
+    """Delete a tag and everything said about it: the pictures lose it, and
+    its refusals and waiting suggestions go too. The pictures themselves are
+    not touched."""
+    tag = await db.get(Tag, tag_id)
+    if tag is None:
+        raise HTTPException(status_code=404, detail="No such tag")
+    await db.execute(sa_delete(AssetTag).where(AssetTag.tag_id == tag_id))
+    await db.execute(sa_delete(Tag).where(Tag.id == tag_id))
+    await db.commit()
+    log.info("tagging.deleted", tag_id=str(tag_id))
 
 
 # --- a second opinion from Claude, under the budget -----------------------

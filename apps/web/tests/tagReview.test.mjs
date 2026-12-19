@@ -23,6 +23,7 @@ const {
   reviewHref,
   stepTitle,
   waitingLine,
+  whyLines,
 } = tagReview;
 
 const tag = (id, pending_count) => ({ id, name: id.toUpperCase(), pending_count });
@@ -139,4 +140,24 @@ test("a changed answer is said in words", () => {
   assert.equal(changedLine("a.jpg", "no", "Barn"), "a.jpg is not Barn.");
   assert.equal(changedLine("a.jpg", "yes", "Barn"), "a.jpg is Barn.");
   assert.match(changedLine("a.jpg", "waiting", "Barn"), /waiting to be reviewed for Barn again/);
+});
+
+test("why these suggestions: the bar, its reason, and what answers do", () => {
+  const lines = whyLines({
+    name: "Mower",
+    example_count: 12,
+    threshold: 0.2345,
+    threshold_reason: "midway between the weakest yes and the strongest no",
+  });
+  assert.match(lines[0], /12 examples of Mower/);
+  assert.match(lines[0], /0\.234|0\.235/);
+  assert.match(lines[1], /midway between/);
+  assert.equal(lines.length, 3);
+});
+
+test("why these suggestions: a tag with no bar yet says so", () => {
+  const lines = whyLines({ name: "Aerial", example_count: 1, threshold: null, threshold_reason: "" });
+  assert.match(lines[0], /has not set a match bar for Aerial yet/);
+  assert.match(lines[0], /1 example so far/);
+  assert.equal(lines.length, 2);
 });

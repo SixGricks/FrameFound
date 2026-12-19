@@ -58,9 +58,10 @@ import {
   restLine,
   reviewHref,
   stepTitle,
+  type Answered,
   undoneLine,
   waitingLine,
-  type Answered,
+  whyLines,
 } from "@/lib/tagReview";
 
 // How long the screen waits for the re-learn an answer started, and how
@@ -551,6 +552,16 @@ function TagReview() {
           </button>
         </span>
       </div>
+
+      {/* The match bar and its reason, which used to take a column of the
+          Tags table. Closed until asked for: most of the time the pictures
+          are the point. */}
+      <details className="tagreview-why">
+        <summary>Why these suggestions?</summary>
+        {whyLines(open).map((line) => (
+          <p key={line}>{line}</p>
+        ))}
+      </details>
 
       {answer && (
         <div

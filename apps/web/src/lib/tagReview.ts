@@ -134,3 +134,29 @@ export function changedLine(filename: string, to: "waiting" | "yes" | "no", tagN
   if (to === "waiting") return `${filename} is waiting to be reviewed for ${tagName} again.`;
   return to === "yes" ? `${filename} is ${tagName}.` : `${filename} is not ${tagName}.`;
 }
+
+/** "Why these suggestions?" on the review screen: the bar a match had to
+ *  clear for this tag, and the learner's reason for putting it there. */
+export function whyLines(tag: {
+  name: string;
+  example_count: number;
+  threshold: number | null;
+  threshold_reason: string;
+}): string[] {
+  const lines: string[] = [];
+  const examples = `${tag.example_count} example${tag.example_count === 1 ? "" : "s"}`;
+  if (tag.threshold == null) {
+    lines.push(
+      `FrameFound has not set a match bar for ${tag.name} yet. It learns one from the pictures you tag and the answers you give here (${examples} so far).`,
+    );
+  } else {
+    lines.push(
+      `FrameFound compares every picture with the ${examples} of ${tag.name} it has learned from. A picture is suggested when its match score clears the bar, which is ${tag.threshold.toFixed(3)} for this tag.`,
+    );
+  }
+  if (tag.threshold_reason) lines.push(`Why the bar is there: ${tag.threshold_reason}`);
+  lines.push(
+    "Each tile says who suggested it. Every Yes and No moves the bar, so strange suggestions get rarer as you answer.",
+  );
+  return lines;
+}

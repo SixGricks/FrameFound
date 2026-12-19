@@ -3707,6 +3707,25 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ asset_ids: assetIds, to }),
     }),
+  /** A new name for a tag. Refused (409) when another tag has that name. */
+  renameTag: (tagId: string, name: string) =>
+    request<TagSummary>(`/tags/${tagId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
+  /** Fold one tag into another: its pictures move, and it goes away. */
+  mergeTag: (tagId: string, into: string) =>
+    request<{ into: string; name: string; moved: number; already: number }>(
+      `/tags/${tagId}/merge`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ into }),
+      },
+    ),
+  /** The tag, and every picture's link to it. The pictures stay. */
+  deleteTag: (tagId: string) => request<void>(`/tags/${tagId}`, { method: "DELETE" }),
   relearnTag: (tagId: string) =>
     request<{ status: string }>(`/tags/${tagId}/relearn`, { method: "POST" }),
   claudeReviewStatus: () => request<ClaudeReviewStatus>("/tags/review/claude"),
