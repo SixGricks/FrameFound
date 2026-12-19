@@ -11,15 +11,15 @@ the weaker of two back (ai/face_recheck.py).
 
 Additive only: two nullable columns and one with a default.
 
-Revision ID: 0052
-Revises: 0051
+Revision ID: 0054
+Revises: 0053
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0052"
-down_revision: str | None = "0051"
+revision: str = "0054"
+down_revision: str | None = "0053"
 branch_labels: str | None = None
 depends_on: str | None = None
 
