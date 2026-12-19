@@ -4125,7 +4125,17 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  people: () => request<PersonSummary[]>("/people"),
+  /** Named people first, then unnamed groups, each largest first. `named`
+   *  picks one of the two lists; `offset` asks for the next page of it. */
+  people: (opts: { named?: boolean; limit?: number; offset?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.named === true) q.set("named_only", "true");
+    if (opts.named === false) q.set("unnamed_only", "true");
+    if (opts.limit !== undefined) q.set("limit", String(opts.limit));
+    if (opts.offset) q.set("offset", String(opts.offset));
+    const qs = q.toString();
+    return request<PersonSummary[]>(`/people${qs ? `?${qs}` : ""}`);
+  },
   person: (id: string, limit = 600) =>
     request<PersonDetail>(`/people/${id}?limit=${limit}`),
   namePerson: (id: string, name: string) =>

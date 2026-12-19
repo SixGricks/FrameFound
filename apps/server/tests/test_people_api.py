@@ -441,3 +441,85 @@ async def test_the_person_page_costs_the_same_queries_however_many_faces_it_show
     many = await selects()
     assert len((await env["client"].get(url)).json()["faces"]) == 9
     assert many == few
+
+
+async def _group(db: AsyncSession, name: str, faces: int, start: int) -> str:
+    """A person with `faces` unreviewed faces, each in a photograph of its own."""
+    library_id = (await db.execute(select(Library.id))).scalars().first()
+    person = Person(name=name, slug=name.lower().replace(" ", "-"), face_count=0)
+    db.add(person)
+    await db.flush()
+    for i in range(faces):
+        asset = Asset(
+            library_id=library_id,
+            relative_path=f"g{start + i}.jpg",
+            filename=f"g{start + i}.jpg",
+            extension="jpg",
+            media_type="image",
+            size_bytes=1000,
+            mtime=BASE,
+            availability="online",
+        )
+        db.add(asset)
+        await db.flush()
+        frame = Frame(asset_id=asset.id, ts_ms=0, relative_path=f"g/{start + i}.jpeg")
+        db.add(frame)
+        await db.flush()
+        db.add(
+            Face(
+                frame_id=frame.id,
+                asset_id=asset.id,
+                person_id=person.id,
+                box_x=0.1,
+                box_y=0.1,
+                box_w=0.2,
+                box_h=0.2,
+                detection_score=0.9,
+                embedding=_vec(1.0 + 0.01 * (start + i)),
+                source="detected",
+            )
+        )
+    await db.flush()
+    return str(person.id)
+
+
+async def test_named_people_come_before_unnamed_groups_however_small(env: dict) -> None:
+    """The fixture's unnamed group has three faces. A named person with one
+    face still comes first: with size alone, thousands of unnamed groups
+    pushed the people who have names off the page."""
+    async with env["factory"]() as db:
+        ann = await _group(db, "Ann", 1, 0)
+        big = await _group(db, "", 6, 10)
+        bob = await _group(db, "Bob", 2, 20)
+        small = await _group(db, "", 1, 30)
+        await db.commit()
+
+    client = env["client"]
+    everyone = [p["id"] for p in (await client.get("/api/v1/people")).json()]
+    assert everyone == [bob, ann, big, env["person_id"], small]
+
+    named = (await client.get("/api/v1/people", params={"named_only": True})).json()
+    assert [p["id"] for p in named] == [bob, ann]
+
+    unnamed = (await client.get("/api/v1/people", params={"unnamed_only": True})).json()
+    assert [p["id"] for p in unnamed] == [big, env["person_id"], small], "largest first"
+    assert [p["pending_count"] for p in unnamed] == [6, 3, 1]
+
+
+async def test_unnamed_groups_page_without_repeating_or_skipping(env: dict) -> None:
+    async with env["factory"]() as db:
+        made = [await _group(db, "", 2, 100 + 10 * i) for i in range(5)]
+        await db.commit()
+
+    client = env["client"]
+    seen: list[str] = []
+    for offset in (0, 2, 4, 6):
+        page = (
+            await client.get(
+                "/api/v1/people", params={"unnamed_only": True, "limit": 2, "offset": offset}
+            )
+        ).json()
+        seen += [p["id"] for p in page]
+    assert seen[0] == env["person_id"], "three faces beats two"
+    assert sorted(seen) == sorted([env["person_id"], *made])
+    assert len(seen) == len(set(seen))
