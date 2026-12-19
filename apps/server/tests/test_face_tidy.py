@@ -336,3 +336,36 @@ async def test_find_more_leaves_out_frames_they_are_in_and_years_before_them(
     assert (await world.get(fine)).suggested_person_id == stef
     assert (await world.get(beside)).suggested_person_id is None
     assert (await world.get(early)).suggested_person_id is None
+
+
+async def test_a_confirmed_base_stays_the_base(env: dict) -> None:
+    world: World = env["world"]
+    client = env["client"]
+    group = await world.person("", plane=1, confirmed=3)
+    other = await world.face(_vec(0.0, 2), person=group)
+    await client.put(f"/api/v1/people/{group}/base", json={"face_id": str(other)})
+    await client.post(f"/api/v1/people/{group}/confirm", json={"face_ids": [str(other)]})
+
+    body = (await client.get(f"/api/v1/people/{group}")).json()
+
+    assert body["base"]["face_id"] == str(other)
+    assert all(face["similarity"] == 0.0 for face in body["faces"] if face["source"] == "detected")
+
+
+async def test_a_birthday_takes_away_suggestions_from_before_it(env: dict) -> None:
+    world: World = env["world"]
+    client = env["client"]
+    stef = await world.person("Stef Grick", plane=0)
+    early = await world.face(
+        _vec(CLOSE), suggested_person_id=stef, suggested_similarity=0.9, suggestion_state="pending"
+    )
+    await _taken(world, early, datetime(1990, 1, 1, tzinfo=UTC))
+    later = await world.face(
+        _vec(CLOSE), suggested_person_id=stef, suggested_similarity=0.9, suggestion_state="pending"
+    )
+    await _taken(world, later, datetime(2000, 1, 1, tzinfo=UTC))
+
+    await client.put(f"/api/v1/people/{stef}/born", json={"born_on": "1995-01-01"})
+
+    assert (await world.get(early)).suggested_person_id is None
+    assert (await world.get(later)).suggested_person_id == stef

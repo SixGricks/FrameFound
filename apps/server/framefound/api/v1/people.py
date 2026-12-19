@@ -509,14 +509,32 @@ async def _score_group(db: DbDep, person: Person, *, again: bool = False) -> Non
     if not rows:
         return
     ids = [face_id for face_id, _, _ in rows]
-    has_base = person.cover_face_id in ids
-    if has_base and not again and all(score is not None for _, _, score in rows):
-        return
     matrix = np.asarray([embedding for _, embedding, _ in rows], dtype="float32")
-    base = person.cover_face_id if has_base else None
-    if base is None:
-        base = person.cover_face_id = ids[face_groups.base_index(matrix)]
-    scores = matrix @ matrix[ids.index(base)]
+    # The base stays the base once the operator has said yes to it: it is
+    # then confirmed and no longer among the faces being asked about.
+    base_vector = None
+    if person.cover_face_id in ids:
+        base_vector = matrix[ids.index(person.cover_face_id)]
+    elif person.cover_face_id is not None:
+        kept = (
+            await db.execute(
+                select(Face.embedding).where(
+                    Face.id == person.cover_face_id,
+                    Face.person_id == person.id,
+                    Face.source == "confirmed",
+                    Face.embedding.is_not(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if kept is not None:
+            base_vector = np.asarray(kept, dtype="float32")
+    if base_vector is not None and not again and all(s is not None for _, _, s in rows):
+        return
+    if base_vector is None:
+        chosen = face_groups.base_index(matrix)
+        person.cover_face_id = ids[chosen]
+        base_vector = matrix[chosen]
+    scores = matrix @ base_vector
     await db.execute(
         update(Face),
         [
@@ -742,6 +760,25 @@ async def set_birthday(
     if body.born_on is not None and body.born_on > date.today():
         raise HTTPException(status_code=400, detail="That day has not come yet.")
     person.born_on = body.born_on
+    if body.born_on is not None:
+        # A suggestion already waiting for them from before that day is
+        # ruled out too: nobody should be asked about it.
+        await db.execute(
+            update(Face)
+            .where(
+                Face.suggested_person_id == person_id,
+                Face.suggestion_state == "pending",
+                Face.asset_id.in_(
+                    select(Asset.id).where(
+                        Asset.captured_at
+                        < datetime.combine(body.born_on, time.min, tzinfo=UTC)
+                        - people_lib.BIRTH_GRACE
+                    )
+                ),
+            )
+            .values(suggested_person_id=None, suggested_similarity=None, suggestion_state=None)
+            .execution_options(synchronize_session=False)
+        )
     await db.commit()
     await _relearn(db, person)
     await face_recheck.learned(db)
@@ -1018,9 +1055,15 @@ async def discover_more(
 
     if db.get_bind().dialect.name == "postgresql":
         # Embeddings are L2-normalised, so cosine distance is 1 - similarity.
-        distances = [Face.embedding.cosine_distance(ref) for ref, _ in refs]
+        # Their childhood references too, so a face only like them at that
+        # age is among the candidates scored below.
+        near_by = [
+            *refs,
+            *((list(era["reference"]), floor) for era in person.eras or []),
+        ]
+        distances = [Face.embedding.cosine_distance(ref) for ref, _ in near_by]
         distance = func.least(*distances) if len(distances) > 1 else distances[0]
-        near = or_(*(d <= 1.0 - bar for d, (_, bar) in zip(distances, refs, strict=True)))
+        near = or_(*(d <= 1.0 - bar for d, (_, bar) in zip(distances, near_by, strict=True)))
         rows = (
             await db.execute(
                 select(Face.id, distance.label("distance"))
