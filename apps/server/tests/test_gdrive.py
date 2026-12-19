@@ -79,6 +79,8 @@ def _fake_drive(state: dict[str, Any]) -> httpx.MockTransport:
                 pair.split("=", 1) for pair in request.content.decode().split("&")
             ).get("assertion", "")
             assert assertion.count(".") == 2, "expected a signed JWT assertion"
+            if state.get("key_rejected"):
+                return httpx.Response(400, json={"error": "invalid_grant"})
             return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
         if url.host == "lh3.googleusercontent.com":
             assert "=s768" in str(url), "thumbnail should be requested at 768px"
@@ -95,8 +97,39 @@ def _fake_drive(state: dict[str, Any]) -> httpx.MockTransport:
             return httpx.Response(200, json={"id": new_id})
         if url.host != "www.googleapis.com":
             return httpx.Response(500)
+        if state.get("api_off"):
+            return httpx.Response(
+                403,
+                json={
+                    "error": {
+                        "code": 403,
+                        "status": "PERMISSION_DENIED",
+                        "errors": [{"reason": "accessNotConfigured", "domain": "usageLimits"}],
+                    }
+                },
+            )
+        if url.path == "/drive/v3/drives":
+            return httpx.Response(200, json={"drives": state.get("drives", [])})
+        # A shoot in a shared drive: Google answers as if nothing is there
+        # unless the call says it understands shared drives, and a listing
+        # must also ask for their items.
+        if state.get("in_shared_drive"):
+            listing_call = url.path == "/drive/v3/files"
+            if url.params.get("supportsAllDrives") != "true":
+                return (
+                    httpx.Response(200, json={"files": []}) if listing_call else httpx.Response(404)
+                )
+            if listing_call and url.params.get("includeItemsFromAllDrives") != "true":
+                return httpx.Response(200, json={"files": []})
         if url.path == "/drive/v3/files":
             q = url.params.get("q", "")
+            if "sharedWithMe" in q:
+                return httpx.Response(200, json={"files": state.get("shared_folders", [])})
+            if "mimeType = 'application/vnd.google-apps.folder'" in q:
+                parent = q.split("'")[1]
+                return httpx.Response(
+                    200, json={"files": state.get("children", {}).get(parent, [])}
+                )
             if "name = '" in q:
                 wanted = q.split("name = '")[1].split("'")[0].replace("\\'", "'")
                 found = [
@@ -142,13 +175,19 @@ def _fake_drive(state: dict[str, Any]) -> httpx.MockTransport:
         if request.method == "PATCH":
             if file_id not in state["files"]:
                 return httpx.Response(404)
-            state["files"][file_id] = json.loads(request.content)["name"]
+            change = json.loads(request.content)
+            if change.get("trashed"):
+                # Trashed files drop out of every listing, as in Drive.
+                state["files"].pop(file_id)
+                state["mimes"].pop(file_id, None)
+                state.setdefault("trashed", []).append(file_id)
+            else:
+                state["files"][file_id] = change["name"]
             return httpx.Response(200, json={"id": file_id})
         if request.method == "DELETE":
-            if state["files"].pop(file_id, None) is None:
-                return httpx.Response(404)
-            state["mimes"].pop(file_id, None)
-            return httpx.Response(204)
+            # A permanent delete needs Manager in a shared drive; the setup
+            # asks only for Content manager, so the client must not use it.
+            return httpx.Response(403, json={"error": {"code": 403}})
         return httpx.Response(500)
 
     return httpx.MockTransport(handler)
@@ -483,3 +522,129 @@ async def test_reorganizing_replaces_the_manifest_without_a_gap(
     manifests = [n for n in state["files"].values() if n == gdrive_lib.MANIFEST_NAME]
     assert manifests == [gdrive_lib.MANIFEST_NAME], "one manifest, the newest"
     assert state["manifest_id"] in state["files"]
+
+
+# --- shared drives -----------------------------------------------------------
+
+
+async def test_a_shoot_in_a_shared_drive_is_organized_and_undone(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every call the organizer makes says it understands shared drives.
+    The fake answers "nothing there" to any that does not, as Google does."""
+    monkeypatch.setattr(gdrive_api, "get_embedding_provider", lambda: _FakeProvider())
+    env["state"]["in_shared_drive"] = True
+    await _configure(env)
+    client = env["client"]
+
+    preview = await client.post("/api/v1/gdrive/organize/preview", json={"folder": FOLDER_ID})
+    assert preview.status_code == 200, preview.text
+    plan = preview.json()
+    assert plan["total"] == 4
+    assert len(plan["renames"]) == 3
+
+    applied = await client.post(
+        "/api/v1/gdrive/organize/apply",
+        json={
+            "folder": FOLDER_ID,
+            "renames": [
+                {k: r[k] for k in ("file_id", "old_name", "new_name")} for r in plan["renames"]
+            ],
+        },
+    )
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["renamed"] == 3
+    assert applied.json()["manifest_file_id"]
+
+    undone = await client.post("/api/v1/gdrive/organize/undo", json={"folder": FOLDER_ID})
+    assert undone.status_code == 200, undone.text
+    assert undone.json() == {"restored": 3, "failed": []}
+    assert env["state"]["files"]["file0001"] == "IMG_0001.jpg"
+    assert gdrive_lib.MANIFEST_NAME not in env["state"]["files"].values()
+    # The manifest went to the trash, which a Content manager may do.
+    assert len(env["state"]["trashed"]) == 1
+
+
+# --- the test button ---------------------------------------------------------
+
+
+async def test_the_test_button_says_there_is_no_key(env: dict) -> None:
+    resp = await env["client"].post("/api/v1/gdrive/test")
+    assert resp.status_code == 200
+    assert resp.json()["state"] == "no_key"
+    assert resp.json()["ok"] is False
+
+
+async def test_the_test_button_tells_a_rejected_key_from_an_api_that_is_off(env: dict) -> None:
+    await _configure(env)
+    env["state"]["key_rejected"] = True
+    rejected = (await env["client"].post("/api/v1/gdrive/test")).json()
+    assert rejected["state"] == "key_rejected"
+    assert "did not accept the key" in rejected["message"]
+
+    env["state"]["key_rejected"] = False
+    env["state"]["api_off"] = True
+    off = (await env["client"].post("/api/v1/gdrive/test")).json()
+    assert off["state"] == "api_off"
+    assert "not turned on" in off["message"]
+    assert off["ok"] is False
+
+
+async def test_the_test_button_says_when_nothing_is_shared_yet(env: dict) -> None:
+    await _configure(env)
+    body = (await env["client"].post("/api/v1/gdrive/test")).json()
+    assert body["state"] == "nothing_shared"
+    assert "framefound@test-project.iam.gserviceaccount.com" in body["message"]
+
+
+async def test_the_test_button_names_what_the_account_can_see(env: dict) -> None:
+    await _configure(env)
+    env["state"]["drives"] = [{"id": "DRIVE00001", "name": "Intel Auctions"}]
+    env["state"]["shared_folders"] = [{"id": "FOLDER00002", "name": "Loose shoot"}]
+    body = (await env["client"].post("/api/v1/gdrive/test")).json()
+    assert body["state"] == "ok" and body["ok"] is True
+    assert body["shared_drives"] == 1 and body["shared_folders"] == 1
+    assert body["names"] == ["Intel Auctions", "Loose shoot"]
+    assert "1 shared drive and 1 folder shared" in body["message"]
+
+
+async def test_the_test_button_is_for_administrators(env: dict) -> None:
+    env["client"].cookies.clear()
+    resp = await env["client"].post("/api/v1/gdrive/test")
+    assert resp.status_code in (401, 403)
+
+
+# --- the folder browser ------------------------------------------------------
+
+
+async def test_browse_lists_shared_drives_then_folders_then_what_is_inside(env: dict) -> None:
+    await _configure(env)
+    env["state"]["in_shared_drive"] = True
+    env["state"]["drives"] = [{"id": "DRIVE00001", "name": "Intel Auctions"}]
+    env["state"]["shared_folders"] = [
+        {"id": "FOLDER00003", "name": "zebra"},
+        {"id": "FOLDER00002", "name": "Alpha"},
+    ]
+    env["state"]["children"] = {
+        "DRIVE00001": [{"id": "YEAR2026xx", "name": "2026"}, {"id": "YEAR2025xx", "name": "2025"}]
+    }
+    top = await env["client"].get("/api/v1/gdrive/browse")
+    assert top.status_code == 200, top.text
+    assert top.json()["folders"] == [
+        {"id": "DRIVE00001", "name": "Intel Auctions", "kind": "drive"},
+        {"id": "FOLDER00002", "name": "Alpha", "kind": "folder"},
+        {"id": "FOLDER00003", "name": "zebra", "kind": "folder"},
+    ]
+    inside = await env["client"].get("/api/v1/gdrive/browse", params={"parent": "DRIVE00001"})
+    assert [f["name"] for f in inside.json()["folders"]] == ["2025", "2026"]
+
+
+async def test_browse_refuses_a_parent_that_is_not_an_id(env: dict) -> None:
+    await _configure(env)
+    resp = await env["client"].get("/api/v1/gdrive/browse", params={"parent": "x' or 1=1"})
+    assert resp.status_code == 422
+
+
+async def test_browse_without_a_key_is_the_polite_503(env: dict) -> None:
+    resp = await env["client"].get("/api/v1/gdrive/browse")
+    assert resp.status_code == 503

@@ -1383,6 +1383,32 @@ export interface GdriveSettings {
   training_folder_ids: string[];
 }
 
+/** What "Test connection" found. `state` says which way it went. */
+export interface GdriveTest {
+  state:
+    | "ok"
+    | "no_key"
+    | "switched_off"
+    | "key_rejected"
+    | "api_off"
+    | "nothing_shared"
+    | "failed"
+    | string;
+  ok: boolean;
+  message: string;
+  client_email: string;
+  shared_drives: number;
+  shared_folders: number;
+  names: string[];
+}
+
+/** One row of the folder browser: a shared drive or a folder. */
+export interface GdriveFolder {
+  id: string;
+  name: string;
+  kind: "drive" | "folder" | string;
+}
+
 export interface GdriveRename {
   file_id: string;
   old_name: string;
@@ -4436,6 +4462,13 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     }),
+  /** Try the stored key against Google and say what the account can see. */
+  gdriveTest: () => request<GdriveTest>("/gdrive/test", { method: "POST" }),
+  /** Shared drives and shared folders, or the folders inside `parent`. */
+  gdriveBrowse: (parent?: string | null) =>
+    request<{ folders: GdriveFolder[] }>(
+      `/gdrive/browse${parent ? `?parent=${encodeURIComponent(parent)}` : ""}`,
+    ),
   gdrivePreview: (folder: string) =>
     request<GdrivePreview>("/gdrive/organize/preview", {
       method: "POST",

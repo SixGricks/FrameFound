@@ -6722,6 +6722,72 @@ s.pill.compare-truth-tag {
   }
 }
 
+/* Guided Google Drive setup and the folder browser. */
+.linklike {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--amber);
+  cursor: pointer;
+  text-align: left;
+}
+.linklike:hover,
+.linklike:focus-visible {
+  text-decoration: underline;
+}
+.drive-steps {
+  margin: 0 0 12px;
+  padding-left: 22px;
+}
+.drive-steps li {
+  margin-bottom: 8px;
+}
+.drive-steps li[data-fix="true"] {
+  outline: 1px solid var(--amber-line);
+  outline-offset: 4px;
+  border-radius: 6px;
+  background: var(--amber-soft);
+}
+.drive-steps a {
+  color: var(--amber);
+  text-decoration: underline;
+}
+.drive-steps .faint {
+  display: block;
+}
+.drive-test {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-bright);
+}
+.drive-test[data-ok="true"] {
+  border-color: var(--sage);
+}
+.drive-test[data-ok="false"] {
+  border-color: var(--ember);
+}
+.drive-browser-trail {
+  margin-bottom: 8px;
+}
+.drive-browser-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.drive-browser-list li {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.drive-browser-list li:last-child {
+  border-bottom: 0;
+}
+
 /* The Tags table on a phone. It scrolls sideways; the least needed column
    goes so the buttons are nearer, the buttons stack rather than run off,
    and More's panel stays in view instead of scrolling away with the table. */
