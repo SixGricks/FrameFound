@@ -70,6 +70,7 @@ Apple silicon's GPU and hardware encoder: [docs/mac.md](docs/mac.md).
 | [docs/location.md](docs/location.md) | GPS, location inference, and places |
 | [docs/maps.md](docs/maps.md) | Optional Google Maps basemap and address lookup |
 | [docs/tagging.md](docs/tagging.md) | Tags that learn from your corrections, and Claude's second opinion |
+| [docs/tagging-review-ui.md](docs/tagging-review-ui.md) | Plan: what is clumsy about tagging and tag review, and a cleaner design |
 | [docs/mcp.md](docs/mcp.md) | Connecting Claude Code / Claude Desktop (MCP) |
 | [docs/panels.md](docs/panels.md) | The Premiere Pro and Lightroom Classic panels |
 | [docs/testing/2026-07-31-panel-first-run.md](docs/testing/2026-07-31-panel-first-run.md) | Test report: the panels' first run |
