@@ -933,6 +933,59 @@ Migration **0046**, which only adds a table and two columns.
 
 **Still to build in Phase 3:** see the two entries above this one.
 
+### 2026-12-16 — Planned: a friendlier Google Drive connection
+
+Item 1 is built (2026-12-19, above), including the shared-drive flag;
+items 2 and 3 are not. Asked for by the operator: "review how Google
+Drive is connected and see if there is a more user friendly option." The
+review, the six options compared and the sources are in
+[google-drive-connection.md](google-drive-connection.md). Proposed for
+**Phase 3 (quality)**. Two pull requests and two short tests, in the order
+below.
+
+**What is clumsy today** (read from the code, 2026-12-16; not tried
+against Google): setup starts in Google Cloud console and ends with a key
+file pasted by hand; nothing tests the connection; each folder is shared
+with the service account and then pasted in as a link; and the organizer's
+calls leave out the shared-drive flag that the training-pair listing has,
+so it probably fails on folders in the "Intel Auctions" shared drive.
+
+**1. The service account, guided.** *Size: small. One pull request.*
+
+The way FrameFound signs in to Google stays as it is. Around it: numbered
+setup steps with links and a file chooser for the key, a **Test
+connection** button with a plain message for each failure, "add this
+address to the shared drive once" in place of sharing folder by folder, a
+folder browser on the Drive page and for training folders (a pasted link
+still works), and the shared-drive flag on every organizer call with a
+test that fails without it.
+
+**2. Two tests, half a day each.** Whether a folder chosen in Google's
+file picker under the narrow scope includes the files in it, and whether
+FrameFound's services on the Mac can read Google Drive for desktop's
+folder. Each could change item 3.
+
+**3. Sign in with Google, beside the service account.** *Size: medium. One
+pull request and an ADR; after 1 and 2.*
+
+A "Connect Google Drive" button for people who will not handle a key
+file, using a Google app the install registers itself. Clean for a
+Workspace organization; for a personal Gmail account Google's rules make
+it awkward (the report has the detail). It reuses the browser and test
+button from item 1.
+
+**Not planned:** one Google app published by FrameFound for every install
+(Google requires a paid security assessment every year for it), and
+rclone.
+
+**To confirm with the operator:**
+
+- Whether the organizer fails today on a shared-drive folder. One try on
+  the mini answers it.
+- Whether FrameFound may act as the operator's own Google account in item
+  3. It could then see the whole Drive, not only the folders shared with
+  it.
+
 ### 2026-12-16 — Researched and parked: connecting to InDesign
 
 **Parked by the operator, 2026-12-16: "Forget InDesign for now." Not
@@ -958,6 +1011,33 @@ each small enough to stop after:
 
 Not planned: Adobe's cloud InDesign APIs (enterprise only, files leave
 the network), InDesign Server, IDML written by the server, CEP.
+
+### 2026-12-16 — Researched: a local model for the chat panel, with Claude when needed
+
+Research and a recommendation only; nothing is built or measured. Asked
+for by the operator: "consider if a local AI model could run the chat and
+only call for Claude when necessary." The report is
+[local-chat.md](local-chat.md). Proposed for **after Phase 3**, as its own
+small phase.
+
+- **Finding:** a local model can take the look-up questions (one or two
+  read-only tool calls); the long jobs (cuts, selects, judging pictures,
+  bulk tag decisions) stay with Claude. No automatic test for "necessary"
+  is reliable, so hand-over is by fixed rules and a button, and asks
+  before anything is sent.
+- **The aim is to save money** (the operator, 2026-12-16), so the cheap
+  Claude comes first and a local model only if it would still pay.
+- **Now, no code:** note the month's `chat` spend, then set the chat
+  model to Haiku 5.5 (already offered; one fortieth of Opus 5.5 to read).
+- **1. Keep the budget true on Haiku.** *Small. One pull request.*
+  `ai/spend.py` learns Haiku 5.5's dearer rate above 100,000 tokens.
+- **2. Opus only when needed.** *Small to medium. One pull request, only
+  if Haiku falls short.* Anthropic's advisor tool, or an "Ask Opus"
+  button.
+- **3. Look at the ledger again; a local model only if it would pay.**
+  Measure Gemma 4 12B and gpt-oss-20b on stored questions first (*small*),
+  then a local conversation with "Hand to Claude" (*medium to large, an
+  ADR first*). Automatic hand-over by rule last, on figures.
 
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
