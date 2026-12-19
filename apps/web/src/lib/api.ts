@@ -444,6 +444,20 @@ export interface PendingSuggestion {
   demo: boolean;
 }
 
+/**
+ * What a set of answers changed. The ids are the ones this request changed
+ * (pictures when answering for a tag, tags when answering for a picture):
+ * anything answered elsewhere meanwhile is counted in `skipped` and is in
+ * neither list, so Undo can put back exactly its own answers.
+ */
+export interface DecideResult {
+  accepted: number;
+  rejected: number;
+  skipped: number;
+  accepted_ids: string[];
+  rejected_ids: string[];
+}
+
 export interface ClaudeReviewState {
   state: "idle" | "queued" | "running" | "done" | "budget" | "failed" | string;
   started_at: string;
@@ -4046,7 +4060,7 @@ export const api = {
     request<PendingSuggestion[]>(`/tags/${tagId}/pending?limit=${limit}`),
   /** Many answers about one tag in one request; the tag re-learns once. */
   decideTags: (tagId: string, body: { accept: string[]; reject: string[] }) =>
-    request<{ accepted: number; rejected: number; skipped: number }>(`/tags/${tagId}/decide`, {
+    request<DecideResult>(`/tags/${tagId}/decide`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -4076,7 +4090,7 @@ export const api = {
     ),
   /** Answer several tags suggested for one picture in one request. */
   decideForPicture: (assetId: string, body: { accept: string[]; reject: string[] }) =>
-    request<{ accepted: number; rejected: number; skipped: number }>(
+    request<DecideResult>(
       `/tags/review/pictures/${assetId}`,
       {
         method: "POST",

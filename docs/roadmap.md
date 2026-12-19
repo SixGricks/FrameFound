@@ -32,6 +32,46 @@ by name. More than 500 named people would need paging there too.
 Checked in a browser against 6 made-up named people, 260 unnamed groups
 and 50 pairs; not checked on the Mac.
 
+### 2026-12-19 — Built: the tagging and tag review cleanup
+
+The operator's worst pain on 2026-12-16 was "Tagging and not having
+Next": a tag's queue emptied and the screen sat there. The cleanup was
+planned as five pieces and chosen on 2026-12-18. "Built" means written,
+tested and tried in a browser on a demo catalogue: **it has not been
+used on the Mac's catalogue**, and the demo has no previews, so how the
+pictures look at size is unseen.
+
+**What it does.**
+
+- **Next tag.** An empty queue moves on to the next tag with suggestions
+  waiting and says so; `]` and `[` step at any time.
+- **Review on its own screen**, `/tags/review`, with the Tags table left
+  as a table.
+- **Undo and Answered.** Each set of answers can be undone, and every
+  earlier answer for a tag can be changed. Undo puts back only what the
+  press itself changed, so an answer given elsewhere meanwhile stays.
+- **Housekeeping.** Rename, merge, delete; sort, search, only waiting;
+  "Why these suggestions?".
+- **Review by picture**, `/tags/review/pictures`: one picture, all its
+  suggested tags, filtered by library, folder or source.
+- **A QA pass** over all of it: a phone layout, counts that say when a
+  queue is longer than what is shown, and fixes from review.
+
+**Measured** on a made-up catalogue of 60,000 files on Linux with
+SQLite, not on the Mac: the Tags table's counts took about 120 ms, and
+the index added in migration 0053 cut the waiting count on a 270,000-row
+table from 114 ms to 39 ms.
+
+- **Bulk tagging.** Tick pictures on Browse or Search and put one tag
+  on all of them, or take it off; the tag re-learns once.
+
+**Not built.** The folder filter on review by picture is a plain list, with no
+type-to-find. The per-tag review has no source filter.
+
+**Where.** `apps/web/src/app/tags/`, `lib/tagReview.ts`,
+`lib/tagTable.ts`, `lib/pictureReview.ts`; `api/v1/tags.py`. Guide:
+[tagging.md](tagging.md), "Using it".
+
 ### 2026-12-19 — Built: Google Drive, a guided setup (first piece of the connection plan)
 
 The operator asked on 2026-12-16 for a friendlier way to connect Google

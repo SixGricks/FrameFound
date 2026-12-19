@@ -206,18 +206,17 @@ function TagReview() {
         // recorded, but this grid is not theirs.
         if (ticket !== reading.current) return;
         const done = new Set([...accept, ...reject]);
-        // Undo is offered only when every answer asked for was this
-        // screen's to give. Where some were answered elsewhere meanwhile the
-        // server does not say which, and undoing the whole set would put
-        // another reviewer's answers back in the queue too.
-        if ((result.accepted || result.rejected) && !result.skipped) {
+        // Undo covers only what this request changed. Anything answered
+        // elsewhere meanwhile is left out, so undoing never puts another
+        // reviewer's answers back in the queue.
+        if (result.accepted || result.rejected) {
           logKey.current += 1;
           const entry: Answered = {
             key: logKey.current,
             tagId: open.id,
             tagName: open.name,
-            accept,
-            reject,
+            accept: result.accepted_ids,
+            reject: result.rejected_ids,
             undone: false,
           };
           setLog((entries) => [entry, ...entries]);
@@ -226,9 +225,7 @@ function TagReview() {
         if (result.accepted) parts.push(`${result.accepted} confirmed`);
         if (result.rejected) parts.push(`${result.rejected} rejected`);
         if (result.skipped) {
-          parts.push(
-            `${result.skipped} already answered elsewhere (so no Undo for this set; Answered changes one)`,
-          );
+          parts.push(`${result.skipped} already answered elsewhere (Undo leaves those alone)`);
         }
         const said = `${parts.join(", ") || "Nothing changed"}. ${open.name} is re-learning.`;
         const left = (pending ?? []).filter((row) => !done.has(row.asset_id)).length;
