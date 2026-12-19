@@ -933,6 +933,32 @@ Migration **0046**, which only adds a table and two columns.
 
 **Still to build in Phase 3:** see the two entries above this one.
 
+### 2026-12-16 — Researched and parked: connecting to InDesign
+
+**Parked by the operator, 2026-12-16: "Forget InDesign for now." Not
+scheduled in any phase; nothing is built or tested in InDesign.** The
+research is kept for when it is picked up again. Asked for by the
+operator: "review if FrameFound could connect with InDesign also." The
+report is [indesign.md](indesign.md). It can, and the server side mostly
+exists: a listing already comes back in order with captions and each
+file's path on a named computer. If it is taken up, the order would be,
+each small enough to stop after:
+
+1. **Listings in the Claude (MCP) connector** (`list_listings`,
+   `get_listing`), read-only. Claude then fills a brochure through the
+   InDesign job runner already on the mini. *Size: small.*
+2. **Labelled frames in templates,** so a fill is the same every time.
+   Documentation only.
+3. **An InDesign panel (UXP),** a third client of the panel API, only if
+   1 is in regular use. Starts with a hello-world that settles the
+   network permission problem left open on the Premiere panel.
+   *Size: medium.*
+4. **"Used in print",** read back from a document's links. A catalogue
+   write from a client, so a separate decision and an ADR first.
+
+Not planned: Adobe's cloud InDesign APIs (enterprise only, files leave
+the network), InDesign Server, IDML written by the server, CEP.
+
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
 Items 1 and 2 are built (2026-12-18, above); item 3 is built as a trial that is off until measured. Asked for by the operator: "it doesn't learn
