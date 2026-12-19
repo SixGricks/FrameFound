@@ -30,6 +30,9 @@ export default function TagAnswered({
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const asked = useRef(0);
+  // Rows taken off this list since it was read, so a page of older answers
+  // that was asked for before they left cannot bring them back.
+  const gone = useRef<Set<string>>(new Set());
   // Whether there may be older answers than are shown.
   const [older, setOlder] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -39,6 +42,7 @@ export default function TagAnswered({
     try {
       const found = await api.answeredForTag(tag.id, filter === "all" ? undefined : filter);
       if (ticket !== asked.current) return;
+      gone.current = new Set();
       setRows(found);
       setOlder(found.length >= ANSWERED_PAGE);
       setProblem(null);
@@ -66,8 +70,15 @@ export default function TagAnswered({
         rows.length,
       );
       if (ticket !== asked.current) return;
-      const have = new Set(rows.map((row) => row.asset_id));
-      setRows([...rows, ...found.filter((row) => !have.has(row.asset_id))]);
+      // Added to the list as it is now, not as it was when the page was
+      // asked for: an answer changed meanwhile keeps its change.
+      setRows((now) => {
+        const have = new Set((now ?? []).map((row) => row.asset_id));
+        return [
+          ...(now ?? []),
+          ...found.filter((row) => !have.has(row.asset_id) && !gone.current.has(row.asset_id)),
+        ];
+      });
       setOlder(found.length >= ANSWERED_PAGE);
     } catch (err) {
       if (ticket !== asked.current) return;
@@ -89,11 +100,14 @@ export default function TagAnswered({
         ok: true,
         text: result.changed
           ? changedLine(row.filename, to, tag.name)
-          : `${row.filename} had already been changed.`,
+          : `${row.filename} had already been changed elsewhere, so it has left this list.`,
       });
       // Changed in place, not read again: reading again would go back to
       // the first page and lose the older answers that were being looked at.
-      const stays = to !== "waiting" && filter === "all";
+      // Nothing changed means it was no longer answered (sent back to
+      // waiting elsewhere): the row does not belong here, whatever was asked.
+      const stays = result.changed > 0 && to !== "waiting" && filter === "all";
+      if (!stays) gone.current.add(row.asset_id);
       setRows((now) =>
         (now ?? []).flatMap((each) =>
           each.asset_id !== row.asset_id ? [each] : stays ? [{ ...each, answer: to }] : [],

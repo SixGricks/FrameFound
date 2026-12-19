@@ -6,6 +6,28 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-19) — Tagging and tag review cleanup
+Written and tested on Linux and tried in a browser on a demo catalogue;
+not used on the Mac's catalogue.
+- **Next tag.** Review moves to the next tag with suggestions waiting when
+  a queue is empty; **Next tag** / **Previous tag**, or `]` and `[`.
+- **Review has a screen of its own** (`/tags/review`) rather than a panel
+  under the table.
+- **Undo** for each set of answers, and an **Answered** list per tag that
+  changes any earlier answer. Undo covers only what the press changed:
+  `POST /tags/{id}/decide` and `POST /tags/review/pictures/{asset}` now
+  return `accepted_ids` and `rejected_ids`.
+- **Review by picture** (`/tags/review/pictures`): one picture, every tag
+  suggested for it, with filters for library, folder and source.
+- **Rename, merge and delete** a tag from the Tags table, which also
+  sorts, searches and can show only tags with suggestions waiting.
+- **Bulk tagging**: tick pictures on Browse or Search and put one tag on
+  all of them, or take it off (`POST /tags/bulk`).
+- A phone layout for the Tags table, and "200 of 736 waiting" where a
+  queue is longer than the screen shows.
+- Migration 0053: an index on `asset_tags (source, tag_id)`. Counting
+  what is waiting per tag read the whole table without it.
+
 ### Added (2026-12-19) — Google Drive: a guided setup
 Written and tested on Linux against a made-up Drive. Against Google
 itself only a refused key was tried; no real shared drive was read.

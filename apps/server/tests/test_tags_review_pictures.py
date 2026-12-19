@@ -131,7 +131,13 @@ async def test_answering_a_picture_settles_each_tag_and_relearns_each_once(env: 
         json={"accept": [made["tags"]["Fairway"]], "reject": [made["tags"]["Bunker"]]},
     )
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"accepted": 1, "rejected": 1, "skipped": 0}
+    assert resp.json() == {
+        "accepted": 1,
+        "rejected": 1,
+        "skipped": 0,
+        "accepted_ids": [made["tags"]["Fairway"]],
+        "rejected_ids": [made["tags"]["Bunker"]],
+    }
     assert sorted(env["learned"]) == sorted(made["tags"].values())
     # The picture has left the queue; the others have not.
     body = (await env["client"].get(URL)).json()
@@ -148,7 +154,14 @@ async def test_an_answer_given_meanwhile_stands(env: dict) -> None:  # noqa: F81
     resp = await env["client"].post(
         f"{URL}/{a}", json={"accept": [fairway, made["tags"]["Bunker"], str(uuid.uuid4())]}
     )
-    assert resp.json() == {"accepted": 1, "rejected": 0, "skipped": 2}
+    # Only Bunker was this request's doing, and only Bunker is named back.
+    assert resp.json() == {
+        "accepted": 1,
+        "rejected": 0,
+        "skipped": 2,
+        "accepted_ids": [made["tags"]["Bunker"]],
+        "rejected_ids": [],
+    }
     assert env["learned"] == [made["tags"]["Bunker"]]
 
 

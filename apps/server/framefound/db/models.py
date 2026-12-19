@@ -670,7 +670,13 @@ class AssetTag(Base):
     """
 
     __tablename__ = "asset_tags"
-    __table_args__ = (UniqueConstraint("asset_id", "tag_id", name="uq_asset_tag"),)
+    __table_args__ = (
+        UniqueConstraint("asset_id", "tag_id", name="uq_asset_tag"),
+        # The Tags page counts every tag's confirmed and waiting links on
+        # each load. With `source` alone the count read every matching row;
+        # with the tag beside it the index answers by itself (migration 0053).
+        Index("ix_asset_tags_source_tag", "source", "tag_id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     asset_id: Mapped[uuid.UUID] = mapped_column(
