@@ -772,7 +772,11 @@ export default function PersonPage() {
         )}
         {person?.named && (
           <label className="field" data-layout="row" style={{ margin: 0 }}>
-            <span className="faint">Born</span>
+            <span className="faint">
+              {person.born_on || !person.born_estimate
+                ? "Born (optional)"
+                : `Born about ${person.born_estimate.slice(0, 4)}, from their pictures. Exact date (optional)`}
+            </span>
             <input
               type="date"
               value={born}
@@ -782,7 +786,7 @@ export default function PersonPage() {
               onBlur={() => {
                 if (born !== (person.born_on ?? "")) saveBorn(born);
               }}
-              title="Their birthday. Pictures from before it are never given to them, and a child is matched by how they looked around each picture's date."
+              title="You do not need to fill this in: their birth year is worked out from how old they look in their pictures. An exact date makes it surer."
             />
           </label>
         )}
