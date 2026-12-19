@@ -547,7 +547,13 @@ async def _cluster_new_faces(db: AsyncSession, memo: dict[str, Any] | None = Non
     same 828 singletons (2026-10-13).
     """
     loose = (
-        await db.execute(select(func.count()).select_from(Face).where(Face.person_id.is_(None)))
+        await db.execute(
+            select(func.count())
+            .select_from(Face)
+            # `detected` only: a face set aside as too small is in no group
+            # on purpose and will never be put in one.
+            .where(Face.person_id.is_(None), Face.source == "detected")
+        )
     ).scalar_one()
     if loose < MIN_FACES_TO_CLUSTER:
         return

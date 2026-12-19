@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framefound.ai.tagging import slugify
 from framefound.auth.deps import CurrentUser, DbDep, require_admin
 from framefound.db.models import Asset, AssetTag, Library, Look, Tag, catalogued
+from framefound.media import tag_vocabulary
 
 log = structlog.get_logger()
 
@@ -332,6 +333,8 @@ async def add_tag_to_asset(
         link.source = "manual"
         link.confidence = None
         link.created_by = user.id
+    # Used here by hand, so it is one of this library's tags.
+    await tag_vocabulary.used(db, asset_id, tag.id)
     await db.commit()
     _relearn(tag.id)
     return await tags_for_asset(asset_id, user, db)
@@ -376,6 +379,8 @@ async def decide_suggestion(
     link.created_by = user.id
     if not body.accept:
         link.confidence = None
+    else:
+        await tag_vocabulary.used(db, asset_id, tag_id)
     await db.commit()
     _relearn(tag_id)
     return await tags_for_asset(asset_id, user, db)
@@ -434,6 +439,10 @@ async def decide_many(
         return len(result.all())
 
     accepted = await settle(list(set(accept)), source="confirmed")
+    if accepted:
+        # Said yes to here, so it is one of these libraries' tags.
+        for asset_id in set(accept):
+            await tag_vocabulary.used(db, asset_id, tag_id)
     rejected = await settle(list(set(reject)), source="rejected", confidence=None)
     await db.commit()
     if accepted or rejected:

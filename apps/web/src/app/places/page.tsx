@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
+import Courses from "@/components/Courses";
 import PlaceMap from "@/components/PlaceMap";
 import Shell from "@/components/Shell";
 import Thumb from "@/components/Thumb";
@@ -116,6 +117,8 @@ export default function PlacesPage() {
         </label>
       </div>
 
+      <Courses places={places ?? []} onChanged={load} />
+
       {busy && !places ? (
         <div className="empty">Working out where things were shot…</div>
       ) : !places?.length ? (
@@ -138,7 +141,7 @@ export default function PlacesPage() {
             {places.map((place) => (
               <Link
                 className="tile"
-                key={`${place.lat},${place.lon}`}
+                key={place.course_id ?? `${place.lat},${place.lon}`}
                 href={placeHref(place)}
                 onMouseEnter={() => setHovered(place)}
                 onMouseLeave={() => setHovered(null)}
@@ -154,6 +157,7 @@ export default function PlacesPage() {
                   {place.named_from === "geocode" && (
                     <span className="tile-badge">from map</span>
                   )}
+                  {place.named_from === "course" && <span className="tile-badge">course</span>}
                 </div>
                 <div className="tile-meta">
                   <div className="tile-name">{place.name}</div>

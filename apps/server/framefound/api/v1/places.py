@@ -16,7 +16,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from framefound.auth.deps import CurrentUser, DbDep, require_admin
-from framefound.db.models import Asset, Derivative, catalogued
+from framefound.db.models import Asset, Derivative, Geofence, catalogued
+from framefound.media import geofences
 from framefound.media import places as places_lib
 from framefound.media.geocoding import cache_key as geocode_key
 from framefound.media.geocoding import reverse_geocode_many
@@ -29,7 +30,9 @@ router = APIRouter(prefix="/places", tags=["places"])
 
 class PlaceOut(BaseModel):
     name: str
-    named_from: str  # folder | geocode | unknown
+    named_from: str  # course | folder | geocode | unknown
+    # The course whose outline this place is, when it is one.
+    course_id: uuid.UUID | None = None
     lat: float
     lon: float
     radius_km: float
@@ -102,7 +105,10 @@ async def list_places(
     ]
     # Pure-Python haversine over every located asset × every place found so
     # far: seconds on a drone-heavy catalogue, and it ran on the event loop.
-    clustered = (await asyncio.to_thread(places_lib.cluster, located, radius_km))[:limit]
+    # Courses first: everything inside an outline is one place under its
+    # name (media/geofences.py). The rest is grouped by distance.
+    fences = await _fences(db)
+    clustered = (await asyncio.to_thread(places_lib.group, located, fences, radius_km))[:limit]
 
     # One query for every candidate cover rather than one per place: the
     # cover is only there to give the card a picture, not to be exact.
@@ -121,14 +127,14 @@ async def list_places(
         .all()
     )
 
-    named = [(place, places_lib.name_for(place)) for place in clustered]
+    named = [(place, place.course or places_lib.name_for(place)) for place in clustered]
 
     # Only clusters the folder structure could not name are worth a lookup —
     # and only when the operator has turned geocoding on. Folder names are
     # street addresses; a gazetteer would answer with the county.
     addresses: dict[str, str] = {}
     maps = await load_maps_config(db)
-    unnamed = [p for p, name in named if name == places_lib.UNKNOWN_NAME]
+    unnamed = [p for p, name in named if not p.course and name == places_lib.UNKNOWN_NAME]
     if unnamed and maps.geocoding_ready and maps.geocode_unnamed_places:
         try:
             addresses = await reverse_geocode_many(
@@ -145,14 +151,15 @@ async def list_places(
             (m.asset_id for m in place.members if uuid.UUID(m.asset_id) in with_thumbnails),
             None,
         )
-        named_from = "folder"
-        if name == places_lib.UNKNOWN_NAME:
+        named_from = "course" if place.course else "folder"
+        if not place.course and name == places_lib.UNKNOWN_NAME:
             looked_up = addresses.get(geocode_key(place.lat, place.lon), "")
             name, named_from = (looked_up, "geocode") if looked_up else (name, "unknown")
         out.append(
             PlaceOut(
                 name=name,
                 named_from=named_from,
+                course_id=uuid.UUID(place.course_id) if place.course_id else None,
                 lat=round(place.lat, 6),
                 lon=round(place.lon, 6),
                 radius_km=round(place.radius_km, 3),
@@ -164,6 +171,153 @@ async def list_places(
             )
         )
     return out
+
+
+# ------------------------------------------------------------------ courses
+
+
+async def _fences(db: DbDep) -> list[geofences.Fence]:
+    rows = (await db.execute(select(Geofence).order_by(Geofence.created_at, Geofence.id))).scalars()
+    return [
+        geofences.fence(str(row.id), row.name, [(float(p[0]), float(p[1])) for p in row.ring])
+        for row in rows
+        if row.ring
+    ]
+
+
+class CourseOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    lat: float
+    lon: float
+    points: int
+    # Located photos and clips inside the outline now.
+    asset_count: int
+
+
+class CourseDraft(BaseModel):
+    """An outline, given one of two ways: a centre and a radius (a circle),
+    or GeoJSON holding one polygon."""
+
+    name: str = Field(min_length=1, max_length=200)
+    lat: float | None = Field(default=None, ge=-85, le=85)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    radius_km: float | None = Field(default=None, gt=0, le=30)
+    geojson: str | None = Field(default=None, max_length=400_000)
+
+
+class CoursePreview(BaseModel):
+    # What saving would gather under the name.
+    asset_count: int
+    # How many of those another course already holds; they would stay there.
+    in_another_course: int
+    points: int
+
+
+def _ring(body: CourseDraft) -> geofences.Ring:
+    try:
+        if body.geojson and body.geojson.strip():
+            return geofences.from_geojson(body.geojson)
+        if body.lat is None or body.lon is None or body.radius_km is None:
+            raise geofences.OutlineError(
+                "Give a centre and a radius, or paste the course's outline as GeoJSON."
+            )
+        return geofences.circle(body.lat, body.lon, body.radius_km)
+    except geofences.OutlineError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _positions(db: DbDep) -> list[tuple[float, float]]:
+    rows = await db.execute(
+        select(Asset.gps_lat, Asset.gps_lon).where(
+            Asset.gps_lat.is_not(None),
+            Asset.gps_lon.is_not(None),
+            Asset.availability == "online",
+            catalogued(),
+        )
+    )
+    return [(lat, lon) for lat, lon in rows if lat is not None and lon is not None]
+
+
+def _count(fence: geofences.Fence, positions: list[tuple[float, float]]) -> int:
+    return sum(1 for lat, lon in positions if fence.holds(lat, lon))
+
+
+@router.get("/courses", response_model=list[CourseOut])
+async def list_courses(_user: CurrentUser, db: DbDep) -> list[CourseOut]:
+    fences = await _fences(db)
+    positions = await _positions(db) if fences else []
+    out = []
+    for fence in fences:
+        lat, lon = geofences.centre(fence.ring)
+        out.append(
+            CourseOut(
+                id=uuid.UUID(fence.id),
+                name=fence.name,
+                lat=round(lat, 6),
+                lon=round(lon, 6),
+                points=len(fence.ring),
+                asset_count=await asyncio.to_thread(_count, fence, positions),
+            )
+        )
+    return out
+
+
+@router.post("/courses/preview", response_model=CoursePreview)
+async def preview_course(body: CourseDraft, _user: CurrentUser, db: DbDep) -> CoursePreview:
+    """What an outline would gather, before it is saved. Changes nothing."""
+    ring = _ring(body)
+    draft = geofences.fence("draft", body.name, ring)
+    others = await _fences(db)
+    positions = await _positions(db)
+
+    def count() -> tuple[int, int]:
+        inside = [(lat, lon) for lat, lon in positions if draft.holds(lat, lon)]
+        taken = sum(1 for lat, lon in inside if any(o.holds(lat, lon) for o in others))
+        return len(inside), taken
+
+    total, taken = await asyncio.to_thread(count)
+    return CoursePreview(asset_count=total, in_another_course=taken, points=len(ring))
+
+
+@router.post("/courses", response_model=CourseOut, status_code=201, dependencies=[require_admin])
+async def add_course(body: CourseDraft, _user: CurrentUser, db: DbDep) -> CourseOut:
+    """Save an outline under a name. No photo or clip is changed: places
+    are worked out from the outlines each time they are listed."""
+    ring = _ring(body)
+    name = " ".join(body.name.split())
+    if not name:
+        raise HTTPException(status_code=400, detail="Give the course a name.")
+    taken = (
+        await db.execute(select(Geofence.id).where(Geofence.name == name))
+    ).scalar_one_or_none()
+    if taken is not None:
+        raise HTTPException(status_code=409, detail=f"There is already a course called {name}.")
+    row = Geofence(name=name, ring=[[lat, lon] for lat, lon in ring])
+    db.add(row)
+    await db.commit()
+    log.info("places.course_added", name=name, points=len(ring))
+    fence = geofences.fence(str(row.id), name, ring)
+    lat, lon = geofences.centre(ring)
+    return CourseOut(
+        id=row.id,
+        name=name,
+        lat=round(lat, 6),
+        lon=round(lon, 6),
+        points=len(ring),
+        asset_count=await asyncio.to_thread(_count, fence, await _positions(db)),
+    )
+
+
+@router.delete("/courses/{course_id}", status_code=204, dependencies=[require_admin])
+async def remove_course(course_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> None:
+    """Remove an outline. What was inside it is grouped by distance again."""
+    row = await db.get(Geofence, course_id)
+    if row is None:
+        return
+    await db.delete(row)
+    await db.commit()
+    log.info("places.course_removed", name=row.name)
 
 
 @router.get("/map-config", response_model=MapConfigOut)

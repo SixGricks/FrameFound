@@ -428,6 +428,11 @@ def register(server: MCPServer) -> None:
         notes = [read_as] if read_as else []
         if emptied is not None:
             notes.append(emptied.said)
+        if scan.black:
+            notes.append(
+                f"{scan.black} stretch{'es' if scan.black != 1 else ''} of black "
+                "(a capped lens or a fade) left out."
+            )
         log.info(
             "mcp.find_shots",
             matched=total,

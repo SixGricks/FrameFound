@@ -1100,8 +1100,6 @@ type what was said, and move on: the line is saved when you leave it, and
 what the engine wrote stays beside it. A corrected transcript is not
 replaced at the next transcription unless you say so, and when it is, the
 corrected words are kept as that clip's reference for the comparison.
-<<<<<<< HEAD
-=======
 
 **Search models.** Searching by what a picture shows rests on one model,
 today a CLIP model from 2021. To measure a newer one on your own
@@ -1177,7 +1175,6 @@ start, named "Synthetic voice: …" with a marker saying so. It is not
 fitted to the picture; slide and trim it in Premiere. The cut's page in
 FrameFound shows a "synthetic voice" pill. You can still import the WAV
 by hand instead.
->>>>>>> origin/claude/phase2-say-as-1797178313
 
 ## Known limits
 
