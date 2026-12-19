@@ -6,13 +6,14 @@ Media tables (libraries, assets, ...) land in Milestone 2 — see docs/data-mode
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -22,6 +23,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -732,6 +734,14 @@ class Person(Base):
     # "threshold", "faces"}]. Null for one look. Compared against only when
     # FaceConfig.looks_per_person is on (ai/people.py, `looks_for`).
     looks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, default=None)
+    # The day they were born, when the operator has given it. A picture taken
+    # before it cannot be them, and a child is compared to how they looked
+    # around the picture's date (`eras`), not to every age at once.
+    born_on: Mapped[date | None] = mapped_column(Date, default=None)
+    # Their confirmed faces by the age they were in the picture, for the
+    # years a child changes fast: [{"age", "reference", "faces"}]. Null with
+    # no birthday or too few dated faces (ai/people.py, `eras_for`).
+    eras: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, default=None)
     face_count: Mapped[int] = mapped_column(default=0)
     cover_face_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -799,6 +809,11 @@ class Face(Base):
         ForeignKey("face_recheck_runs.id", ondelete="SET NULL"), default=None, index=True
     )
     recheck_person_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+    # One person is in a picture once, so a second face of theirs in one
+    # frame is taken back by a re-check. True: the operator has said this
+    # one is them all the same (a mirror, a photograph on the wall), and it
+    # is left alone.
+    twin_ok: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

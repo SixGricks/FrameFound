@@ -7,8 +7,16 @@ compared to named people, and grouping never looked at the groups it had
 already made, so each scan could open another unnamed group for somebody
 who already had five (roadmap, 2026-12-14).
 
-One pass does four things, in this order:
+One pass does these things, in this order:
 
+0. **What is already wrong is taken back** (2026-12-19). A person is in a
+   picture once: where a person or a group holds two faces from one frame,
+   the better one stays and the other is let go. An unreviewed guess that
+   no longer looks like its person, or is in a picture from before they
+   were born, is let go. An unnamed group that holds more than one person
+   is taken apart: the largest part keeps the group (ai/face_groups.py).
+   Everything let go is a face that is nobody again, and the steps below
+   place it like any other, except back where it came from.
 1. **Small faces are left out.** A face under 40 pixels on its frame is
    interpolation, not identity (ai/faces.py refuses new ones). Old ones are
    never matched or grouped by a pass. A pass that was asked for by hand
@@ -20,6 +28,10 @@ One pass does four things, in this order:
 3. **Loose faces that still match nobody** are compared to the unnamed
    groups that exist, so a group grows instead of a twin being opened.
 4. **What is left** is grouped among itself, as before.
+
+Dates count (ai/people.py, "ages"): a person with a birthday is never
+given a picture from before it, and a child is compared to how they looked
+around the picture's date.
 
 Three things are never done: a face the operator refused for a person is
 not offered to that person again; two faces in one frame are never given to
@@ -37,6 +49,7 @@ figure is how we know whether it is learning.
 """
 
 import asyncio
+import math
 import threading
 import uuid
 from collections import Counter, defaultdict
@@ -50,6 +63,7 @@ import structlog
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from framefound.ai import face_groups
 from framefound.ai import people as people_lib
 from framefound.ai.faces import MIN_FACE_PIXELS
 from framefound.db.models import Asset, Face, FaceRecheckRun, Frame, Person
@@ -99,6 +113,21 @@ class Plan:
     grows: list[tuple[uuid.UUID, uuid.UUID]] = field(default_factory=list)
     new_groups: list[list[uuid.UUID]] = field(default_factory=list)
     small: list[uuid.UUID] = field(default_factory=list)
+    # Faces let go of before anything else: (face, who held it).
+    releases: list[tuple[uuid.UUID, uuid.UUID]] = field(default_factory=list)
+    # Why they were let go, counted.
+    doubles: int = 0
+    not_born: int = 0
+    unlike: int = 0
+    split_off: int = 0
+    groups_split: int = 0
+    # Faces refused for an unnamed group and left in it, where no pass
+    # looked at them again. They are let go; the refusal is kept.
+    stranded: int = 0
+    # A second *confirmed* face of a named person in one frame: (face,
+    # person, similarity). Only a pass asked for by hand takes these back,
+    # and as a suggestion, so one click says "it is them after all".
+    untwins: list[tuple[uuid.UUID, uuid.UUID, float]] = field(default_factory=list)
     # Faces whose frame could not be read, so their size is not known. They
     # are treated as large enough.
     unmeasured: int = 0
@@ -116,6 +145,9 @@ class Plan:
             + len(self.grows)
             + sum(len(group) for group in self.new_groups)
             + len(self.small)
+            + len(self.releases)
+            + len(self.untwins)
+            + self.stranded
         )
 
     def summary(self, *, sets_small_aside: bool) -> dict[str, Any]:
@@ -133,6 +165,15 @@ class Plan:
             "new_groups": len(self.new_groups),
             "faces_into_new_groups": sum(len(group) for group in self.new_groups),
             "small": len(self.small),
+            "let_go": len(self.releases),
+            "doubles": self.doubles,
+            "not_born": self.not_born,
+            "unlike": self.unlike,
+            "split_off": self.split_off,
+            "groups_split": self.groups_split,
+            "stranded": self.stranded,
+            "confirmed_doubles": len(self.untwins),
+            "takes_confirmed_doubles": sets_small_aside,
             "sets_small_aside": sets_small_aside,
             "looks": self.looks,
             "unmeasured": self.unmeasured,
@@ -176,12 +217,13 @@ async def plan(
     measure_small: bool = True,
     join_unreviewed: bool = True,
     use_looks: bool = False,
+    tidy: bool = True,
     progress: Progress = _nothing,
 ) -> Plan:
     """Work out what a pass would change. Reads only.
 
-    `match_named=False, measure_small=False` is grouping alone: what the
-    scanner asks for when new faces have arrived.
+    `match_named=False, measure_small=False, tidy=False` is grouping
+    alone: what the scanner asks for when new faces have arrived.
     """
     import numpy as np
 
@@ -190,29 +232,39 @@ async def plan(
 
     named = (
         await db.execute(
-            select(Person.id, Person.name, Person.prototype, Person.threshold, Person.looks).where(
-                Person.name != "", Person.prototype.is_not(None)
-            )
+            select(
+                Person.id,
+                Person.name,
+                Person.prototype,
+                Person.threshold,
+                Person.looks,
+                Person.born_on,
+                Person.eras,
+            ).where(Person.name != "", Person.prototype.is_not(None))
         )
     ).all()
-    out.names = {pid: name for pid, name, _, _, _ in named}
+    out.names = {row[0]: row[1] for row in named}
+    column_of = {row[0]: p for p, row in enumerate(named)}
     unnamed_ids = select(Person.id).where(Person.name == "").scalar_subquery()
 
     # Faces that are nobody yet: loose, or in a group nobody has named.
     # `detected` only: a confirmed face is the operator's word, a refused
     # one is kept where it is so the refusal is remembered, and a small one
     # has been set aside already.
+    #
+    # With `tidy`, the unreviewed guesses named people hold are read too:
+    # they stay where they are unless step 0 lets them go.
     nobody = (
         Face.embedding.is_not(None),
         Face.source == "detected",
         _reviewable(),
         or_(Face.person_id.is_(None), Face.person_id.in_(unnamed_ids)),
     )
+    read = nobody if not tidy else (*nobody[:3],)
     total = int(
-        (await db.execute(select(func.count()).select_from(Face).where(*nobody))).scalar_one()
+        (await db.execute(select(func.count()).select_from(Face).where(*read))).scalar_one()
     )
-    out.considered = total
-    if total == 0:
+    if total == 0 and not tidy:
         return out
 
     ids: list[uuid.UUID] = []
@@ -221,6 +273,15 @@ async def plan(
     boxes: list[tuple[float, float]] = []
     paths: list[str | None] = []
     slots: list[tuple[uuid.UUID | None, str | None]] = []
+    # When each picture was taken, in seconds; nan when it is not known.
+    taken_at: list[float] = []
+    # The named person an unreviewed guess is with, if any.
+    held_by: list[uuid.UUID | None] = []
+    named_holders = (
+        set((await db.execute(select(Person.id).where(Person.name != ""))).scalars().all())
+        if tidy
+        else set()
+    )
     matrix = np.zeros((total, 0), dtype="float32")
     # Read a page at a time, by id, with each page finished before progress
     # is written: progress is a commit from another session, and on SQLite a
@@ -236,9 +297,11 @@ async def plan(
             Face.suggested_person_id,
             Face.suggestion_state,
             Frame.relative_path,
+            Asset.captured_at,
         )
         .outerjoin(Frame, Frame.id == Face.frame_id)
-        .where(*nobody)
+        .outerjoin(Asset, Asset.id == Face.asset_id)
+        .where(*read)
         .order_by(Face.id)
         .limit(CHUNK * 4)
     )
@@ -248,7 +311,18 @@ async def plan(
         if not page:
             break
         last = page[-1][0]
-        for face_id, person_id, frame_id, embedding, box_w, box_h, s_person, s_state, path in page:
+        for (
+            face_id,
+            person_id,
+            frame_id,
+            embedding,
+            box_w,
+            box_h,
+            s_person,
+            s_state,
+            path,
+            captured,
+        ) in page:
             vector = np.asarray(embedding, dtype="float32")
             if matrix.shape[1] == 0:
                 matrix = np.zeros((total, vector.shape[0]), dtype="float32")
@@ -256,27 +330,37 @@ async def plan(
                 continue  # arrived since the count, or not a face vector
             matrix[len(ids)] = vector
             ids.append(face_id)
-            group_of.append(person_id)
+            with_named = person_id in named_holders
+            group_of.append(None if with_named else person_id)
+            held_by.append(person_id if with_named else None)
+            taken_at.append(_aware(captured).timestamp() if captured is not None else math.nan)
             frames.append(frame_id)
             boxes.append((float(box_w), float(box_h)))
             paths.append(path)
             slots.append((s_person, s_state))
         await progress("Reading faces", len(ids), total)
     count = len(ids)
+    if matrix.shape[1] == 0:
+        from framefound.ai.faces import DIMENSIONS
+
+        matrix = np.zeros((0, DIMENSIONS), dtype="float32")
     matrix = matrix[:count]
-    out.considered = count
     await progress("Reading faces", count, count)
+    when = np.asarray(taken_at, dtype="float64")
+    row_of = {face_id: i for i, face_id in enumerate(ids)}
 
     # 1. Small faces. Measured against the frame as it is on disk.
     usable = np.ones(count, dtype=bool)
     if measure_small:
-        wanted = sorted({p for p in paths if p})
+        wanted = sorted({p for i, p in enumerate(paths) if p and held_by[i] is None})
         sizes: dict[str, tuple[int, int] | None] = {}
         for start in range(0, len(wanted), CHUNK * 4):
             part = wanted[start : start + CHUNK * 4]
             sizes.update(await asyncio.to_thread(_sizes, data_dir, part))
             await progress("Measuring faces", min(start + len(part), len(wanted)), len(wanted))
         for i in range(count):
+            if held_by[i] is not None:
+                continue  # a named person's guess: theirs to answer
             where = paths[i]
             size = sizes.get(where) if where else None
             if size is None:
@@ -291,24 +375,167 @@ async def plan(
     # Frames each person or group already has a face in: two faces in one
     # frame are two people.
     taken: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
-    for holder, frame_id in await db.execute(
-        select(Face.person_id, Face.frame_id).where(
-            Face.person_id.is_not(None), Face.source.not_in(("rejected", SMALL))
-        )
+    # (holder, frame) -> every face of that holder in that frame.
+    shared: dict[tuple[uuid.UUID, uuid.UUID], list[tuple[uuid.UUID, str, bool, float]]] = (
+        defaultdict(list)
+    )
+    for holder, frame_id, face_id, source, twin_ok, likeness, sureness in await db.execute(
+        select(
+            Face.person_id,
+            Face.frame_id,
+            Face.id,
+            Face.source,
+            Face.twin_ok,
+            Face.similarity,
+            Face.detection_score,
+        ).where(Face.person_id.is_not(None), Face.source.not_in(("rejected", SMALL)), _reviewable())
     ):
         if holder is not None:
             taken[holder].add(frame_id)
+            if tidy:
+                shared[(holder, frame_id)].append(
+                    (face_id, source, bool(twin_ok), float(likeness or 0.0) + 1e-3 * sureness)
+                )
+
+    named_ids = [row[0] for row in named]
+    # What each person is compared by: their looks, each with its own
+    # bar, when that is on and they have them; else the one mean.
+    person_refs = [
+        people_lib.references(prototype, threshold, looks, use_looks)
+        for _, _, prototype, threshold, looks, _, _ in named
+    ]
+    # A face's score for a person is its likeness to their nearest look,
+    # and the bar it must reach is that look's.
+    scores = np.zeros((count, len(named_ids)), dtype="float32")
+    bars = np.full((count, len(named_ids)), 2.0, dtype="float32")
+    # Per person with a birthday: the faces that may only be offered to
+    # them (a child at an age nobody has confirmed them at).
+    offer_only: dict[int, Any] = {}
+    born_before: dict[int, Any] = {}
+    if named and (match_named or tidy):
+        for p, refs in enumerate(person_refs):
+            if not refs:
+                continue  # nothing to compare: nobody reaches a bar of 2
+            to_looks = matrix @ np.asarray([ref for ref, _ in refs], dtype="float32").T
+            nearest = to_looks.argmax(axis=1)
+            scores[:, p] = to_looks[np.arange(count), nearest]
+            bars[:, p] = np.asarray([bar for _, bar in refs], dtype="float32")[nearest]
+            born, eras = named[p][5], named[p][6]
+            if born is None:
+                continue
+            born_at = datetime(born.year, born.month, born.day, tzinfo=UTC).timestamp()
+            with np.errstate(invalid="ignore"):
+                age = (when - born_at) / people_lib.YEAR.total_seconds()
+                before = age < -(people_lib.BIRTH_GRACE / people_lib.YEAR)
+                child = (age >= 0) & (age < people_lib.CHILD_UNTIL) | (age < 0) & ~before
+            born_before[p] = before
+            scores[before, p] = -1.0
+            only = np.zeros(count, dtype=bool)
+            lowest_bar = min(bar for _, bar in refs)
+            years = np.floor(np.clip(np.nan_to_num(age, nan=-1.0), 0, None)).astype(int)
+            for year in sorted({int(y) for y in years[child]}):
+                rows_at = np.flatnonzero(child & (years == year))
+                reference = people_lib.era_reference(eras, float(year))
+                if reference is None:
+                    only[rows_at] = True
+                    continue
+                scores[rows_at, p] = matrix[rows_at] @ np.asarray(reference, dtype="float32")
+                bars[rows_at, p] = lowest_bar
+            offer_only[p] = only
+    floors = np.maximum(people_lib.DISCOVERY_FLOOR, bars - people_lib.DISCOVERY_MARGIN)
+
+    # 0. Take back what is already wrong. `came_from` is where a face let go
+    # was, so nothing below puts it back there.
+    came_from: dict[int, uuid.UUID] = {}
+
+    def let_go(i: int) -> None:
+        holder = held_by[i] or group_of[i]
+        if holder is None or i in came_from:
+            return
+        came_from[i] = holder
+        out.releases.append((ids[i], holder))
+        if group_of[i] is not None:
+            out.touched_groups.add(holder)
+        held_by[i] = None
+        group_of[i] = None
+
+    if tidy:
+        # An unnamed group's faces have no score of their own yet: by their
+        # likeness to the group as it stands.
+        by_group: dict[uuid.UUID, list[int]] = defaultdict(list)
+        for i in range(count):
+            if group_of[i] is not None:
+                by_group[group_of[i]].append(i)  # type: ignore[index]
+        to_group: dict[uuid.UUID, float] = {}
+        for rows_in in by_group.values():
+            mean = matrix[rows_in].mean(axis=0)
+            norm = float(np.linalg.norm(mean))
+            alike = matrix[rows_in] @ (mean / norm if norm > 0 else mean)
+            for i, value in zip(rows_in, alike, strict=True):
+                to_group[ids[i]] = float(value)
+
+        # One person, once a picture.
+        for (holder, _frame), faces_there in shared.items():
+            # One the operator said is them too (a mirror) is not in question.
+            asked = [f for f in faces_there if not f[2]]
+            if len(asked) < 2:
+                continue
+            ranked = sorted(
+                asked,
+                key=lambda f: (f[1] != "confirmed", -to_group.get(f[0], f[3]), str(f[0])),
+            )
+            for face_id, source, _twin_ok, likeness in ranked[1:]:
+                if source == "confirmed":
+                    if holder in out.names:
+                        out.untwins.append((face_id, holder, round(likeness, 4)))
+                elif face_id in row_of:
+                    out.doubles += 1
+                    let_go(row_of[face_id])
+
+        # A named person's guess that is not like them any more, or is from
+        # before they were born.
+        for i in range(count):
+            person = held_by[i]
+            if person is None or person not in column_of:
+                continue
+            p = column_of[person]
+            if p in born_before and bool(born_before[p][i]):
+                out.not_born += 1
+                let_go(i)
+            elif float(scores[i, p]) < float(floors[i, p]):
+                out.unlike += 1
+                let_go(i)
+
+        # An unnamed group that holds more than one person.
+        for group, rows_in in sorted(by_group.items(), key=lambda item: str(item[0])):
+            rows_in = [i for i in rows_in if group_of[i] == group and usable[i]]
+            if len(rows_in) < 2:
+                continue
+            parts, alone = face_groups.split(matrix[rows_in])
+            leaving = [rows_in[k] for part in parts[1:] for k in part] + [rows_in[k] for k in alone]
+            if not leaving:
+                continue
+            out.groups_split += 1
+            out.split_off += len(leaving)
+            for i in leaving:
+                let_go(i)
+
+    if tidy:
+        out.stranded = int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(Face)
+                    .where(Face.source == "rejected", Face.person_id.in_(unnamed_ids))
+                )
+            ).scalar_one()
+        )
+
+    # Who is nobody now: what the steps below place.
+    out.considered = sum(1 for i in range(count) if held_by[i] is None)
 
     joined: set[int] = set()
     if match_named and named:
-        named_ids = [pid for pid, _, _, _, _ in named]
-        # What each person is compared by: their looks, each with its own
-        # bar, when that is on and they have them; else the one mean.
-        person_refs = [
-            people_lib.references(prototype, threshold, looks, use_looks)
-            for _, _, prototype, threshold, looks in named
-        ]
-
         # What the operator has refused, per person.
         refused: set[tuple[uuid.UUID, str]] = set()
         for said_no, embedding in await db.execute(
@@ -331,24 +558,15 @@ async def plan(
                 refused.add((said_no, round_key(embedding)))
         refusing = {person_id for person_id, _ in refused}
 
-        # A face's score for a person is its likeness to their nearest look,
-        # and the bar it must reach is that look's.
-        scores = np.zeros((count, len(named_ids)), dtype="float32")
-        bars = np.zeros((count, len(named_ids)), dtype="float32")
-        for p, refs in enumerate(person_refs):
-            if not refs:
-                bars[:, p] = 2.0  # nothing to compare: nobody reaches it
-                continue
-            to_looks = matrix @ np.asarray([ref for ref, _ in refs], dtype="float32").T
-            nearest = to_looks.argmax(axis=1)
-            scores[:, p] = to_looks[np.arange(count), nearest]
-            bars[:, p] = np.asarray([bar for _, bar in refs], dtype="float32")[nearest]
-        floors = np.maximum(people_lib.DISCOVERY_FLOOR, bars - people_lib.DISCOVERY_MARGIN)
-        lowest = float(floors.min())
+        lowest = float(floors.min()) if count else 0.0
         best = scores.max(axis=1)
         # Best match first, so the strongest face in a frame is the one a
         # person gets from it.
-        order = [int(i) for i in np.argsort(-best) if usable[i] and best[i] >= lowest]
+        order = [
+            int(i)
+            for i in np.argsort(-best)
+            if usable[i] and held_by[i] is None and best[i] >= lowest
+        ]
         for done, i in enumerate(order):
             if done % (CHUNK * 4) == 0:
                 await progress("Comparing to named people", done, len(order))
@@ -363,7 +581,7 @@ async def plan(
                         break
                     continue
                 person = named_ids[p]
-                if frames[i] in taken[person]:
+                if frames[i] in taken[person] or came_from.get(i) == person:
                     continue
                 if s_person == person and s_state == "rejected":
                     continue
@@ -372,7 +590,8 @@ async def plan(
                         key = round_key(matrix[i])
                     if (person, key) in refused:
                         continue
-                if join_unreviewed and score >= float(bars[i, p]):
+                unsure = p in offer_only and bool(offer_only[p][i])
+                if join_unreviewed and not unsure and score >= float(bars[i, p]):
                     out.joins.append((ids[i], person, round(score, 4)))
                     taken[person].add(frames[i])
                     joined.add(i)
@@ -395,11 +614,15 @@ async def plan(
     # 2. Unnamed groups as they would stand after the joins above.
     members: dict[uuid.UUID, list[int]] = defaultdict(list)
     for i in range(count):
-        group = group_of[i]
-        if group is not None and usable[i] and i not in joined:
-            members[group].append(i)
+        in_group = group_of[i]
+        if in_group is not None and usable[i] and i not in joined:
+            members[in_group].append(i)
     groups = [group for group, rows_in in members.items() if rows_in]
-    loose = [i for i in range(count) if group_of[i] is None and usable[i] and i not in joined]
+    loose = [
+        i
+        for i in range(count)
+        if group_of[i] is None and held_by[i] is None and usable[i] and i not in joined
+    ]
     await progress("Grouping", 0, len(loose))
 
     left: list[int] = loose
@@ -418,7 +641,10 @@ async def plan(
                 if float(near[row_index][g]) < people_lib.DEFAULT_THRESHOLD:
                     break
                 group = groups[g]
-                if frames[i] in taken[group]:
+                if frames[i] in taken[group] or came_from.get(i) == group:
+                    continue
+                # "Not the same person" was said of this face and this group.
+                if slots[i] == (group, "rejected"):
                     continue
                 out.grows.append((ids[i], group))
                 out.touched_groups.add(group)
@@ -457,12 +683,16 @@ async def plan(
                 sizes_of.append(1)
                 clusters.append([i])
                 seen_frames.append({frames[i]})
-        clusters.sort(key=lambda c: -len(c))
-        out.new_groups = [
-            [ids[i] for i in cluster]
-            for cluster in clusters
-            if len(cluster) >= people_lib.MIN_CLUSTER_SIZE
-        ]
+        # Grouping by a running mean is how two people end up in one group.
+        # Each new group is looked at once more before it is made.
+        whole: list[list[int]] = []
+        for cluster in clusters:
+            if len(cluster) < people_lib.MIN_CLUSTER_SIZE:
+                continue
+            parts, _alone = face_groups.split(matrix[cluster])
+            whole.extend([cluster[k] for k in part] for part in parts)
+        whole.sort(key=lambda c: -len(c))
+        out.new_groups = [[ids[i] for i in cluster] for cluster in whole]
     await progress("Grouping", len(loose), len(loose))
     return out
 
@@ -473,9 +703,14 @@ async def apply(
     run_id: uuid.UUID | None,
     *,
     set_small_aside: bool,
+    untwin_confirmed: bool = False,
     progress: Progress = _nothing,
 ) -> None:
     """Write a plan. Guesses and suggestions carry `run_id`.
+
+    `untwin_confirmed`: also take back the weaker of two *confirmed* faces
+    of one person in one frame. It becomes a suggestion for them, so "yes"
+    on their page keeps it (and marks it, so it is not taken back again).
 
     Each write names the state the plan saw (`detected`, and still nobody
     or still in the group it was in), so a face the operator judged while
@@ -490,6 +725,75 @@ async def apply(
         nonlocal done
         done += amount
         await progress("Saving", done, total)
+
+    # Let go first: everything after this places faces that are nobody.
+    for start in range(0, len(found.releases), CHUNK):
+        releases = found.releases[start : start + CHUNK]
+        by_holder: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+        for face_id, holder in releases:
+            by_holder[holder].append(face_id)
+        for holder, face_ids in by_holder.items():
+            await db.execute(
+                update(Face)
+                .where(Face.id.in_(face_ids), Face.person_id == holder, Face.source == "detected")
+                .values(person_id=None, similarity=None)
+            )
+        await db.commit()
+        await step(len(releases))
+
+    if found.stranded:
+        unnamed = select(Person.id).where(Person.name == "").scalar_subquery()
+        stuck = (Face.source == "rejected", Face.person_id.in_(unnamed))
+        # Where the one suggestion slot is free, it keeps the refusal.
+        await db.execute(
+            update(Face)
+            .where(*stuck, Face.suggested_person_id.is_(None))
+            .values(
+                suggested_person_id=Face.person_id,
+                suggested_similarity=None,
+                suggestion_state="rejected",
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await db.execute(
+            update(Face)
+            .where(*stuck)
+            .values(person_id=None, source="detected", similarity=None)
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+        await step(found.stranded)
+
+    relearn: set[uuid.UUID] = set()
+    if untwin_confirmed:
+        for face_id, person_id, score in found.untwins:
+            await db.execute(
+                update(Face)
+                .where(
+                    Face.id == face_id,
+                    Face.person_id == person_id,
+                    Face.source == "confirmed",
+                    Face.twin_ok.is_(False),
+                    # The one suggestion slot must be free, or theirs already.
+                    or_(
+                        Face.suggested_person_id.is_(None),
+                        Face.suggested_person_id == person_id,
+                    ),
+                )
+                .values(
+                    person_id=None,
+                    source="detected",
+                    similarity=None,
+                    suggested_person_id=person_id,
+                    suggested_similarity=score,
+                    suggestion_state="pending",
+                    recheck_run_id=run_id,
+                    recheck_person_id=person_id,
+                )
+            )
+            relearn.add(person_id)
+        await db.commit()
+        await step(len(found.untwins))
 
     if set_small_aside:
         for start in range(0, len(found.small), CHUNK):
@@ -609,14 +913,33 @@ async def apply(
             (face_id, e) for face_id, e, source in rows if source == "detected" and e is not None
         ]
         if held:
-            mean = np.asarray([e for _, e in held], dtype="float32").mean(axis=0)
+            vectors = np.asarray([e for _, e in held], dtype="float32")
+            mean = vectors.mean(axis=0)
             norm = float(np.linalg.norm(mean))
             kept.prototype = [float(v) for v in (mean / norm if norm > 0 else mean)]
             if kept.cover_face_id not in {face_id for face_id, _ in held}:
-                kept.cover_face_id = held[0][0]
+                # The face most like the rest: what the group's page
+                # compares the others to.
+                kept.cover_face_id = held[face_groups.base_index(vectors)][0]
+            # Scores are against the cover and the group has changed: the
+            # page works them out again when it is opened.
+            await db.execute(
+                update(Face)
+                .where(Face.person_id == group, Face.source == "detected")
+                .values(similarity=None)
+            )
         else:
             kept.cover_face_id = None
     await db.commit()
+
+    # A named person who lost a confirmed face is learned again without it.
+    if relearn:
+        from framefound.api.v1.people import _relearn
+
+        for person_id in sorted(relearn, key=str):
+            learner = await db.get(Person, person_id)
+            if learner is not None:
+                await _relearn(db, learner)
 
 
 async def measures(db: AsyncSession) -> dict[str, Any]:
@@ -907,7 +1230,14 @@ async def run(
             # that cannot be undone from the review queue.
             sets_small = not automatic
             if applying:
-                await apply(db, found, the_id, set_small_aside=sets_small, progress=progress)
+                await apply(
+                    db,
+                    found,
+                    the_id,
+                    set_small_aside=sets_small,
+                    untwin_confirmed=not automatic,
+                    progress=progress,
+                )
             if applying:
                 # Groups have moved: say again which pairs may be one person.
                 from framefound.ai import merge_suggestions
@@ -961,6 +1291,6 @@ async def run(
 async def regroup(db: AsyncSession, data_dir: Path) -> Plan:
     """Grouping alone, applied: loose faces into the unnamed groups that
     exist, then among themselves. What the scanner asks for."""
-    found = await plan(db, data_dir, match_named=False, measure_small=False)
+    found = await plan(db, data_dir, match_named=False, measure_small=False, tidy=False)
     await apply(db, found, None, set_small_aside=False)
     return found

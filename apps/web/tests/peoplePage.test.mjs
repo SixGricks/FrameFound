@@ -59,3 +59,12 @@ test("the first few pairs are shown until all are asked for", () => {
   assert.equal(pairsShown(pairs, true).length, 50);
   assert.deepEqual(pairsShown([1, 2], false), [1, 2]);
 });
+
+test("taking faces out of an unnamed group says where they went", async () => {
+  const { takenOutText } = await import("../src/lib/peoplePage.ts");
+  assert.equal(takenOutText(1, 0, 0), "1 face taken out of this group.");
+  assert.equal(
+    takenOutText(14, 3, 2),
+    "14 faces taken out of this group. The ones that are alike were sorted into 3 new groups. 2 match nobody else yet and wait for the next re-check.",
+  );
+});

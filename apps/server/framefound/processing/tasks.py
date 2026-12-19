@@ -1377,12 +1377,11 @@ def detect_faces(asset_id: str) -> None:
     already rejected for a person is never offered again for that person —
     the threshold is a heuristic, the rejection record is the guarantee.
     """
-    import numpy as np
     from sqlalchemy import select
 
     from framefound.ai import people as people_lib
     from framefound.ai.faces import FaceModelUnavailable, get_face_provider
-    from framefound.db.models import Face, Frame, Person
+    from framefound.db.models import Asset, Face, Frame, Person
     from framefound.media.maps_store import load_face_config
 
     async def run() -> None:
@@ -1491,34 +1490,50 @@ def detect_faces(asset_id: str) -> None:
                 # Each person's looks with their bars, or the one mean.
                 use_looks = (await load_face_config(db)).looks_per_person
                 compared_by = {
-                    person.id: [
-                        (np.asarray(ref, dtype="float32"), bar)
-                        for ref, bar in people_lib.references(
-                            person.prototype, person.threshold, person.looks, use_looks
-                        )
-                    ]
+                    person.id: people_lib.references(
+                        person.prototype, person.threshold, person.looks, use_looks
+                    )
                     for person in named
                 }
+                taken_at = (
+                    await db.execute(select(Asset.captured_at).where(Asset.id == aid))
+                ).scalar_one_or_none()
 
-                matched = 0
-                for face in new_faces:
+                # Every (face, person) that clears the person's bar, best
+                # first. A person is in a picture once, so the strongest face
+                # in a frame is the one they get and the next face in that
+                # frame goes to its next-best person, or to nobody. A picture
+                # from before somebody was born is not them, and a child is
+                # compared to how they looked that year (ai/people.py, "ages").
+                candidates: list[tuple[float, int, Any, Any]] = []
+                for index, face in enumerate(new_faces):
                     if not face.embedding:
                         continue
-                    vector = np.asarray(face.embedding, dtype="float32")
-                    best, best_score = None, 0.0
+                    key = _round_key(face.embedding)
                     for person in named:
-                        if (str(person.id), _round_key(face.embedding)) in rejected:
+                        if (str(person.id), key) in rejected:
                             continue  # already told no for this person
-                        score, bar = max(
-                            ((float(vector @ ref), bar) for ref, bar in compared_by[person.id]),
-                            default=(0.0, 1.0),
+                        score, bar, sure = people_lib.compare(
+                            compared_by[person.id],
+                            face.embedding,
+                            person.born_on,
+                            person.eras,
+                            taken_at,
                         )
-                        if score >= bar and score > best_score:
-                            best, best_score = person, score
-                    if best is not None:
-                        face.person_id = best.id
-                        face.similarity = round(best_score, 4)
-                        matched += 1
+                        if sure and score >= bar:
+                            candidates.append((score, index, face, person))
+                candidates.sort(key=lambda found_: (-found_[0], found_[1]))
+                matched = 0
+                placed: set[int] = set()
+                holds: set[tuple[Any, Any]] = set()
+                for score, index, face, person in candidates:
+                    if index in placed or (person.id, face.frame_id) in holds:
+                        continue
+                    face.person_id = person.id
+                    face.similarity = round(score, 4)
+                    placed.add(index)
+                    holds.add((person.id, face.frame_id))
+                    matched += 1
                 await db.commit()
                 log.info(
                     "faces.detected", asset_id=asset_id, faces=found, matched_to_people=matched

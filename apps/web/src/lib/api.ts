@@ -885,11 +885,32 @@ export interface PersonSummary {
   confirmed_count: number;
   pending_count: number;
   cover: FaceRef | null;
+  /** Their birthday (YYYY-MM-DD), when it has been given. */
+  born_on?: string | null;
 }
 
 export interface PersonDetail extends PersonSummary {
   faces: FaceRef[];
   suggestion_count: number;
+  /** An unnamed group only: the face the others are compared to. */
+  base?: FaceRef | null;
+  /** Childhood years this person has a reference of their own for. */
+  era_ages?: number[];
+}
+
+/** What "No" did in an unnamed group: the faces left it and were grouped by who they are. */
+export interface TakenOut {
+  rejected: number;
+  new_groups?: number;
+  alone?: number;
+}
+
+/** What splitting an unnamed group by person did. */
+export interface SplitResult {
+  people: number;
+  moved: number;
+  new_groups: number;
+  alone: number;
 }
 
 export interface DiscoverResult {
@@ -944,6 +965,22 @@ export interface FaceRecheckReport {
   faces_into_new_groups: number;
   small: number;
   sets_small_aside: boolean;
+  /** Taken back before anything else. All absent on passes from before 2026-12-19. */
+  let_go?: number;
+  /** A second face of one person in one picture. */
+  doubles?: number;
+  /** A guess in a picture from before the person was born. */
+  not_born?: number;
+  /** A guess that no longer looks like its person. */
+  unlike?: number;
+  /** Faces taken out of unnamed groups that held more than one person. */
+  split_off?: number;
+  groups_split?: number;
+  /** Faces refused for an unnamed group and left stuck in it. */
+  stranded?: number;
+  /** Two confirmed faces of one person in one picture. */
+  confirmed_doubles?: number;
+  takes_confirmed_doubles?: boolean;
   /** Were people compared by their nearest look? Absent on passes from before 2026-12-18. */
   looks?: boolean;
   unmeasured: number;
@@ -4165,7 +4202,7 @@ export const api = {
       body: JSON.stringify({ face_ids: faceIds }),
     }),
   rejectFaces: (id: string, faceIds: string[]) =>
-    request<{ rejected: number }>(`/people/${id}/reject`, {
+    request<TakenOut>(`/people/${id}/reject`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ face_ids: faceIds }),
@@ -4179,6 +4216,19 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bulkBody(pick)),
     }),
+  setBorn: (id: string, bornOn: string | null) =>
+    request<PersonSummary>(`/people/${id}/born`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ born_on: bornOn }),
+    }),
+  setGroupBase: (id: string, faceId: string) =>
+    request<{ base: string }>(`/people/${id}/base`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ face_id: faceId }),
+    }),
+  splitGroup: (id: string) => request<SplitResult>(`/people/${id}/split`, { method: "POST" }),
   discoverMore: (id: string) =>
     request<DiscoverResult>(`/people/${id}/discover`, { method: "POST" }),
   suggestions: (id: string) => request<FaceRef[]>(`/people/${id}/suggestions`),

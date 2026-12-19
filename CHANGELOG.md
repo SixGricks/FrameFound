@@ -6,6 +6,37 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed (2026-12-19) — People: mixed groups, one face a picture, birthdays
+Written and tested on Linux with made-up faces; not yet run on the Mac's
+real catalogue, and the pages were not looked at in a browser.
+- **One person is in a picture once.** A new face is never given to a
+  person who already has a face in that frame (new detections used to skip
+  this check), "Find more of them" does not offer one, and a re-check takes
+  back the weaker of two a person or group already holds. Two *confirmed*
+  faces are only touched by a pass started from the page: the weaker goes
+  back to that person as a suggestion, and saying yes keeps it for good (a
+  mirror, a photograph on the wall).
+- **A re-check takes mixed groups apart.** An unnamed group that holds more
+  than one person keeps its largest part; the rest is grouped by who it is
+  (`ai/face_groups.py`). A named person's unreviewed guess that no longer
+  looks like them is taken back. Nothing let go is put back where it was.
+- **Birthdays.** A named person's page has a **Born** date. No picture
+  from before that day is given or offered to them. While they are under
+  14, a face is compared to their confirmed faces from about that age, so
+  a cousin photographed at seven is not matched to a child who was one
+  that year; at an age nobody has confirmed them at, a match is only
+  offered. It goes by the picture's date and the birthday. It does not
+  estimate anybody's age from the face.
+- **An unnamed group has a base face**, shown at the top of its page. The
+  others are ranked against it, Yes means "the same person as this face",
+  and any face can be made the base. **No** now takes a face out of the
+  group and groups it by who it is; it used to leave it in the group marked
+  refused, where no pass looked at it again (a re-check frees those too).
+  **Split by person** does the whole group at once.
+- What it cannot do: tell apart two small children the face model itself
+  cannot tell apart, when neither has a birthday or the picture no date.
+- Migration 0054: `people.born_on`, `people.eras`, `faces.twin_ok`.
+
 ### Fixed (2026-12-19) — a draft or comparison that had just finished could read as stopped
 - The Cuts page reads a draft and then its job, and the model comparison
   page reads its columns and then their jobs. When the work ended between

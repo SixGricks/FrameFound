@@ -187,3 +187,39 @@ test("looks are judged by comparing a pass made each way", () => {
   assert.equal(looksText(1), "1 person has more than one look learned");
   assert.equal(looksText(3), "3 people have more than one look learned");
 });
+
+test("what a pass takes back is said first, and counts as a change", () => {
+  const tidy = {
+    ...report,
+    joins: 0,
+    suggestions: 0,
+    faces_into_groups: 0,
+    groups_grown: 0,
+    new_groups: 0,
+    faces_into_new_groups: 0,
+    small: 0,
+    people: [],
+    people_more: 0,
+    let_go: 9,
+    doubles: 3,
+    not_born: 1,
+    unlike: 1,
+    split_off: 4,
+    groups_split: 2,
+    stranded: 0,
+    confirmed_doubles: 2,
+    takes_confirmed_doubles: true,
+  };
+  assert.equal(reportChangesAnything(tidy), true);
+  const lines = reportLines(tidy, "would");
+  assert.match(lines[0], /^3 faces would be taken back .* One person is in a picture once\.$/);
+  assert.match(lines[1], /^2 faces confirmed .* would go back to that person as suggestions/);
+  assert.match(lines[2], /^2 unnamed groups held more than one person: 4 faces would be taken out/);
+  assert.match(lines[3], /^1 face would be taken back from people who were not born/);
+  assert.match(lines[4], /^1 unreviewed guess that no longer looks like the person would be/);
+  // An automatic pass leaves confirmed faces alone, and says so.
+  const left = reportLines({ ...tidy, takes_confirmed_doubles: false }, "did");
+  assert.match(left[1], /were left\. Press Re-check faces/);
+  // A report from before these were counted reads as it did.
+  assert.equal(reportLines(report, "would").some((line) => /taken back/.test(line)), false);
+});
