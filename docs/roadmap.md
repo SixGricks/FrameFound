@@ -1011,6 +1011,7 @@ each small enough to stop after:
 
 Not planned: Adobe's cloud InDesign APIs (enterprise only, files leave
 the network), InDesign Server, IDML written by the server, CEP.
+
 ### 2026-12-16 — Researched: a local model for the chat panel, with Claude when needed
 
 Research and a recommendation only; nothing is built or measured. Asked
