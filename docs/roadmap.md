@@ -3,6 +3,35 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-19 — Built: People shows named people first
+
+The operator, 2026-12-18: "the possibly the same person area is just
+showing 1 million of them, and it makes it so I can't actually get to
+real people. I want it to show real named people first, followed by
+large groupings getting smaller, and then possibly the same. That is
+the lowest priority."
+
+**What changed.**
+
+- The page order is now Named, then "Who is this?" (unnamed groups,
+  largest first), then the re-check card and "Possibly the same
+  person". The re-check card moved down with the pairs because it is
+  what makes them; that placement is this entry's choice, not the
+  operator's words.
+- The list of people was the hundred largest groups of any kind. On a
+  catalogue with thousands of unnamed groups a named person with a few
+  faces was not among them, so the page could not show them at all.
+  `GET /people` now puts named people first, and the page asks for the
+  named list (up to 500) and the unnamed list separately.
+- Unnamed groups come a hundred at a time with "Show the next 100
+  groups". "Possibly the same person" opens with five pairs and "Show
+  all".
+
+**Not done.** Named people are ordered by how many faces they have, not
+by name. More than 500 named people would need paging there too.
+Checked in a browser against 6 made-up named people, 260 unnamed groups
+and 50 pairs; not checked on the Mac.
+
 ### 2026-12-19 — Built: the tagging and tag review cleanup
 
 The operator's worst pain on 2026-12-16 was "Tagging and not having

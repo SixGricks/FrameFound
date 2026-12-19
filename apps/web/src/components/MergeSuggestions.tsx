@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from "react";
 import FaceCrop from "@/components/FaceCrop";
 import { api, type MergeSide, type MergeSuggestion } from "@/lib/api";
 import { evidenceText, mergeWillText, pairText, splitPairs } from "@/lib/mergeSuggestions";
+import { pairsShown } from "@/lib/peoplePage";
 import { count } from "@/lib/storage";
 
 function SideView({ side }: { side: MergeSide }) {
@@ -45,6 +46,9 @@ export default function MergeSuggestions({
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [showLater, setShowLater] = useState(false);
+  // A few pairs to begin with: this section is the last thing on the page
+  // and the least urgent, so it does not open as a wall of fifty cards.
+  const [showAll, setShowAll] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -81,7 +85,8 @@ export default function MergeSuggestions({
 
   if (pairs.length === 0) return null;
   const { fresh, later } = splitPairs(pairs);
-  const shown = showLater ? [...fresh, ...later] : fresh;
+  const firstFresh = pairsShown(fresh, showAll);
+  const shown = showLater ? [...firstFresh, ...later] : firstFresh;
 
   return (
     <>
@@ -144,6 +149,11 @@ export default function MergeSuggestions({
             </div>
           </div>
         ))}
+        {firstFresh.length < fresh.length && (
+          <button className="btn" style={{ justifySelf: "start" }} onClick={() => setShowAll(true)}>
+            Show all {count(fresh.length, "pair")}
+          </button>
+        )}
         {later.length > 0 && (
           <button
             className="btn"

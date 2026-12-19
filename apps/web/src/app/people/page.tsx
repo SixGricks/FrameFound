@@ -2,13 +2,18 @@
 
 // People: face clusters, naming, and review.
 //
+// In this order: the people who have names, then the unnamed groups from the
+// largest down, then "Possibly the same person". The pairs used to come
+// first, and a re-check that found fifty of them put fifty cards between the
+// operator and anyone they had named (2026-12-18).
+//
 // Nothing here asserts an identity the operator has not agreed to. An unnamed
 // cluster says "Unnamed person" rather than guessing, and a suggestion on a
 // named person is labelled as unreviewed until it is confirmed. That is the
 // whole design — a face database that is confidently wrong is worse than one
 // that asks.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 
 import FaceCrop from "@/components/FaceCrop";
@@ -17,11 +22,26 @@ import MergeSuggestions from "@/components/MergeSuggestions";
 import Shell from "@/components/Shell";
 import { api, type FaceSettings, type PersonSummary } from "@/lib/api";
 import { usePageTitle } from "@/lib/hooks";
+import {
+  NAMED_LIMIT,
+  UNNAMED_PAGE,
+  addPage,
+  mayHaveMore,
+  unnamedReload,
+  unnamedText,
+} from "@/lib/peoplePage";
 import { count } from "@/lib/storage";
 
 export default function PeoplePage() {
   usePageTitle("People");
-  const [people, setPeople] = useState<PersonSummary[] | null>(null);
+  const [named, setNamed] = useState<PersonSummary[] | null>(null);
+  const [unnamed, setUnnamed] = useState<PersonSummary[] | null>(null);
+  // How many groups the last page of unnamed ones held: a short page is the end.
+  const [lastPage, setLastPage] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  // Counts each read of the lists, so the sections below read again too.
+  const [version, setVersion] = useState(0);
+  const loaded = useRef(0);
   const [settings, setSettings] = useState<FaceSettings | null>(null);
   const [busy, setBusy] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
@@ -29,13 +49,40 @@ export default function PeoplePage() {
   const [note, setNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [list, config] = await Promise.all([
-      api.people().catch(() => []),
+    const want = unnamedReload(loaded.current);
+    const [withNames, groups, config] = await Promise.all([
+      api.people({ named: true, limit: NAMED_LIMIT }).catch(() => []),
+      api.people({ named: false, limit: want }).catch(() => []),
       api.faceSettings().catch(() => null),
     ]);
-    setPeople(list);
+    loaded.current = groups.length;
+    setNamed(withNames);
+    setUnnamed(groups);
+    setLastPage(groups.length < want ? 0 : UNNAMED_PAGE);
     setSettings(config);
+    setVersion((n) => n + 1);
   }, []);
+
+  async function showMore() {
+    if (!unnamed) return;
+    setLoadingMore(true);
+    try {
+      const next = await api.people({
+        named: false,
+        limit: UNNAMED_PAGE,
+        offset: unnamed.length,
+      });
+      const joined = addPage(unnamed, next);
+      loaded.current = joined.length;
+      setUnnamed(joined);
+      setLastPage(next.length);
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : "Could not read more groups");
+      setTimeout(() => setNote(null), 6000);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     load();
@@ -66,9 +113,10 @@ export default function PeoplePage() {
     }
   }
 
-  const named = people?.filter((p) => p.named) ?? [];
-  const unnamed = people?.filter((p) => !p.named) ?? [];
-  const pending = people?.reduce((n, p) => n + p.pending_count, 0) ?? 0;
+  const ready = named !== null && unnamed !== null;
+  const people = [...(named ?? []), ...(unnamed ?? [])];
+  const pending = people.reduce((n, p) => n + p.pending_count, 0);
+  const unnamedTotal = settings?.unnamed_clusters ?? unnamed?.length ?? 0;
 
   return (
     <Shell>
@@ -102,24 +150,51 @@ export default function PeoplePage() {
         </div>
       )}
 
-      {settings?.enabled && people && people.length > 0 && <FaceRecheckCard onChanged={load} />}
-
-      {people && people.length > 1 && <MergeSuggestions refreshKey={people} onChanged={load} />}
-
-      {people && people.length === 0 && settings?.enabled && (
+      {ready && people.length === 0 && settings?.enabled && (
         <div className="empty">
           No faces grouped yet. Detection runs after frames are sampled and
           embedded, so this fills in as the library processes.
         </div>
       )}
 
-      {unnamed.length > 0 && (
+      {named && named.length > 0 && (
+        <>
+          <div className="sectionhead">
+            <h2>Named</h2>
+            <span className="faint mono">{count(named.length, "person", "people")}</span>
+          </div>
+          <div className="grid">
+            {named.map((person) => (
+              <Link className="tile" key={person.id} href={`/people/${person.id}`}>
+                <div className="tile-frame">
+                  {person.cover ? (
+                    <FaceCrop face={person.cover} size={220} />
+                  ) : (
+                    <div className="placeholder">
+                      <span>no preview</span>
+                    </div>
+                  )}
+                  {person.pending_count > 0 && (
+                    <span className="tile-badge">{person.pending_count} to review</span>
+                  )}
+                </div>
+                <div className="tile-meta">
+                  <div className="tile-name">{person.name}</div>
+                  <div className="tile-sub">
+                    <span>{person.confirmed_count} confirmed</span>
+                  </div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </>
+      )}
+
+      {unnamed && unnamed.length > 0 && (
         <>
           <div className="sectionhead">
             <h2>Who is this?</h2>
-            <span className="faint mono">
-              {unnamed.length} {unnamed.length === 1 ? "group" : "groups"} waiting for a name
-            </span>
+            <span className="faint mono">{unnamedText(unnamed.length, unnamedTotal)}</span>
           </div>
           <div className="grid">
             {unnamed.map((person) => (
@@ -206,41 +281,23 @@ export default function PeoplePage() {
               </div>
             ))}
           </div>
+          {mayHaveMore(unnamed.length, settings ? settings.unnamed_clusters : null, lastPage) && (
+            <button
+              className="btn"
+              style={{ marginTop: 12 }}
+              disabled={loadingMore}
+              onClick={showMore}
+            >
+              {loadingMore ? "Reading…" : `Show the next ${UNNAMED_PAGE} groups`}
+            </button>
+          )}
         </>
       )}
 
-      {named.length > 0 && (
-        <>
-          <div className="sectionhead">
-            <h2>Named</h2>
-            <span className="faint mono">{count(named.length, "person", "people")}</span>
-          </div>
-          <div className="grid">
-            {named.map((person) => (
-              <Link className="tile" key={person.id} href={`/people/${person.id}`}>
-                <div className="tile-frame">
-                  {person.cover ? (
-                    <FaceCrop face={person.cover} size={220} />
-                  ) : (
-                    <div className="placeholder">
-                      <span>no preview</span>
-                    </div>
-                  )}
-                  {person.pending_count > 0 && (
-                    <span className="tile-badge">{person.pending_count} to review</span>
-                  )}
-                </div>
-                <div className="tile-meta">
-                  <div className="tile-name">{person.name}</div>
-                  <div className="tile-sub">
-                    <span>{person.confirmed_count} confirmed</span>
-                  </div>
-                </div>
-              </Link>
-            ))}
-          </div>
-        </>
-      )}
+      {/* Below everyone: the re-check that finds the pairs, then the pairs. */}
+      {settings?.enabled && ready && people.length > 0 && <FaceRecheckCard onChanged={load} />}
+
+      {ready && people.length > 1 && <MergeSuggestions refreshKey={version} onChanged={load} />}
 
       {settings?.enabled && (
         <>
