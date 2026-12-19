@@ -827,8 +827,9 @@ def _folder_of(relative_path: str) -> str:
     return relative_path.replace("\\", "/").rpartition("/")[0]
 
 
-def _under(folder: str, wanted: str) -> bool:
-    return folder == wanted or folder.startswith(wanted + "/")
+def _like_prefix(text: str) -> str:
+    """`text` as a LIKE pattern that matches only itself."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 @router.get("/review/pictures", response_model=PictureQueue)
@@ -849,39 +850,71 @@ async def pictures_to_review(
     where = [AssetTag.source == "suggested", catalogued()]
     if library_id is not None:
         where.append(Asset.library_id == library_id)
-
-    # One pass over the pictures that have anything waiting: it gives the
-    # folders, the count, and the page of pictures to show.
-    scan = (
-        select(Asset.id, Asset.library_id, Asset.relative_path)
-        .join(AssetTag, AssetTag.asset_id == Asset.id)
-        .where(*where, *([_origin_is(origin)] if origin else []))
-        .group_by(Asset.id, Asset.library_id, Asset.relative_path)
-        .order_by(Asset.library_id, Asset.relative_path)
-        .limit(_PICTURE_SCAN + 1)
+    by_origin = [_origin_is(origin)] if origin else []
+    # A folder is a prefix of the path, so the database can do the narrowing.
+    in_folder = (
+        [Asset.relative_path.like(_like_prefix(wanted) + "/%", escape="\\")] if wanted else []
     )
-    found = (await db.execute(scan)).all()
-    more = len(found) > _PICTURE_SCAN
-    found = found[:_PICTURE_SCAN]
-    folders = sorted({_folder_of(path) for _, _, path in found} - {""})
-    if wanted:
-        found = [row for row in found if _under(_folder_of(row[2]), wanted)]
-    page = found[:limit]
 
-    # Who suggested what, here, whatever source is being looked at.
+    # The pictures that have anything waiting, in folder order: the page to
+    # show, and one more to know whether the list stops there.
+    def waiting(*extra: Any) -> Any:
+        return (
+            select(Asset.id, Asset.library_id, Asset.relative_path)
+            .where(
+                catalogued(),
+                *([Asset.library_id == library_id] if library_id is not None else []),
+                *extra,
+                select(AssetTag.id)
+                .where(AssetTag.asset_id == Asset.id, AssetTag.source == "suggested", *by_origin)
+                .exists(),
+            )
+            .order_by(Asset.library_id, Asset.relative_path)
+        )
+
+    page = (await db.execute(waiting(*in_folder).limit(limit))).all()
+
+    # How many there are. The count stops at `_PICTURE_SCAN` pictures: past
+    # that it is "or more".
     counted = (
         await db.execute(
-            select(AssetTag.origin, Asset.relative_path)
-            .join(Asset, Asset.id == AssetTag.asset_id)
-            .where(*where)
-            .limit(_PICTURE_SCAN * 4)
+            select(func.count()).select_from(
+                select(AssetTag.asset_id)
+                .join(Asset, Asset.id == AssetTag.asset_id)
+                .where(*where, *by_origin, *in_folder)
+                .distinct()
+                .limit(_PICTURE_SCAN + 1)
+                .subquery()
+            )
         )
-    ).all()
+    ).scalar_one()
+    more = counted > _PICTURE_SCAN
+    total = min(counted, _PICTURE_SCAN)
+
+    # Which folders hold them, whatever folder is being looked at, so another
+    # can be picked. Read from the same number of pictures at most.
+    paths = (
+        await db.execute(
+            select(Asset.relative_path)
+            .join(AssetTag, AssetTag.asset_id == Asset.id)
+            .where(*where, *by_origin)
+            .distinct()
+            .limit(_PICTURE_SCAN)
+        )
+    ).scalars()
+    folders = sorted({_folder_of(path) for path in paths} - {""})
+
+    # Who suggested what, here, whatever source is being looked at.
     origins: dict[str, int] = {}
-    for who, path in counted:
-        if wanted and not _under(_folder_of(path), wanted):
-            continue
-        origins[who or "clip"] = origins.get(who or "clip", 0) + 1
+    for who, count in (
+        await db.execute(
+            select(AssetTag.origin, func.count())
+            .join(Asset, Asset.id == AssetTag.asset_id)
+            .where(*where, *in_folder)
+            .group_by(AssetTag.origin)
+        )
+    ).all():
+        origins[who or "clip"] = origins.get(who or "clip", 0) + count
 
     by_asset: dict[uuid.UUID, list[PictureSuggestion]] = {}
     assets: dict[uuid.UUID, Asset] = {}
@@ -928,7 +961,7 @@ async def pictures_to_review(
             for asset_id, lib, path in page
             if asset_id in by_asset
         ],
-        total=len(found),
+        total=total,
         more=more,
         origins=origins,
         folders=folders,

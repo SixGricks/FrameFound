@@ -107,6 +107,10 @@ async def test_a_folder_takes_in_the_folders_under_it(env: dict) -> None:  # noq
     # A name that only starts the same is another folder.
     assert (await env["client"].get(URL, params={"folder": "tues"})).json()["total"] == 0
     assert (await env["client"].get(URL, params={"folder": "/tuesday/"})).json()["total"] == 2
+    # Nor is a folder name a pattern: "_" and "%" mean themselves.
+    for pattern in ("tu_sday", "%"):
+        body = (await env["client"].get(URL, params={"folder": pattern})).json()
+        assert body["total"] == 0 and body["pictures"] == []
 
 
 async def test_a_library_and_a_limit(env: dict) -> None:  # noqa: F811
