@@ -3,6 +3,35 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-19 — QA: a system pass, with findings sorted for later phases
+
+The operator asked for "a system qa test noting errors for future
+phases". A whole install (PostgreSQL, Redis, worker, scanner, web) was
+run on Linux with 28 files made for the purpose, then copied up to
+45,000 photographs for speed. Nothing was fixed in the pass. The full
+record, with what could not be tested there (anything that needs a
+model, the Mac, Premiere or Google), is
+[testing/2026-12-19-system-qa.md](testing/2026-12-19-system-qa.md).
+
+**The findings that matter most.**
+
+- Places stops working once the places it shows hold more than 32,767
+  photographs, and takes seconds per visit well before that. The tests
+  cannot catch it because they run on SQLite; CI has no PostgreSQL job.
+- A preview of a cut with music plays without the music, and in the
+  timeline a clip's picture and its own sound are not linked (not yet
+  seen in Premiere).
+- A new install has no first-run page: the first administrator can
+  only be made by hand, though three guides describe a wizard.
+- A part that is not installed (exiftool, an AI part) fails silently
+  or as a logged crash, and "Reprocess" does not read a file's details
+  again once it is installed.
+
+**Proposed order** (no phase after 4 is written yet): the scale
+findings first, in the next phase; the wrong-result ones with the next
+work on cuts and processing; setup and CI in beta hardening (M8); the
+polish list in one pull request on a quiet day.
+
 ### 2026-12-19 — Built: People shows named people first
 
 The operator, 2026-12-18: "the possibly the same person area is just
