@@ -1380,6 +1380,7 @@ def detect_faces(asset_id: str) -> None:
     import numpy as np
     from sqlalchemy import select
 
+    from framefound.ai import people as people_lib
     from framefound.ai.faces import FaceModelUnavailable, get_face_provider
     from framefound.db.models import Face, Frame, Person
     from framefound.media.maps_store import load_face_config
@@ -1487,6 +1488,18 @@ def detect_faces(asset_id: str) -> None:
                     if embedding
                 }
 
+                # Each person's looks with their bars, or the one mean.
+                use_looks = (await load_face_config(db)).looks_per_person
+                compared_by = {
+                    person.id: [
+                        (np.asarray(ref, dtype="float32"), bar)
+                        for ref, bar in people_lib.references(
+                            person.prototype, person.threshold, person.looks, use_looks
+                        )
+                    ]
+                    for person in named
+                }
+
                 matched = 0
                 for face in new_faces:
                     if not face.embedding:
@@ -1496,8 +1509,11 @@ def detect_faces(asset_id: str) -> None:
                     for person in named:
                         if (str(person.id), _round_key(face.embedding)) in rejected:
                             continue  # already told no for this person
-                        score = float(vector @ np.asarray(person.prototype, dtype="float32"))
-                        if score >= person.threshold and score > best_score:
+                        score, bar = max(
+                            ((float(vector @ ref), bar) for ref, bar in compared_by[person.id]),
+                            default=(0.0, 1.0),
+                        )
+                        if score >= bar and score > best_score:
                             best, best_score = person, score
                     if best is not None:
                         face.person_id = best.id
@@ -1682,13 +1698,16 @@ def cluster_unassigned_faces(limit: int = 2000) -> None:
     found. (`cluster_faces` existed and nothing called it, which is the same
     shape of bug as detection never being wired.)
 
+    A loose face is compared to the unnamed groups that exist before a new
+    one is opened (ai/face_recheck.py): until 2026-12 loose faces were only
+    compared to each other, so each scan could open another group for
+    somebody who already had five. `limit` is kept for messages already
+    queued and no longer limits anything.
+
     New clusters are created unnamed. That is the whole point: the operator
     supplies names, the system only proposes groupings.
     """
-    from sqlalchemy import func, select
-
-    from framefound.ai import people as people_lib
-    from framefound.db.models import Face, Person
+    from framefound.ai import face_recheck
     from framefound.media.maps_store import load_face_config
 
     async def run() -> None:
@@ -1698,60 +1717,62 @@ def cluster_unassigned_faces(limit: int = 2000) -> None:
             async with factory() as db:
                 if not (await load_face_config(db)).active:
                     return
-
-                loose = (
-                    (
-                        await db.execute(
-                            select(Face)
-                            .where(Face.person_id.is_(None), Face.embedding.is_not(None))
-                            .limit(limit)
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
-                if len(loose) < people_lib.MIN_CLUSTER_SIZE:
-                    return
-
-                vectors = [
-                    people_lib.FaceVector(
-                        face_id=str(f.id), embedding=f.embedding or [], asset_id=str(f.asset_id)
-                    )
-                    for f in loose
-                ]
-                by_id = {str(f.id): f for f in loose}
-                clusters = people_lib.cluster_faces(vectors)
-
-                created = 0
-                for cluster in clusters:
-                    # A single stray detection is usually a false positive; it
-                    # stays unassigned rather than becoming a "person" of one.
-                    if len(cluster.members) < people_lib.MIN_CLUSTER_SIZE:
-                        continue
-                    person = Person(
-                        name="",
-                        slug="",
-                        prototype=people_lib.prototype_for([m.embedding for m in cluster.members]),
-                        threshold=people_lib.DEFAULT_THRESHOLD,
-                        face_count=0,
-                    )
-                    db.add(person)
-                    await db.flush()
-                    for member in cluster.members:
-                        face = by_id.get(member.face_id)
-                        if face is not None:
-                            face.person_id = person.id
-                    person.cover_face_id = uuid.UUID(cluster.members[0].face_id)
-                    created += 1
-                await db.commit()
-
-                total = (await db.execute(select(func.count()).select_from(Person))).scalar_one()
+                found = await face_recheck.regroup(db, get_settings().data_dir)
                 log.info(
                     "faces.clustered",
-                    considered=len(loose),
-                    groups_created=created,
-                    people_total=total,
+                    considered=found.considered,
+                    joined_groups=len(found.grows),
+                    groups_created=len(found.new_groups),
                 )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+@celery_app.task(name="framefound.render_cut_preview", queue="exports", max_retries=0)
+def render_cut_preview(cut_id: str) -> None:
+    """Render one cut to a preview MP4 from its proxies (media/cut_render.py).
+
+    No autoretry, as with a slideshow: the failures worth having are plain
+    (a clip with no proxy yet) and are written where the Cuts page reads
+    them; asking again is the retry.
+    """
+    from framefound.media import cut_render
+
+    async def run() -> None:
+        engine = create_async_engine(get_settings().db_url)
+        try:
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            async with factory() as db:
+                await cut_render.run(db, get_settings().data_dir, uuid.UUID(cut_id))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+@celery_app.task(name="framefound.recheck_faces", queue="vision")
+def recheck_faces(run_id: str | None = None, trigger: str = "button") -> None:
+    """Carry what was learned about people back to the faces already in the
+    catalogue (ai/face_recheck.py). A wake-up: the run's row says what to do.
+
+    No autoretry: a pass that failed says so on its row, and the next one
+    (the button, a review session, the night) starts from the catalogue as
+    it is.
+    """
+    from framefound.ai import face_recheck
+
+    async def run() -> None:
+        engine = create_async_engine(get_settings().db_url)
+        try:
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            await face_recheck.run(
+                factory,
+                get_settings().data_dir,
+                run_id=uuid.UUID(run_id) if run_id else None,
+                trigger=trigger,
+            )
         finally:
             await engine.dispose()
 

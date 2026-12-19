@@ -1,6 +1,12 @@
 # Tagging and tag review: what is clumsy, and a cleaner design
 
-Report only; nothing here is built. Asked for by the operator on
+**Status, 2026-12-18:** this is the plan as written on 2026-12-16. Since
+then Next tag (#84), piece 1 (#86), piece 2 (#87) and piece 5 (#88) have
+been built, and pieces 4 (#85) and 3 (#89) are open pull requests.
+"What is clumsy today" below describes the screens before that work;
+[tagging.md](tagging.md) describes them as they are.
+
+Asked for by the operator on
 2026-12-16: "The tagging and reviewing tags process is clumsy. I want the
 UI on that cleaned up in a future PR." The roadmap entry of the same date
 points here.

@@ -986,7 +986,7 @@ async def test_a_worker_that_died_reads_as_stopped_with_carry_on(site: Site) -> 
     assert carried.status_code == 202, carried.text
     await site.drain()
     entry = (await site.one(cid))["entries"][0]
-    assert (entry["state"], entry["done"]) == ("done", 10)
+    assert (entry["state"], entry["done"]) == ("done", 10), entry
 
 
 async def test_a_model_removed_later_keeps_its_column(site: Site) -> None:
@@ -1478,7 +1478,7 @@ async def test_only_an_answer_the_demo_server_gave_is_made_up(
         [entry] = page["entries"]
         items = (await client.get(f"{URL}/{made['id']}/items")).json()["items"]
 
-    assert len(asked) == 10 and entry["state"] == "done"
+    assert len(asked) == 10 and entry["state"] == "done", entry
     for item in items:
         answer = item["answers"][entry["id"]]
         if item["position"] % 2 == 0:  # the first, third, … answer: demo false
@@ -1516,7 +1516,7 @@ async def test_a_demo_model_the_server_reports_no_memory_for_stays_unmeasured(
         [entry] = page["entries"]
         items = (await client.get(f"{URL}/{made['id']}/items")).json()["items"]
 
-    assert (entry["state"], entry["done"]) == ("done", 10)
+    assert (entry["state"], entry["done"]) == ("done", 10), entry
     assert entry["memory_gb"] is None and entry["memory_source"] is None
     assert all(item["answers"][entry["id"]]["reason"] == looks_demo.REASON for item in items)
 

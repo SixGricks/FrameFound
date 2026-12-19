@@ -3,9 +3,788 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-18 — Built: music under a cut, on linked left and right tracks (brief item 12)
+
+The line left over from the lost brief: "stereo music written as two
+linked left and right tracks". A rough cut refused sound files, so
+there was no music in a cut at all and the line could be read two ways.
+The operator chose on 2026-12-18: **a music file under the cut**.
+"Built" means written and tested, nothing more: **the file has not been
+opened in Premiere**, and whether Premiere shows the pair as one linked
+stereo clip is exactly what check 36 is for.
+
+**What it does.** `build_rough_cut` takes `music`, the id of a sound
+file in a library, and `music_gain_db`, its level.
+
+- The song is laid from the first frame on two more audio tracks after
+  the clips' own: its left channel on one, its right on the next.
+- The two are **linked**, each naming the other, so Premiere should
+  select, move and trim them as one clip.
+- It stops where the picture stops, or where the song does if sooner.
+- With no level given it plays as recorded and the answer says so; -18
+  is a usual place to start under speech.
+- **Cut history keeps it** (which song, what level), so downloading the
+  cut again from the Cuts page has it, and `revise_cut` carries it to
+  the next version, or swaps it when given another.
+- A song that has since left the catalogue is left out; the cut still
+  opens.
+
+**Not in this part.**
+
+- No ducking under speech, no fade at the end, no cutting on the beat.
+  One song, from the start, at one level.
+- A reading from the Speaker keeps the track it had; the music goes
+  after it.
+- The preview from "Watch it" has no music.
+- The Cuts page does not show which song a cut has, and the local
+  Editor never picks one.
+- Each clip's own two sound tracks are still not linked to its picture.
+  That was the other reading and it was not chosen.
+
+**Where it lives.** `nle/fcp7.py` (`Music`), `nle/roughcut.py`,
+`nle/shotlist.py` (`record_cut`), `mcp/video.py`, migration `0052`
+(`cuts.music_asset_id`, `cuts.music_gain_db`, both nullable). Tests:
+`tests/test_music_bed.py`.
+
+### 2026-12-18 — Built: `revise_cut` (phase 4, part 7)
+
+Item 7 of "Phase 4, written without the December brief", below, and the
+last of the seven. "Built" means written and tested, nothing more: **it
+has not been used on a real cut.** Tests ran on Linux, on SQLite.
+
+**What it does.** A tool for Claude. A cut that is in cut history is
+changed by naming only what changes, instead of sending every piece to
+`build_rough_cut` again:
+
+- **drop** a piece,
+- **trim** its in, its out or both,
+- **swap** it for another clip,
+- **add** a piece after one (or first),
+- **move** a piece to another place.
+
+The pieces are read from history, the changes are applied, and the
+result is built exactly as `build_rough_cut` builds a cut: the same
+file, the same checks, the same short answer, with a line saying what
+was changed. It is kept as the **next version** beside the cut it came
+from, so the Cuts page shows both and Compare works on them. Nothing is
+overwritten.
+
+Called with no changes, it lists the cut's pieces with their numbers,
+which is what a change names. A piece keeps its number whatever the
+other changes do, so "drop 3, trim 4" means the cut's own third and
+fourth pieces.
+
+**What it refuses, each in a sentence, building nothing:** a piece
+number the cut does not have, two changes to one piece, a trim that
+leaves no length, a swap or add with no clip, dropping every piece. A
+piece whose clip has left the catalogue is left out and named.
+
+**Not in this part.**
+
+- **Nothing in the web app.** The Cuts page has no drop or trim
+  buttons; revising is by asking Claude (the chat panel has the tool).
+  The local Editor's "Draft again" is unchanged.
+- **Dialogue levels are worked out again** for the whole cut, not
+  carried over piece by piece.
+- **Speed is not revised**: a cut's pieces are written at 100%, as
+  `build_rough_cut` writes them.
+- A reading from the Speaker under the cut is carried over whole; it is
+  not refitted to the new length.
+- "Add" was not in the roadmap's list (drop, swap, trim, reorder). It
+  is here because a revision that cannot add is half a tool.
+
+**Where it lives.** `nle/revise.py`, `mcp/video.py` (`revise_cut`, and
+`_build_and_save`, which `build_rough_cut` now shares). Tests:
+`tests/test_revise_cut.py`. No migration.
+
+### 2026-12-18 — Built: black is not a shot (phase 4, part 6)
+
+Item 6 of "Phase 4, written without the December brief", below.
+"Built" means written and tested, nothing more: **it has not run on the
+Mac or on real footage.** Tests ran on Linux on made-up frames. The two
+thresholds are reasoned, not measured.
+
+**What it does.** A stretch of a clip with no picture (the lens cap on,
+a fade to black, a camera left running in a bag) is no longer offered as
+a steady static shot.
+
+- **Found when a clip is analysed**, from the brightness and contrast
+  the motion pass already measures twice a second, so nothing more is
+  decoded. A frame is black when it is both dark and flat. A night shot
+  is dark but has lights in it, so it is kept.
+- **Black ends a shot**, as a hard cut does. A clip that opens on a
+  capped lens gives one black window and then its shots, instead of one
+  window that starts on black. Black shorter than a second is treated as
+  a transition and ignored.
+- **`find_shots` and the local Editor's shot list leave black windows
+  out**, and `find_shots` says how many. A contact sheet of one clip
+  still shows every window of it, black included: it shows the clip as
+  it is.
+- **`build_rough_cut` says so** when half or more of a piece lies on
+  black, naming the piece. It still builds: the editor decides.
+- The clip's black stretches are kept in its motion track file.
+
+**Clips already analysed.** A window that is black all through is left
+out at once, with nothing to run: its stored brightness and contrast
+say so. A clip that only starts or ends on black keeps its old window
+until it is analysed again (`framefound ops shots backfill --redo`,
+with `--folder` to do one shoot). I did not make every clip count as
+out of date, because that would re-analyse the whole library.
+
+**Not in this part.**
+
+- **The Looker still looks at black windows.** Skipping them would save
+  model time and is a small follow-up; it touches the counts on the
+  Models page, so it is not slipped in here.
+- **Nothing in the web app.** The clip page does not mark a black shot.
+- No migration: the mark lives in the window's stored look.
+- Not found: a white flash, a frozen frame, colour bars, or a clip that
+  is very dark but not flat.
+
+**To measure on the Mac (check 34):** whether real lens-cap and fade
+footage falls under the thresholds (brightness under 0.06 and contrast
+under 0.04, both on a 0 to 1 scale), and whether any night footage is
+wrongly dropped.
+
+**Where it lives.** `media/black.py`, `media/motion.py` (`windows`,
+`track`), `nle/shotlist.py` (`scan_shots`, `pieces_on_black`),
+`nle/roughcut.py`, `mcp/shots.py`. Tests: `tests/test_black.py`.
+
+### 2026-12-18 — Built: a finished Premiere timeline recorded from the Cuts page (phase 4, part 5)
+
+Item 5 of "Phase 4, written without the December brief", below.
+"Built" means written and tested, nothing more: **it has not been given
+a real Premiere export.** Tests ran on Linux, on SQLite, on hand-written
+timeline files.
+
+**What it does.** Cuts → "Record a finished Premiere timeline", under
+the list. Choose a library and the .xml file Premiere exports (File,
+Export, Final Cut Pro XML). The page says what it would record before
+anything is recorded: the title, how many pieces were found in the
+library and how long they run, and the clips it would leave out by
+name. "Record in cut history" then adds it to the list as an imported
+cut, dated by the file, and its shots count as used in `find_shots` and
+`recent_cuts`.
+
+This is what `framefound ops shots import-cut` has done from Terminal
+since phase 1, with a look first and without Terminal.
+
+**What it refuses.** A file that is not an FCP7 XML timeline, one with
+no video clips, a timeline none of whose clips is in the library chosen
+(it asks whether the library is right), and a timeline already in
+history under the same title with the same pieces (it links to that
+cut). A read-only account cannot import.
+
+**Not in this part.**
+
+- **Clips are matched by file name**, and by the timeline's path where a
+  name is in two folders. A clip renamed after it was cut is not found.
+- **Speed changes are not read.** Every piece is recorded at normal
+  speed, as the command line does.
+- **Only video tracks.** Music, titles and nested sequences are not
+  recorded.
+- **It is always a first version** of a cut of its own. Recording a
+  Premiere revision as the next version of a cut already here is not
+  offered.
+- No Final Cut Pro X (.fcpxml) and no Premiere project files.
+- Nothing for Claude: no MCP tool takes a file.
+
+**Where it lives.** `nle/cut_import.py`, `POST /cuts/import` in
+`api/v1/cuts.py`; web `components/CutImport.tsx`, `lib/cutImport.ts`.
+Tests: `tests/test_cut_import.py`, `apps/web/tests/cutImport.test.mjs`.
+No migration.
+
+### 2026-12-18 — Built: a cut you can watch, with captions and name lines (phase 4, parts 3 and 4)
+
+Items 3 and 4 of "Phase 4, written without the December brief", below.
+"Built" means written and tested, nothing more: **it has not run on the
+Mac or on a real cut.** Tests ran on Linux with ffmpeg 6 on made-up
+test patterns.
+
+**What it does.** A version of a cut can be rendered into one MP4 and
+watched on its page, without opening Premiere.
+
+- **Cuts → a cut → "Watch it" → Render a preview.** The worker encodes
+  each piece from the clip's search copy (the proxy), with the cut's in
+  and out, speed and volume, and joins them. 1280x720, 30 frames a
+  second, straight cuts. The page says how many pieces are done and
+  plays the file when it is finished.
+- **Captions** (a tick box) burns in what is said, from the transcript
+  lines inside each piece.
+- **Name lines** (a tick box) puts a person's name lower left for a few
+  seconds the first time a line named under Who is talking (phase 3,
+  part 6) is heard in a piece.
+- **`render_cut`** is the same for Claude: the first call starts the
+  render, the next says how far it is. No model reads anything, so it
+  costs no tokens.
+
+**What it refuses, by name.** A clip with no search copy yet (the
+answer names the clip), more than 150 pieces or 15 minutes, and
+captions or names on a machine whose ffmpeg was built without libass.
+A clip no longer in the catalogue is left out and listed.
+
+**Not in this part.**
+
+- **Not an export.** Proxy quality, no transitions, no music bed, no
+  reading from the Speaker under it. The Premiere timeline is still the
+  way to finish a cut.
+- **No titles, logos or lower-third designs.** "Graphics" stops at a
+  plain name line. If the brief meant more, that is a further step.
+- **Pieces whose speed was changed play silent.**
+- **One preview per version.** Rendering again replaces it. Deleting the
+  version deletes its preview.
+- **The state is kept as files** beside the video
+  (`<data>/renders/cuts/`), not in the database, so there is no
+  migration. A render nobody has heard from in 45 minutes is called
+  stopped.
+- No link to send to somebody outside: the file is served to a signed-in
+  browser only.
+
+**To measure on the Mac:** how long a real 60-second cut takes, whether
+the Mac's ffmpeg has libass (check 32), and whether the caption size
+reads well on real footage.
+
+**Where it lives.** `media/cut_render.py`, the `render_cut_preview`
+task (queue `exports`), `api/v1/cuts.py` (`/cuts/{id}/render`),
+`mcp/render.py`; web `components/CutPreview.tsx`, `lib/cutRender.ts`.
+Tests: `tests/test_cut_render.py`, `tests/test_mcp_render.py`,
+`apps/web/tests/cutRender.test.mjs`. No migration.
+
+### 2026-12-18 — Built: `find_quotes` and quote digests (phase 4, part 2)
+
+Item 2 of "Phase 4, written without the December brief", below. "Built"
+means written and tested, nothing more: **it has not run on the Mac or
+on a real interview.** Tests ran on Linux, on SQLite, on a made-up
+transcript.
+
+**What it does.** Two tools for Claude, for a token that can read.
+
+- **`find_quotes`** gives whole spoken sentences that say the words
+  asked for, or that a named person said, or both. Each is one line: the
+  clip, the in and out in seconds, how long it runs, how loud it is, who
+  said it, and the words. The in and out are the cut points stored in
+  phase 2 (in the gaps either side of the words), so they go to
+  `build_rough_cut` as they are. A transcript line that holds two
+  sentences gives two.
+- **`quote_digest`** skims a shoot: for each clip with speech, how many
+  sentences and seconds are said, who by where lines are named, and its
+  few strongest sentences.
+
+This is where the cut points and the names from "Who is talking" were
+waiting to be used, and it closes the gap left in phase 3, part 6:
+`said_by` is the filter by who said it.
+
+**What "strongest" means.** A rule, not a reading: a whole sentence,
+about six seconds long, starting with a capital and not with "um" or
+"so". No model is asked. It ranks a dull complete sentence above a
+brilliant broken one, so the digest is for deciding which clips to look
+into, not for choosing lines blind. The tools say so in their answers.
+
+**Not in this part.**
+
+- **A digest written by the local Editor model.** If the brief meant
+  that, it is a second step on top of this one; the sentences and their
+  cut points are what such a model would be handed.
+- **Nothing in the web app.** These are Claude's tools. The clip page
+  shows the same sentences only as transcript lines.
+- **`said_by` finds only lines somebody named** under Who is talking.
+  Until names are put on real clips it finds little, and it says so.
+- Matching is by word, not by meaning: "crew" finds "crews", not
+  "team".
+- `get_transcript` still gives cues without names or cut points.
+
+**Where it lives.** `media/quotes.py`, `mcp/quotes.py`. Tests:
+`tests/test_quotes.py`. No migration.
+
+### 2026-12-18 — Built: the sort planner (phase 4, part 1)
+
+Item 1 of "Phase 4, written without the December brief", below. "Built"
+means written and tested, nothing more: **it has not run on the Mac or
+on a real To Sort folder.** Tests ran on Linux, on SQLite; the Libraries
+page was driven once in a browser against made-up files.
+
+**What it does.** For each file waiting in a library's hot folders (To
+Sort unless changed) it says which folder the file belongs in, from where
+files like it already are, and why in one line: "6 of 6 FC8482 files shot
+at the same place are in Jacobs Creek/2026/Drone."
+
+- **The evidence, strongest first:** the same course outline (part 5 of
+  Phase 3), then within 750 m of files already sorted, then no position
+  but the same camera on the same day.
+- **Its own kind.** A drone file follows the drone files there, not the
+  photos shot beside them: the same camera where it has been there
+  before, the same kind of file (video, photo, sound) otherwise.
+- **Last year's folder, for this year.** When the only neighbours are
+  from another year and their folder has the year in its path, the year
+  is swapped: `Ledgerock/2025/Drone` becomes `Ledgerock/2026/Drone`,
+  marked "new folder" when nothing is in it yet.
+- **Not sure is said.** When fewer than half of the neighbours agree the
+  folder is still suggested, marked "not sure". Nothing to go on is said
+  too, with the reason.
+- **It moves nothing.** FrameFound does not change originals. Move the
+  files on the share and the catalogue follows them, as it has since
+  "sort a file before it is processed".
+
+**Where to find it.** Libraries → a library → **Sort plan**, with a
+sheet to download; `sort_plan` for Claude (a token that can read is
+enough); `GET /libraries/{id}/sort-plan`.
+
+**Not in this part.** No model is asked: it is counting, on purpose, so
+the reason can be checked. It does not read file names or what is in the
+picture, so a first visit to a new place gets no suggestion. It does not
+rename files. Moving them for you is not built and would need the
+standing rule about originals changed first.
+
+**Where it lives.** `media/sort_plan.py`, `api/v1/libraries.py`,
+`mcp/ingest.py`, `components/LibrarySortPlan.tsx`. Tests:
+`tests/test_sort_plan.py`, `tests/test_mcp_sort_plan.py`,
+`apps/web/tests/sortPlan.test.mjs`.
+
+### 2026-12-18 — Planned: Phase 4, written without the December brief
+
+The operator asked for Phase 4 on 2026-12-18, on the same pull request as
+Phase 3. The roadmap names Phase 4's items in one line ("The sort
+planner, quote digests and `find_quotes`, `render_cut`, captions and
+graphics, cut-history import, black detection, then `revise_cut`") and
+the brief that said what each meant is lost. Below is what I take each to
+mean, how sure I am, and the order. **Correct any of these and the item
+changes.** "Local jobs" I read as: work the Mac does by itself, with no
+Claude tokens spent.
+
+1. **The sort planner.** *Reading: a guess, but a useful one.* **Built
+   2026-12-18 (above).** Says where each file in To Sort belongs. Reports;
+   moves nothing.
+2. **Quote digests and `find_quotes`.** *Reading: fairly sure.* **Built 2026-12-18 (above), by rule, no model.** Today
+   Claude finds a quote by searching transcripts and then reading them,
+   which costs tokens. Scope: `find_quotes` returns whole spoken
+   sentences that match, each with the clip, the cut points already
+   stored (phase 2), how loud it is, and who said it where a name is on
+   the line (phase 3, part 6), short enough to choose from without
+   opening a transcript. A "digest" I take to be one short entry per
+   interview: who speaks, how long, and its strongest few lines, so a
+   whole shoot can be skimmed. First pull request: `find_quotes` and a
+   digest made by rule (longest clean sentences), no model. Open: whether
+   the digest was meant to be written by the local Editor model.
+3. **`render_cut`.** *Reading: fairly sure.* **Built 2026-12-18 (above).** A rough cut is an XML file
+   for Premiere today; nobody can watch it without opening Premiere.
+   Scope: render a cut from cut history to one MP4 on the Mac with
+   ffmpeg, from the proxies, as a preview to watch or send. Not a
+   finished export: proxy quality, straight cuts.
+4. **Captions and graphics.** *Reading: half a guess.* **Built 2026-12-18 (above): captions and name lines only.** Scope: on a
+   rendered preview, burn in the captions from the transcript, and a
+   name line under a speaker where the line has a name. "Graphics" may
+   have meant more (titles, logos); the first pull request stops at
+   captions and name lines.
+5. **Cut-history import.** *Reading: fairly sure.* **Built 2026-12-18 (above).** `framefound ops shots
+   import-cut` already records a finished Premiere timeline in cut
+   history, from the command line. Scope: the same from the Cuts page
+   (choose an XML file, see what it would record, record it), so cuts
+   made before history began count as "used".
+6. **Black detection.** *Reading: fairly sure.* **Built 2026-12-18 (above).** Clips that start or end
+   on black, or with the lens cap on, are offered as shots today. Scope:
+   find black stretches when a clip is analysed, keep them, and leave
+   them out of `find_shots` and of cuts.
+7. **`revise_cut`.** *Reading: fairly sure.* **Built 2026-12-18 (above).** Scope: change a cut that is
+   in cut history without building it again from nothing: drop a piece,
+   swap one, trim one, reorder. Writes a new XML beside the old and a new
+   row in cut history that names the one it came from.
+
+Also waiting, from the brief's item 12 and moved here on 2026-12-12:
+stereo music written as two linked left and right tracks. It goes after
+item 7 unless the operator wants it sooner. **Built 2026-12-18 (above)** as a
+music file under the cut, the reading the operator chose.
+
+Each item is its own commit on the pull request, with its own roadmap
+entry saying what was and was not built.
+
+### 2026-12-18 — Built: who is talking, offered from who is on screen (phase 3, part 6)
+
+Item 2 of "the rest of Phase 3, written without the December brief",
+below, built on my reading of "speaker names". "Built" means written and
+tested, nothing more: **it has not run on the Mac or on a real
+interview.** Tests ran on Linux, on SQLite; the clip page was driven once
+in a browser against a made-up clip.
+
+**What it does.** On a clip's page, the transcript has a **Who is
+talking** button. It lists the lines, and beside a line it offers a name
+where one named person was alone on screen while the line was said.
+**Yes** puts the name on the line, **No** says the person on screen is
+not the one talking and the offer is not made again, and a chooser names
+anybody else seen in the clip. **Yes, on all of them** answers every line
+still on offer for one person. A named line reads "Brian Ley: ..." in the
+transcript from then on.
+
+**Nobody listens to the voice.** The offer is a guess from the picture,
+and the person in the picture is often not the person talking (an
+interviewer off camera, a voice over course footage). So:
+
+- An offer is never stored and never shown as a name when reading. Only
+  a line somebody answered carries a name.
+- The rule is strict. Every sampled frame during the line must show that
+  one named person and nobody else. Frames are sampled 5 to 60 seconds
+  apart, so many lines have none inside them; then the sample before the
+  line and the sample after it must both show that person alone, each
+  within 30 seconds. Two people, an unnamed face, a sample with nobody
+  in it, or nothing near enough: no offer.
+- The name is read through the person, so renaming or merging follows.
+  Undoing a merge puts the names back, except on lines changed since.
+  Forgetting a person takes their name off every line.
+
+**Not in this part, said plainly.**
+
+- **No voice model.** Telling two voices apart is a new model and has to
+  pass the AI models page's licence and maker checks first. Until then
+  two people in one shot get no offer at all.
+- **Search and the chat tools do not filter by who said it yet**, and
+  the SRT and VTT downloads carry no names. The roadmap scope had the
+  search filter in it; it is the next piece and is small once names
+  exist on real clips.
+- **Listening again replaces the lines, and the names go with them.**
+- Whether offers from a face alone are right often enough to be worth
+  the clicks is the open question from the plan. It is not answered
+  here; Mac check 29 is how to answer it.
+
+**Where it lives.** `media/who_spoke.py`, `api/v1/who_spoke.py`, two
+nullable columns on `transcript_segments` (migration `0051`),
+`components/TranscriptSpeakers.tsx`. Tests: `tests/test_who_spoke.py`,
+`apps/web/tests/whoSpoke.test.mjs`.
+
+### 2026-12-18 — Built: courses on the Places map (phase 3, part 5)
+
+Item 3 of "the rest of Phase 3, written without the December brief",
+below, built on my reading of "GPS course geofences". "Built" means
+written and tested, nothing more: **it has not run on the Mac or on the
+real catalogue.** Tests ran on Linux, on SQLite; the Places page was
+driven once in a browser against made-up locations.
+
+**What it does.** A course is a named outline on the map. Everything
+located inside it is shown as that one place on **Places**, under the
+name it was given, however the grouping-by-distance would have fallen:
+two courses side by side stay two, and one course spread wide stays one.
+
+- **Places → Courses.** Give an outline one of two ways: a circle round
+  a place already on the map (choose the place, set how far out), or
+  GeoJSON holding one polygon, pasted from a mapping site. **See what is
+  inside** says how many located photos and clips the outline would
+  gather, and how many of those another course already holds, before
+  anything is saved. **Save course** is unavailable until that has been
+  looked at. **Remove outline** takes the course away again.
+- **Nothing is written on a photo or clip.** Places are worked out when
+  the page is asked for, as they always were; an outline only changes
+  how they are grouped and named. Removing it puts the map back exactly.
+- Where two outlines overlap, the one made first keeps what is in both.
+- An outline is refused, with the reason, when it is not a polygon, has
+  fewer than 3 or more than 2,000 points, is more than 60 km across, or
+  is a line. A circle may be 20 m to 30 km out.
+- Adding and removing are for an administrator; anyone signed in sees
+  the courses.
+
+**Not in this part, said plainly.**
+
+- **Drawing on the map.** The outline is a circle or a pasted file, not
+  drawn by hand. The roadmap left open where outlines come from; these
+  were the two that need no map library work.
+- **A drone clip is still placed by its one stored position**, not by
+  where it flew. The flight track is not kept per clip today.
+- **Opening a course** still opens the pictures within a distance of its
+  centre, as every place does, so a long thin course can show a
+  neighbour's pictures or miss a far corner in that view. The count on
+  the tile is by the outline and is right.
+- Search, Showcase and the nearest-town name on a single picture do not
+  use courses yet.
+
+**Where it lives.** `media/geofences.py` (outlines, inside or not),
+`media/places.py` `group()`, `api/v1/places.py` (`/places/courses`),
+table `geofences` (migration `0050`), `components/Courses.tsx`.
+Tests: `tests/test_geofences.py`, `apps/web/tests/courses.test.mjs`.
+
+### 2026-12-18 — Built: a tag list for each library (phase 3, part 4)
+
+Item 4 of "the rest of Phase 3, written without the December brief",
+below, built on my reading of "a tag vocabulary for each library (brief
+item 11)". "Built" means written and tested, nothing more: **it has not
+run on the Mac or on the real catalogue.** Tests ran on Linux, on SQLite;
+the Libraries page was driven once in a browser against a made-up
+catalogue. Migration **0049**, one new table.
+
+**What the owner can now do:**
+
+- **Choose which tags are suggested in a library.** Libraries → the
+  library → **Tags suggested here**. Untick the tags that have no place
+  there (real-estate rooms in GELCO, say) and save. **Only the ones used
+  here** ticks just the tags already put on something in that library.
+- **Leave a library alone.** A library with no list is offered every
+  tag, as before. **Go back to every tag** removes a list.
+
+**What the list does** (`media/tag_vocabulary.py`):
+
+- The learner offers a tag only in libraries that use it, both when new
+  footage arrives and when it sweeps the catalogue for one tag.
+- Claude's review is shown the picture's own library's tags, and a tag
+  off the list that it proposes anyway is not written.
+- The Looker and Claude through the connector are held to the same list
+  when a suggestion is written, and are told "not one of this library's
+  tags".
+- A new word a reviewer proposes for a picture joins that picture's
+  library's list, as a suggestion like any other.
+- **It never limits you.** Tagging by hand, or saying yes to a
+  suggestion, puts the tag on that library's list.
+- **Nothing on a picture changes.** Tags already there stay, and
+  suggestions already waiting stay in the review queue; the page says how
+  many before you save.
+
+**Not built:** the Looker is still *shown* one list for a whole run, so
+on a run across libraries it can spend a guess on a tag that is then
+refused. Search and the Tags page are not filtered by library. A batch of
+Claude's review that spans libraries loses some of the saving from
+sending the same list each time.
+
+**To confirm with the operator:** that this is what brief item 11 meant,
+and that a library with no list should use every tag.
+
+### 2026-12-18 — Built: more than one look per person, as a trial (phase 3, part 3)
+
+The third of the three pull requests planned on 2026-12-14, below.
+"Built" means written and tested, nothing more: **it has not run on the
+Mac or on the real catalogue, and it is off.** The plan says it ships
+only if the accepted-and-refused figure improves on the mini's own
+people; that can only be measured there, so this part ends at a checkbox.
+Migration **0048**, one nullable column.
+
+**What the owner can now do:**
+
+- **Tick "Compare a face to the nearest of a person's looks"** on the
+  People page's re-check card. A person's confirmed faces are grouped by
+  look (an age, a beard, glasses, a profile), up to four, and a face is
+  compared to the nearest look in place of the one average of them all.
+  A merge then adds a look instead of blurring two.
+- **Judge it.** The card says, for the last pass made each way, what
+  share of the answered guesses were right. Leave it on only if that
+  share is better with looks.
+- **Untick it** to go back. Nothing is lost either way: looks are worked
+  out from the confirmed faces each time a person is learned.
+
+**How** (`looks_for` in `ai/people.py`): the first look starts from the
+face nearest the person's average; a confirmed face under 0.45 like every
+look so far starts another, up to four; a look with fewer than three
+faces gives them to the nearest that has. A person with under six
+confirmed faces, or with one look, keeps the one average. Each look has
+its own match bar, learned as a person's bar is now, and a refusal counts
+against every look. With the setting on, looks are used by the re-check
+pass, by matching of newly detected faces, by "Find more of them", by the
+guesses on a photograph, and for the order of the review queue.
+
+**Not changed by looks:** merge suggestions still compare groups by
+their averages. A refused face is still never given or offered to that
+person, whichever look it is near.
+
+**Known limit, not new:** a look's bar cannot go above 0.75, as a
+person's cannot. A person whose confirmed faces all sit very close has a
+bar pinned there with looks too.
+
+**To confirm with the operator:** the three numbers (four looks, 0.45
+apart, three faces) are reasoned, not measured.
+
+### 2026-12-18 — Built: merge suggestions, and undoing a merge (phase 3, part 2)
+
+The second of the three pull requests planned on 2026-12-14, below.
+"Built" means written and tested, nothing more: **it has not run on the
+Mac or on the real catalogue.** The tests ran on Linux, on SQLite, with
+made-up face vectors; the page was driven once in a browser against a
+made-up catalogue. Migration **0047**, which only adds three tables.
+
+**What the owner can now do:**
+
+- **Answer "Possibly the same person" on the People page.** Each pair
+  shows both groups' faces, how alike they are and how many faces agree,
+  with three answers: **Merge**, **Not the same**, **Later**. Nothing
+  merges until Merge is pressed. An unnamed group that may be a named
+  person comes first, then two unnamed groups, then two named people
+  ("Stef" and "Stef Grick").
+- **Say "Not the same" once.** It is remembered for the pair and follows
+  either side into a later merge, so siblings are not offered again under
+  a new id.
+- **Undo a merge.** Every merge is now recorded, whether it came from a
+  suggestion or from "Merge into" on a person's page. The person who was
+  kept shows "Merged into this person" with **Undo merge** for each one.
+  The person folded in comes back under the name and cover they had, with
+  the faces that came with them.
+
+**How a pair is found** (`ai/merge_suggestions.py`): the two groups'
+references must be at least 0.5 alike, and at least half of each group's
+own faces (two at least, where it has two) must match the other group's
+reference at the usual bar of 0.42. Two groups with a face each in one
+frame are never offered. The list is made again at the end of every
+re-check pass that is applied, and the card's figures gain "Groups
+that may be one person". A merge asks for the next pass, as a name does.
+
+**What an undo does and does not put back:**
+
+- Faces go back as they were at the merge. A guess confirmed *since* the
+  merge goes back as a guess: it was confirmed for the merged person, and
+  nobody has said which of the two that meant.
+- A face refused since the merge, or moved to somebody else since, stays
+  where it is. The page says how many stayed.
+- An undo says "not the same" for the pair, so the next pass does not
+  offer the merge that was just taken back.
+- It is refused, with the reason, when somebody else now has the name
+  that would come back.
+- A merge *into* a person who is later merged into somebody else can no
+  longer be undone, and "Forget this person" also deletes the record of
+  merges into them and of their own merge (it holds their reference).
+
+**Decided here, to confirm with the operator:**
+
+- **The two bars (0.5 and half the faces) are set by reasoning from the
+  match bar, not measured.** Too many poor pairs on the real catalogue
+  means raising them; none at all means lowering them.
+- **At most 200 pairs are kept** after a pass, best first.
+- **"Not the same" and "Later" are open to every signed-in account**, as
+  confirming a face is. Merge and Undo need an admin, as merging did.
+- **A merge moves an unnamed group's faces in as unreviewed guesses.** It
+  does not confirm them. This is what "Merge into" already did.
+
+**Not built:** the list is not paged past 50 pairs on the page; "Not the
+same" cannot be taken back from the page; a refusal carried into a merge
+is not carried back out by an undo.
+
+**Still to build in Phase 3:** the items scoped in the entry that
+follows. More than one look per person is built as a trial (above).
+
+### 2026-12-18 — Planned: the rest of Phase 3, written without the December brief
+
+The December brief that named Phase 3's items cannot be found (asked
+2026-12-18; it is not in the repository, its history or the project's
+files). The operator said to build without it. So this is **my reading of
+each item**, from the one line the roadmap kept ("Detections, log
+footage, questions for the Looker, the ranker, a tag vocabulary for each
+library (brief item 11), GPS course geofences, faces that learn, speaker
+names") and from the code. Each says how sure the reading is. **Correct
+any of these before it is built**; the three marked *a guess* are not
+started until someone confirms them.
+
+Already built: questions for the Looker (phase 2, part 9), and faces
+that learn, items 1 and 2 (above).
+
+1. **More than one look per person.** *Reading: certain; it is item 3 of
+   the 2026-12-14 plan below.* **Built 2026-12-18 (above)** behind a setting that starts off,
+   because the plan says it ships only if the accepted-and-refused figure
+   improves on the mini's own people, and that can only be measured
+   there.
+2. **Speaker names.** *Reading: fairly sure.* **Built 2026-12-18 (above), without the search filter.** Transcript segments have a
+   `speaker` column that nothing fills. Scope: say who is talking in a
+   clip by using the people already named. A clip where one named person
+   is on screen while words are said gets that name offered for those
+   segments; the operator confirms or corrects it on the clip's page, and
+   search and `find_quotes` can then filter by who said it. No voice
+   model in the first pull request: telling two voices apart
+   (diarization) is a new model and has to pass the AI models page's
+   licence and maker checks first. Open: whether a name from a face alone
+   is good enough to be worth offering, since the person on screen is
+   often not the person talking.
+3. **GPS course geofences.** *Reading: fairly sure.* **Built 2026-12-18 (above), without drawing by hand or flight tracks.** GELCO's work is
+   golf courses and Showcase already groups by place. Scope: draw (or
+   import) an outline for each course on the Places map; a photo or clip
+   whose GPS falls inside one gets that course as its place, in place of
+   the nearest-town name; a drone clip is placed by where it flew, not
+   only where it took off. Reports first and changes nothing until
+   applied, by the standing rule. Open: where the outlines come from
+   (drawn by hand on the map, or a file).
+4. **A tag vocabulary for each library (brief item 11).** *Reading:
+   fairly sure.* **Built 2026-12-18 (above).** Tags are one list for the whole catalogue today
+   (`tags.name` is unique). Scope: each library chooses which tags apply
+   to it, so GELCO footage is not offered real-estate tags and the other
+   way round. Suggestions, the review queue and the Looker's tagging use
+   only the library's list. No tag is deleted or split: one tag can
+   belong to several libraries. Open: whether a library with no list set
+   uses every tag (my default) or none.
+5. **The ranker.** *Reading: a guess.* Search fuses its lists with fixed
+   weights (`search/ranking.py`). My guess is a ranker that learns those
+   weights from what the operator opens, selects and exports after a
+   search. The other reading is a ranker for which shots go into a rough
+   cut. Not started.
+6. **Detections.** *Reading: a guess.* The only detector today is for
+   faces. My guess is object detection (machines, vehicles, flags, signs)
+   so tags can point at a thing in the frame and counts are possible. A
+   new model, so it goes through the AI models page's checks. Not
+   started.
+7. **Log footage.** *Reading: a guess.* Flat, log-encoded clips (D-Log,
+   S-Log, C-Log) look grey to the tagger and to the light and look
+   scores. My guess is: recognise a log clip when it is read, and judge
+   and thumbnail it through the camera's standard conversion, leaving the
+   file alone. Not started.
+
+Order: 1, then 4 and 3 (no new model, clear outcome), then 2. **Items 5
+to 7 are skipped for now, by the operator's word on 2026-12-18.**
+
+### 2026-12-18 — Built: re-check faces (phase 3, part 1)
+
+The first of the three pull requests planned on 2026-12-14, below, and the
+first part of **Phase 3 (quality)**. "Built" means written and tested,
+nothing more: **it has not run on the Mac or on the real catalogue.** The
+tests ran on Linux, on SQLite, with made-up face vectors and blank frames.
+Migration **0046**, which only adds a table and two columns.
+
+**What the owner can now do:**
+
+- **Press "Re-check faces" on the People page.** It works out what a pass
+  would change and shows it: how many faces would join each named person,
+  how many would be offered as suggestions, how many would join an unnamed
+  group that is already there, how many new groups, and how many small
+  faces would be set aside. Nothing changes until **Do it**. Progress shows
+  on the page and outlives the tab.
+- **See whether it is learning.** The card shows faces with a name (and
+  the share), unnamed groups, loose faces, suggestions waiting and small
+  faces set aside, each with what it was before the last pass, and how many
+  of the last pass's guesses were accepted and refused.
+- **Leave it alone.** The same pass runs five minutes after a review
+  session goes quiet (a name, a merge, confirmations, accepted
+  suggestions), and at 04:00 Eastern every night. By day it gives way to
+  new footage: if the vision queue holds work, the pass is left for the
+  night.
+- **Run it from a terminal:** `framefound ops recheck_faces` reports,
+  `--apply` does it.
+
+**What a pass does** (`ai/face_recheck.py`):
+
+- Every face that is nobody yet (loose, or in an unnamed group) is compared
+  to every named person. At or above the person's own bar it joins them as
+  an unreviewed guess; between the search floor and the bar it becomes a
+  suggestion and does not move. An unnamed group left empty is removed.
+- Loose faces that match nobody are compared to the unnamed groups that
+  exist before a new group is opened. The scanner's grouping of new faces
+  now does the same, and is no longer held to 2,000 faces a time.
+- Faces under 40 pixels on their frame are never matched or grouped. A
+  pass asked for by hand (the button, or the command with `--apply`) sets
+  them aside as `source='small'`: in the database, in no group. The
+  automatic passes leave them where they are, because setting aside cannot
+  be undone from the review queue.
+- A face the operator refused for a person is not given or offered to that
+  person again. Two faces in one frame are never given to one person.
+  Nothing is confirmed.
+
+**Decided here, to confirm with the operator:**
+
+- **A strong match joins a named person unreviewed** (the plan's default,
+  and the rule a new detection already gets). It is a checkbox on the
+  card: off, everything a pass finds waits as a suggestion.
+- **Small faces are measured against the frame's picture as it is on disk
+  now.** A face whose frame cannot be read is not judged small.
+
+**Not built, from the plan's item 1:**
+
+- The vector index on `faces.embedding`. The pass reads every candidate
+  face into memory and compares with numpy; how long that takes at the
+  mini's face count is not measured. To measure first, as planned.
+- There is no way on the page to bring a set-aside face back into
+  matching. Naming it from its photograph still works.
+
+**Still to build in Phase 3:** see the two entries above this one.
 ### 2026-12-16 — Planned: a cleaner tagging and tag review UI
 
-Plan only; nothing is built. Asked for by the operator: "The tagging and
+The plan as written on 2026-12-16. **Since built (2026-12-18):** Next tag
+(#84), item 1 (#86), item 2 (#87) and item 5 (#88). Items 4 (#85) and 3
+(#89) are open pull requests. Asked for by the operator: "The tagging and
 reviewing tags process is clumsy. I want the UI on that cleaned up in a
 future PR." The findings and the design are in
 [tagging-review-ui.md](tagging-review-ui.md); read from the code, not yet
@@ -33,7 +812,7 @@ mostly at the desk or on a phone, and which phase this goes in.
 
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
-Plan only; nothing is built. Asked for by the operator: "it doesn't learn
+Items 1 and 2 are built (2026-12-18, above); item 3 is built as a trial that is off until measured. Asked for by the operator: "it doesn't learn
 as someone is named and merged. It should be able to reindex at points and
 suggest merges of people." Proposed for **Phase 3 (quality)**, ahead of
 speaker names, which lean on the same people. Three pull requests, in the
@@ -666,11 +1445,10 @@ overnight, as DJ chose.
   transcribe failures "Invalid argument" before the update (not seen
   since); GELCO has no time zone set (a setting).
 
-<<<<<<< HEAD
 **Still to build in Phase 2:** the new search model and text to speech
 (DJ, 13 December: both belong to Phase 2), then the phase report, which
 needs the measurements from the Mac.
-=======
+
 ### 2026-12-13 — Built: search models on the page, and a comparison on the catalogue (phase 2, part 13)
 
 The first of the three steps of ADR-0028 (the test; then the second index
@@ -904,7 +1682,6 @@ The second of the three steps of ADR-0028.
 
 Step 3, for search, is the entry of 2026-12-13 "search can read a second
 index" above.
->>>>>>> origin/claude/phase2-say-as-1797178313
 
 ### 2026-12-11 — Built: December fixes, phase 1
 

@@ -20,6 +20,9 @@ export default function TagEditor({ assetId }: { assetId: string }) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // The tag last taken off here, so the note beside it can offer Undo: the ×
+  // stores a lasting No, and one slip used to mean typing the tag back in.
+  const [removed, setRemoved] = useState<{ tagId: string; name: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -36,6 +39,7 @@ export default function TagEditor({ assetId }: { assetId: string }) {
   async function run(action: () => Promise<AssetTag[] | void>, message?: string) {
     setBusy(true);
     setNote(null);
+    setRemoved(null);
     try {
       const result = await action();
       if (Array.isArray(result)) setTags(result);
@@ -71,6 +75,22 @@ export default function TagEditor({ assetId }: { assetId: string }) {
             {note}
           </span>
         )}
+        {removed && (
+          <button
+            type="button"
+            className="btn"
+            style={{ padding: "2px 10px" }}
+            disabled={busy}
+            onClick={() => {
+              const back = removed;
+              run(async () => {
+                await api.changeTagAnswers(back.tagId, [assetId], "yes");
+              }, `${back.name} is back`);
+            }}
+          >
+            Undo removing {removed.name}
+          </button>
+        )}
       </div>
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginBottom: 12 }}>
@@ -82,12 +102,13 @@ export default function TagEditor({ assetId }: { assetId: string }) {
               aria-label={`Remove ${tag.name}`}
               title={`Remove ${tag.name}`}
               disabled={busy}
-              onClick={() =>
-                run(
+              onClick={async () => {
+                await run(
                   () => api.removeAssetTag(assetId, tag.tag_id),
                   `Removed ${tag.name} — it will not be suggested here again`,
-                )
-              }
+                );
+                setRemoved({ tagId: tag.tag_id, name: tag.name });
+              }}
             >
               ×
             </button>

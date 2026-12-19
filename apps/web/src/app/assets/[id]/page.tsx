@@ -14,6 +14,7 @@ import LookNote from "@/components/LookNote";
 import ShotList from "@/components/ShotList";
 import TagEditor from "@/components/TagEditor";
 import TranscriptCorrect from "@/components/TranscriptCorrect";
+import TranscriptSpeakers from "@/components/TranscriptSpeakers";
 import Thumb from "@/components/Thumb";
 import { setChatContext } from "@/lib/chatContext";
 import { copyText } from "@/lib/clipboard";
@@ -26,6 +27,7 @@ import {
   correctedNote,
   savedText,
 } from "@/lib/transcriptCorrect";
+import { NAMING_HELP, byLine, confirmedName, waitingText } from "@/lib/whoSpoke";
 import {
   ApiError,
   api,
@@ -35,6 +37,7 @@ import {
   type AssetDetail,
   type SceneFrame,
   type ShotRow,
+  type Speakers,
   type Transcript,
   type VisualHit,
 } from "@/lib/api";
@@ -104,6 +107,11 @@ function DetailPage() {
   // page is reused for the next clip), and how many lines were saved.
   const [correcting, setCorrecting] = useState<string | null>(null);
   const [linesSaved, setLinesSaved] = useState(0);
+  // Who is talking: the names on the lines and the ones on offer, and the
+  // clip the naming is being done for.
+  const [speakers, setSpeakers] = useState<Speakers | null>(null);
+  const [naming, setNaming] = useState<string | null>(null);
+  const said = byLine(speakers);
   const [transcriptNote, setTranscriptNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Why the player gave up, kept with the clip it is about (see playable.ts).
@@ -130,6 +138,11 @@ function DetailPage() {
       .transcript(assetId)
       .then(setTranscript)
       .catch(() => setTranscript(null)); // no transcript is a normal state
+    setSpeakers(null);
+    api
+      .speakers(assetId)
+      .then(setSpeakers)
+      .catch(() => setSpeakers(null)); // an older server: no names, no button
     api
       .scenes(assetId)
       .then(setScenes)
@@ -499,18 +512,37 @@ function DetailPage() {
                     aria-pressed={correcting === assetId}
                     onClick={() => {
                       setCorrecting(correcting === assetId ? null : assetId);
+                      setNaming(null);
                       setLinesSaved(0);
                       setTranscriptNote(null);
                     }}
                   >
                     {correcting === assetId ? "Done correcting" : "Correct"}
                   </button>
+                  {speakers && (
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-pressed={naming === assetId}
+                      onClick={() => {
+                        setNaming(naming === assetId ? null : assetId);
+                        setCorrecting(null);
+                        setTranscriptNote(null);
+                      }}
+                    >
+                      {naming === assetId ? "Done naming" : "Who is talking"}
+                    </button>
+                  )}
                   <button type="button" className="btn" onClick={listenAgain}>
                     Listen again
                   </button>
                   <span className="faint" role="status" style={{ fontSize: "0.84rem" }}>
                     {transcriptNote ??
-                      (correcting === assetId ? savedText(linesSaved) || CORRECT_HELP : "")}
+                      (correcting === assetId
+                        ? savedText(linesSaved) || CORRECT_HELP
+                        : naming === assetId
+                          ? NAMING_HELP
+                          : waitingText(speakers))}
                   </span>
                 </div>
               )}
@@ -531,6 +563,15 @@ function DetailPage() {
                     );
                   }}
                 />
+              ) : naming === assetId && speakers ? (
+                <TranscriptSpeakers
+                  assetId={assetId}
+                  segments={transcript.segments}
+                  speakers={speakers}
+                  activeCue={activeCue}
+                  onSeek={seek}
+                  onChanged={setSpeakers}
+                />
               ) : (
                 <div className="transcript">
                   {transcript.segments.map((seg, index) => (
@@ -544,7 +585,12 @@ function DetailPage() {
                       onClick={() => seek(seg.start_ms / 1000)}
                     >
                       <time>{timecode(seg.start_ms)}</time>
-                      <span>{seg.text}</span>
+                      <span>
+                        {seg.id && confirmedName(said.get(seg.id)) && (
+                          <strong>{confirmedName(said.get(seg.id))}: </strong>
+                        )}
+                        {seg.text}
+                      </span>
                     </button>
                   ))}
                 </div>
