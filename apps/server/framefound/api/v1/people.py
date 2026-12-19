@@ -160,10 +160,20 @@ async def list_people(
     _user: CurrentUser,
     db: DbDep,
     named_only: bool = Query(default=False),
+    unnamed_only: bool = Query(default=False),
     limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ) -> list[PersonOut]:
-    """People, biggest first. Unnamed clusters are included by default —
-    they are the work queue, not clutter.
+    """People: the named ones first, then the unnamed groups, each biggest
+    first. Unnamed clusters are included by default — they are the work
+    queue, not clutter.
+
+    Named people lead because they are who the operator comes here for. With
+    size alone, a library with thousands of unnamed groups filled the whole
+    first page with them, and a named person with a handful of faces was on
+    no page the People screen ever asked for (2026-12-18). `named_only` and
+    `unnamed_only` give the screen each list by itself, and `offset` lets it
+    ask for the next page of unnamed groups, still largest first.
 
     Ordered by how many faces are actually *in* each group, not by
     `Person.face_count`, which counts only confirmed ones. That distinction
@@ -184,11 +194,21 @@ async def list_people(
     stmt = (
         select(Person)
         .outerjoin(totals, totals.c.pid == Person.id)
-        .order_by(func.coalesce(totals.c.total, 0).desc(), Person.created_at)
+        .order_by(
+            # False sorts before True: a person with a name comes first.
+            Person.name == "",
+            func.coalesce(totals.c.total, 0).desc(),
+            Person.created_at,
+            # Two groups made in the same instant must not swap between pages.
+            Person.id,
+        )
         .limit(limit)
+        .offset(offset)
     )
     if named_only:
         stmt = stmt.where(Person.name != "")
+    if unnamed_only:
+        stmt = stmt.where(Person.name == "")
     people = (await db.execute(stmt)).scalars().all()
     if not people:
         return []

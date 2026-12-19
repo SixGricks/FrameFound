@@ -6,6 +6,21 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed (2026-12-19) — People: the people you named come first
+Written and tested on Linux with made-up groups; not yet seen on the
+Mac's real faces.
+- The People page now reads: **Named**, then **Who is this?** with the
+  unnamed groups from the largest down, then the re-check card and
+  **Possibly the same person** last. The pairs used to come first and
+  pushed everyone else down the page.
+- Unnamed groups come a hundred at a time, largest first, with **Show
+  the next 100 groups**; the heading says how many wait in all.
+- **Possibly the same person** opens with five pairs and **Show all**.
+- `GET /people` lists named people before unnamed groups, and takes
+  `unnamed_only` and `offset`. A named person with a few faces could
+  fall off the first hundred when thousands of unnamed groups were
+  larger; the page now asks for the two lists separately.
+
 ### Added (2026-12-19) — Tagging and tag review cleanup
 Written and tested on Linux and tried in a browser on a demo catalogue;
 not used on the Mac's catalogue.
