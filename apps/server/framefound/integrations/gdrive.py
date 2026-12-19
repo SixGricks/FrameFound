@@ -38,7 +38,33 @@ MANIFEST_NAME = "FrameFound organize manifest.json"
 
 
 class GdriveError(RuntimeError):
-    """A Drive call failed in a way the operator needs to hear about."""
+    """A Drive call failed in a way the operator needs to hear about.
+
+    `kind` says which way, for the setup's test button: `key_rejected`
+    (Google would not give a token), `api_off` (the Drive API is not turned
+    on in the Cloud project), `not_found`, `forbidden`, or `other`.
+    """
+
+    def __init__(self, message: str, kind: str = "other"):
+        super().__init__(message)
+        self.kind = kind
+
+
+FOLDER_MIME = "application/vnd.google-apps.folder"
+
+
+def _is_api_off(response: httpx.Response) -> bool:
+    """Whether a 403 is Google saying the Drive API is not turned on for
+    the service account's project, rather than a file it may not touch."""
+    try:
+        error = response.json().get("error", {})
+    except ValueError:
+        return False
+    if not isinstance(error, dict):
+        return False
+    reasons = {str(e.get("reason", "")) for e in error.get("errors", []) if isinstance(e, dict)}
+    reasons |= {str(d.get("reason", "")) for d in error.get("details", []) if isinstance(d, dict)}
+    return bool(reasons & {"accessNotConfigured", "SERVICE_DISABLED"})
 
 
 def _b64url(data: bytes) -> str:
@@ -107,7 +133,9 @@ class GdriveClient:
             },
         )
         if response.status_code != 200:
-            raise GdriveError(f"Google token exchange failed ({response.status_code})")
+            raise GdriveError(
+                f"Google token exchange failed ({response.status_code})", kind="key_rejected"
+            )
         payload = response.json()
         self._token = str(payload["access_token"])
         self._token_expiry = time.time() + float(payload.get("expires_in", 3600))
@@ -116,20 +144,60 @@ class GdriveClient:
     def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         headers = kwargs.pop("headers", {})
         headers["Authorization"] = f"Bearer {self._access_token()}"
+        if url.startswith((f"{API}/files", f"{UPLOAD_API}/files")):
+            # Every call on a file says it understands shared drives. Without
+            # this Google answers "not found" for anything that lives in one,
+            # which is where the operator's shoots are.
+            params = dict(kwargs.pop("params", None) or {})
+            params.setdefault("supportsAllDrives", "true")
+            kwargs["params"] = params
         response = self._client.request(method, url, headers=headers, **kwargs)
         if response.status_code == 404:
             raise GdriveError(
-                "Drive says that does not exist — is the folder shared with the service account?"
+                "Drive says that does not exist — is the folder shared with the service account?",
+                kind="not_found",
             )
+        if response.status_code == 403:
+            if _is_api_off(response):
+                raise GdriveError(
+                    "The Google Drive API is not turned on for the service account's project",
+                    kind="api_off",
+                )
+            raise GdriveError("Drive returned 403", kind="forbidden")
         if response.status_code >= 400:
             raise GdriveError(f"Drive returned {response.status_code}")
         return response
+
+    def check_token(self) -> None:
+        """Ask Google for a token and nothing else: is the key accepted?"""
+        self._access_token()
+
+    def list_shared_drives(self) -> list[dict[str, Any]]:
+        """The shared drives the account is a member of: id, name."""
+        drives: list[dict[str, Any]] = []
+        token: str | None = None
+        while True:
+            params: dict[str, Any] = {"pageSize": 100, "fields": "nextPageToken,drives(id,name)"}
+            if token:
+                params["pageToken"] = token
+            data = self._request("GET", f"{API}/drives", params=params).json()
+            drives.extend(data.get("drives", []))
+            token = data.get("nextPageToken")
+            if not token:
+                return drives
+
+    def list_shared_folders(self) -> list[dict[str, Any]]:
+        """Folders shared with the account one by one: id, name."""
+        return self._list(
+            f"sharedWithMe = true and trashed=false and mimeType = '{FOLDER_MIME}'",
+            "id,name",
+        )
 
     def folder_name(self, folder_id: str) -> str:
         data = self._request(
             "GET", f"{API}/files/{folder_id}", params={"fields": "id,name,mimeType"}
         ).json()
-        if data.get("mimeType") != "application/vnd.google-apps.folder":
+        if data.get("mimeType") != FOLDER_MIME:
             raise GdriveError("That link is a file, not a folder")
         return str(data["name"])
 
@@ -205,6 +273,7 @@ class GdriveClient:
                 "q": f"'{folder_id}' in parents and trashed=false and mimeType contains 'image/'",
                 "fields": "nextPageToken,files(id,name,thumbnailLink)",
                 "pageSize": page_size,
+                "includeItemsFromAllDrives": "true",
             }
             if token:
                 params["pageToken"] = token
@@ -226,6 +295,7 @@ class GdriveClient:
                 "fields": "files(id,name)",
                 "orderBy": "createdTime desc",
                 "pageSize": 1,
+                "includeItemsFromAllDrives": "true",
             },
         ).json()
         found = data.get("files", [])
@@ -268,4 +338,11 @@ class GdriveClient:
         return dict(data)
 
     def delete(self, file_id: str) -> None:
-        self._request("DELETE", f"{API}/files/{file_id}")
+        """Move a file to the trash. Not a permanent delete: in a shared
+        drive only a Manager may do that, while a Content manager, the role
+        the setup asks for, may trash. Every listing here leaves trashed
+        files out, so to FrameFound the file is gone, and the operator can
+        still get it back from Drive's trash."""
+        self._request(
+            "PATCH", f"{API}/files/{file_id}", params={"fields": "id"}, json={"trashed": True}
+        )

@@ -389,6 +389,13 @@ the account's email address exactly like sharing with a person. The account
 can only see what was shared; un-sharing revokes it instantly. The Drive
 scope never touches the rest of the Google account.
 
+Since 2026-12-19 the Security page walks through this in numbered steps,
+takes the key as a chosen file, and has **Test connection**, which says
+what the account can see or which step is missing. Adding the account
+once as a member of the shared drive makes every folder in it visible,
+so folder-by-folder sharing is not needed, and **Choose from Drive…**
+picks a folder by clicking down to it instead of pasting a link.
+
 **How it classifies.** Catalogue-first: if the shoot is already on the NAS,
 each Drive filename stem is matched to its catalogued twin (address words
 from the Drive folder name break stem collisions between shoots) and the

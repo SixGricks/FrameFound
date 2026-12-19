@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from framefound.ai import rooms as rooms_lib
@@ -119,6 +119,165 @@ async def update_gdrive_settings(
         training_folders=len(config.training_folder_ids),
     )
     return _settings_out(config)
+
+
+class GdriveTestOut(BaseModel):
+    # ok | no_key | switched_off | key_rejected | api_off | nothing_shared | failed
+    state: str
+    ok: bool
+    message: str
+    client_email: str = ""
+    shared_drives: int = 0
+    shared_folders: int = 0
+    # The first few names found, so the operator recognises what arrived.
+    names: list[str] = Field(default_factory=list)
+
+
+def _test_connection(client: gdrive_lib.GdriveClient) -> tuple[list[str], list[str]]:
+    client.check_token()
+    drives = [str(d.get("name", "")) for d in client.list_shared_drives()]
+    folders = [str(f.get("name", "")) for f in client.list_shared_folders()]
+    return drives, folders
+
+
+def _count(n: int, one: str) -> str:
+    return f"{n} {one}" if n == 1 else f"{n} {one}s"
+
+
+@router.post("/test", response_model=GdriveTestOut, dependencies=[require_admin])
+async def test_gdrive(_user: CurrentUser, db: DbDep) -> GdriveTestOut:
+    """Try the stored key against Google and say what the account can see.
+
+    Reads only: one token, the shared drives, the folders shared one by one.
+    Each way it can go wrong has its own answer, because "does not exist"
+    for all of them is what made setup a guessing game.
+    """
+    config = await load_gdrive_config(db)
+    email = config.client_email
+    if not config.service_account_sealed:
+        return GdriveTestOut(
+            state="no_key", ok=False, message="No key file is saved yet.", client_email=email
+        )
+    if not config.enabled:
+        return GdriveTestOut(
+            state="switched_off",
+            ok=False,
+            message="Google Drive is switched off here. Press Enable, then test again.",
+            client_email=email,
+        )
+    client = _client(config)
+    try:
+        drives, folders = await asyncio.to_thread(_test_connection, client)
+    except gdrive_lib.GdriveError as err:
+        if err.kind == "key_rejected":
+            message = (
+                "Google did not accept the key. It may have been deleted in Google "
+                "Cloud, or belong to a service account that was removed. Create a new "
+                "key and choose that file."
+            )
+        elif err.kind == "api_off":
+            message = (
+                "The key works, but the Google Drive API is not turned on for its "
+                "project. Turn it on (step 2), wait a minute, then test again."
+            )
+        else:
+            message = f"The key works, but Drive answered with an error: {err}"
+        state = err.kind if err.kind in ("key_rejected", "api_off") else "failed"
+        return GdriveTestOut(state=state, ok=False, message=message, client_email=email)
+    except httpx.HTTPError:
+        return GdriveTestOut(
+            state="failed",
+            ok=False,
+            message="Could not reach Google. Check this machine's internet connection.",
+            client_email=email,
+        )
+    finally:
+        client.close()
+    if not drives and not folders:
+        return GdriveTestOut(
+            state="nothing_shared",
+            ok=False,
+            message=(
+                "Connected, but nothing is shared with the account yet. Add "
+                f"{email} as a member of the shared drive (step 5). If your "
+                "organization forbids sharing outside it, a Workspace administrator "
+                "has to allow this address."
+            ),
+            client_email=email,
+        )
+    return GdriveTestOut(
+        state="ok",
+        ok=True,
+        message=(
+            f"Connected. It can see {_count(len(drives), 'shared drive')} and "
+            f"{_count(len(folders), 'folder')} shared one by one."
+        ),
+        client_email=email,
+        shared_drives=len(drives),
+        shared_folders=len(folders),
+        names=(drives + folders)[:8],
+    )
+
+
+class BrowseFolderOut(BaseModel):
+    id: str
+    name: str
+    kind: str  # drive | folder
+
+
+class BrowseOut(BaseModel):
+    folders: list[BrowseFolderOut]
+
+
+_FOLDER_ID = r"^[A-Za-z0-9_-]{5,100}$"
+
+
+def _browse(client: gdrive_lib.GdriveClient, parent: str | None) -> list[BrowseFolderOut]:
+    if parent:
+        found = [
+            BrowseFolderOut(id=str(f["id"]), name=str(f.get("name", "")), kind="folder")
+            for f in client.list_folders(parent)
+        ]
+        return sorted(found, key=lambda f: f.name.casefold())
+    drives = [
+        BrowseFolderOut(id=str(d["id"]), name=str(d.get("name", "")), kind="drive")
+        for d in client.list_shared_drives()
+    ]
+    folders = [
+        BrowseFolderOut(id=str(f["id"]), name=str(f.get("name", "")), kind="folder")
+        for f in client.list_shared_folders()
+    ]
+    return sorted(drives, key=lambda f: f.name.casefold()) + sorted(
+        folders, key=lambda f: f.name.casefold()
+    )
+
+
+@router.get("/browse", response_model=BrowseOut)
+async def browse_gdrive(
+    _user: CurrentUser,
+    db: DbDep,
+    parent: str | None = Query(default=None, pattern=_FOLDER_ID),
+) -> BrowseOut:
+    """What the account can see: with no `parent`, its shared drives and
+    the folders shared with it; with one, the folders inside it. Names only,
+    so a shoot is chosen by clicking down to it rather than pasting a link."""
+    config = await _ready_config(db)
+    client = _client(config)
+    try:
+        folders = await asyncio.to_thread(_browse, client, parent)
+    except gdrive_lib.GdriveError as err:
+        if err.kind in ("key_rejected", "api_off"):
+            raise HTTPException(
+                502,
+                "Google Drive is not connected yet. Press Test connection on the "
+                "Security page to see what is missing.",
+            ) from err
+        raise HTTPException(502, str(err)) from err
+    except httpx.HTTPError as err:
+        raise HTTPException(502, "Could not reach Google") from err
+    finally:
+        client.close()
+    return BrowseOut(folders=folders)
 
 
 class FolderIn(BaseModel):
