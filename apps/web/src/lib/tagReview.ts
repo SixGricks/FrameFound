@@ -167,3 +167,13 @@ export function whyLines(tag: {
   );
   return lines;
 }
+
+/** A tag's Answered list, for a tag with nothing waiting: its row on the
+ *  Tags page has no Review to lead there. */
+export function answeredHref(slug: string): string {
+  return `/tags/review?tag=${encodeURIComponent(slug)}&show=answered`;
+}
+
+/** Whether the Answered list may hold older rows than it shows: a page that
+ *  came back full. */
+export const ANSWERED_PAGE = 120;

@@ -99,6 +99,9 @@ function PictureReview() {
   // stay in the list once answered, so stepping back shows what was said
   // and offers Undo.
   const [answers, setAnswers] = useState<Record<string, Record<string, Answer>>>({});
+  // Answers that were not all this screen's own (see `decide`): shown, but
+  // without Undo.
+  const [settled, setSettled] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const reading = useRef(0);
@@ -117,6 +120,7 @@ function PictureReview() {
       if (ticket !== reading.current) return;
       setQueue(next);
       setAnswers({});
+      setSettled(new Set());
       setIndex(0);
     } catch (err) {
       if (ticket !== reading.current) return;
@@ -162,13 +166,32 @@ function PictureReview() {
           accept: accept.map((s) => s.tag_id),
           reject: reject.map((s) => s.tag_id),
         });
+        let said: Record<string, Answer> = {
+          ...Object.fromEntries(accept.map((s) => [s.tag_id, "yes" as Answer])),
+          ...Object.fromEntries(reject.map((s) => [s.tag_id, "no" as Answer])),
+        };
+        if (result.skipped) {
+          // Some were answered elsewhere meanwhile and the server left them
+          // alone. Show what is stored, not what was asked for, and offer no
+          // Undo on these: it would put someone else's answer back in the
+          // queue.
+          const asked = Object.keys(said);
+          const stored = await api.assetTags(picture.asset_id).catch(() => null);
+          if (stored) {
+            const now = new Map(stored.map((row) => [row.tag_id, row.source]));
+            said = Object.fromEntries(
+              asked.flatMap((tagId) => {
+                const source = now.get(tagId);
+                if (source === "suggested") return [];
+                return [[tagId, source === "rejected" || !source ? "no" : "yes"] as const];
+              }),
+            );
+          }
+          setSettled((before) => new Set([...before, ...asked.map((t) => `${picture.asset_id}:${t}`)]));
+        }
         const next = {
           ...answers,
-          [picture.asset_id]: {
-            ...answers[picture.asset_id],
-            ...Object.fromEntries(accept.map((s) => [s.tag_id, "yes" as Answer])),
-            ...Object.fromEntries(reject.map((s) => [s.tag_id, "no" as Answer])),
-          },
+          [picture.asset_id]: { ...answers[picture.asset_id], ...said },
         };
         setAnswers(next);
         setNote({ ok: true, text: savedLine(picture.filename, result) });
@@ -428,14 +451,16 @@ function PictureReview() {
                   {answer ? (
                     <span className="pictures-chip-said">
                       {answer === "yes" ? "Added" : "Refused"}{" "}
-                      <button
-                        className="btn"
-                        disabled={busy}
-                        onClick={() => undo(s)}
-                        aria-label={`Undo ${s.name}`}
-                      >
-                        Undo
-                      </button>
+                      {!settled.has(`${picture.asset_id}:${s.tag_id}`) && (
+                        <button
+                          className="btn"
+                          disabled={busy}
+                          onClick={() => undo(s)}
+                          aria-label={`Undo ${s.name}`}
+                        >
+                          Undo
+                        </button>
+                      )}
                     </span>
                   ) : (
                     <span className="pictures-chip-said">

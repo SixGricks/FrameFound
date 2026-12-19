@@ -35,7 +35,7 @@ import {
 } from "@/lib/api";
 import { relativeTime, shortDate } from "@/lib/format";
 import { picturesHref } from "@/lib/pictureReview";
-import { reviewAllLabel, reviewHref } from "@/lib/tagReview";
+import { answeredHref, reviewAllLabel, reviewHref } from "@/lib/tagReview";
 import {
   OPENING_SORT,
   ariaSort,
@@ -500,13 +500,24 @@ export default function TagsPage() {
                         </td>
                         <td>
                           <div className="tagtable-actions">
-                            {tag.pending_count > 0 && (
+                            {tag.pending_count > 0 ? (
                               <Link
                                 className="btn"
                                 style={{ padding: "4px 10px" }}
                                 href={reviewHref(tag.slug)}
                               >
                                 Review
+                              </Link>
+                            ) : (
+                              // With nothing waiting there is no Review, and
+                              // this is the only way back to a wrong No.
+                              <Link
+                                className="btn"
+                                style={{ padding: "4px 10px" }}
+                                href={answeredHref(tag.slug)}
+                                title={`What has been answered for ${tag.name}, to change an answer`}
+                              >
+                                Answered
                               </Link>
                             )}{" "}
                             <button

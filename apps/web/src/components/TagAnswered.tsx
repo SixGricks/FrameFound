@@ -11,7 +11,7 @@ import Link from "next/link";
 import LookFrame from "@/components/LookFrame";
 import MediaPreview from "@/components/MediaPreview";
 import { api, type AnsweredRow, type TagSummary } from "@/lib/api";
-import { changedLine } from "@/lib/tagReview";
+import { ANSWERED_PAGE, changedLine } from "@/lib/tagReview";
 
 type Filter = "all" | "yes" | "no";
 
@@ -30,6 +30,9 @@ export default function TagAnswered({
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const asked = useRef(0);
+  // Whether there may be older answers than are shown.
+  const [older, setOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
 
   const load = useCallback(async () => {
     const ticket = ++asked.current;
@@ -37,6 +40,7 @@ export default function TagAnswered({
       const found = await api.answeredForTag(tag.id, filter === "all" ? undefined : filter);
       if (ticket !== asked.current) return;
       setRows(found);
+      setOlder(found.length >= ANSWERED_PAGE);
       setProblem(null);
     } catch (err) {
       if (ticket !== asked.current) return;
@@ -49,6 +53,33 @@ export default function TagAnswered({
     load();
   }, [load]);
 
+  // The list comes a page at a time, latest first. Without this a tag with
+  // more answers than one page kept its older ones out of reach.
+  async function showOlder() {
+    if (!rows || loadingOlder) return;
+    const ticket = asked.current;
+    setLoadingOlder(true);
+    try {
+      const found = await api.answeredForTag(
+        tag.id,
+        filter === "all" ? undefined : filter,
+        rows.length,
+      );
+      if (ticket !== asked.current) return;
+      const have = new Set(rows.map((row) => row.asset_id));
+      setRows([...rows, ...found.filter((row) => !have.has(row.asset_id))]);
+      setOlder(found.length >= ANSWERED_PAGE);
+    } catch (err) {
+      if (ticket !== asked.current) return;
+      setNote({
+        ok: false,
+        text: `Could not read older answers: ${err instanceof Error ? err.message : "the server did not answer"}`,
+      });
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
   async function change(row: AnsweredRow, to: "waiting" | "yes" | "no") {
     setBusy(row.asset_id);
     setNote(null);
@@ -60,7 +91,14 @@ export default function TagAnswered({
           ? changedLine(row.filename, to, tag.name)
           : `${row.filename} had already been changed.`,
       });
-      await load();
+      // Changed in place, not read again: reading again would go back to
+      // the first page and lose the older answers that were being looked at.
+      const stays = to !== "waiting" && filter === "all";
+      setRows((now) =>
+        (now ?? []).flatMap((each) =>
+          each.asset_id !== row.asset_id ? [each] : stays ? [{ ...each, answer: to }] : [],
+        ),
+      );
       onChanged();
     } catch (err) {
       setNote({
@@ -175,6 +213,13 @@ export default function TagAnswered({
               </div>
             </div>
           ))}
+        </div>
+      )}
+      {rows && rows.length > 0 && older && !problem && (
+        <div style={{ marginTop: 14, textAlign: "center" }}>
+          <button type="button" className="btn" disabled={loadingOlder} onClick={showOlder}>
+            {loadingOlder ? "Reading…" : "Show older answers"}
+          </button>
         </div>
       )}
       {viewed && rows && (

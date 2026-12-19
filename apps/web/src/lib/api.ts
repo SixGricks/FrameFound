@@ -3757,8 +3757,10 @@ export const api = {
       },
     ),
   /** What has been answered for a tag, latest first. */
-  answeredForTag: (tagId: string, answer?: "yes" | "no") =>
-    request<AnsweredRow[]>(`/tags/${tagId}/answered${query({ answer })}`),
+  answeredForTag: (tagId: string, answer?: "yes" | "no", offset = 0) =>
+    request<AnsweredRow[]>(
+      `/tags/${tagId}/answered${query({ answer, offset: offset || undefined })}`,
+    ),
   /** Undo answers ("waiting"), or change them; the tag re-learns once. */
   changeTagAnswers: (tagId: string, assetIds: string[], to: "waiting" | "yes" | "no") =>
     request<{ changed: number; skipped: number }>(`/tags/${tagId}/answers`, {

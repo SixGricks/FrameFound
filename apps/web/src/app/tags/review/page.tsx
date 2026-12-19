@@ -72,7 +72,12 @@ const RELEARN_LOOK_MS = 4_000;
 
 function TagReview() {
   const router = useRouter();
-  const slug = useSearchParams().get("tag");
+  const params = useSearchParams();
+  const slug = params.get("tag");
+  // "?show=answered" opens on the Answered list: the way in for a tag with
+  // nothing waiting, from its row on the Tags page. It holds for the tag the
+  // address named; moving to another tag opens that tag's queue.
+  const showFirst = useRef(params.get("show") === "answered" ? slug : null);
 
   const [tags, setTags] = useState<TagSummary[] | null>(null);
   const [tagsProblem, setTagsProblem] = useState<string | null>(null);
@@ -149,7 +154,7 @@ function TagReview() {
     setAnswerFailed(false);
     setViewing(null);
     setWatching(null);
-    setTab("waiting");
+    setTab(openId && showFirst.current === slug ? "answered" : "waiting");
     if (!openId) return;
     api
       .pendingForTag(openId)
@@ -173,6 +178,7 @@ function TagReview() {
   const goTo = useCallback(
     (tag: TagSummary, notice = "", viewer = false) => {
       carried.current = notice || viewer ? { slug: tag.slug, notice, viewer } : null;
+      showFirst.current = null;
       router.replace(reviewHref(tag.slug), { scroll: false });
     },
     [router],
@@ -200,7 +206,11 @@ function TagReview() {
         // recorded, but this grid is not theirs.
         if (ticket !== reading.current) return;
         const done = new Set([...accept, ...reject]);
-        if (result.accepted || result.rejected) {
+        // Undo is offered only when every answer asked for was this
+        // screen's to give. Where some were answered elsewhere meanwhile the
+        // server does not say which, and undoing the whole set would put
+        // another reviewer's answers back in the queue too.
+        if ((result.accepted || result.rejected) && !result.skipped) {
           logKey.current += 1;
           const entry: Answered = {
             key: logKey.current,
@@ -215,7 +225,11 @@ function TagReview() {
         const parts = [];
         if (result.accepted) parts.push(`${result.accepted} confirmed`);
         if (result.rejected) parts.push(`${result.rejected} rejected`);
-        if (result.skipped) parts.push(`${result.skipped} already answered elsewhere`);
+        if (result.skipped) {
+          parts.push(
+            `${result.skipped} already answered elsewhere (so no Undo for this set; Answered changes one)`,
+          );
+        }
         const said = `${parts.join(", ") || "Nothing changed"}. ${open.name} is re-learning.`;
         const left = (pending ?? []).filter((row) => !done.has(row.asset_id)).length;
         const onward = left ? null : neighbour(fresh, open.id, 1);
@@ -272,10 +286,14 @@ function TagReview() {
       setTags(rows);
       setWatching(null);
       if (!now) return;
+      // `setWatching(null)` above ends this effect, and `live` with it, while
+      // the queue is still being read. Only another tag being opened makes
+      // the answer stale, and the ticket says that; guarding on `live` here
+      // threw every refreshed queue away.
       const ticket = reading.current;
       try {
         const again = await api.pendingForTag(watching.id);
-        if (!live || ticket !== reading.current) return;
+        if (ticket !== reading.current) return;
         const came = arrivals(
           shownIds.current,
           again.map((row) => row.asset_id),

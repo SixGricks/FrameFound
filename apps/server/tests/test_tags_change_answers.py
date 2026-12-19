@@ -109,3 +109,16 @@ async def test_an_unknown_tag_and_an_unknown_answer_are_refused(env: dict) -> No
     assert resp.status_code == 422
     resp = await env["client"].post(_url(tag_id), json={"asset_ids": [], "to": "no"})
     assert resp.status_code == 422
+
+
+async def test_the_answered_list_reads_further_back_a_page_at_a_time(env: dict) -> None:  # noqa: F811
+    tag_id, ids = await _answered(env, n=6)
+    url = f"/api/v1/tags/{tag_id}/answered"
+    everything = [row["asset_id"] for row in (await env["client"].get(url)).json()]
+    first = (await env["client"].get(url, params={"limit": 3})).json()
+    second = (await env["client"].get(url, params={"limit": 3, "offset": 3})).json()
+    assert [row["asset_id"] for row in first + second] == everything[:6]
+    assert not {row["asset_id"] for row in first} & {row["asset_id"] for row in second}
+    refused = (await env["client"].get(url, params={"answer": "no", "offset": 1})).json()
+    assert len(refused) == 2 and {row["answer"] for row in refused} == {"no"}
+    assert (await env["client"].get(url, params={"offset": -1})).status_code == 422
