@@ -240,6 +240,7 @@ async def plan(
                 Person.looks,
                 Person.born_on,
                 Person.eras,
+                Person.born_estimate,
             ).where(Person.name != "", Person.prototype.is_not(None))
         )
     ).all()
@@ -275,6 +276,8 @@ async def plan(
     slots: list[tuple[uuid.UUID | None, str | None]] = []
     # When each picture was taken, in seconds; nan when it is not known.
     taken_at: list[float] = []
+    # How old each face looks; nan when the age model has not read it.
+    looked: list[float] = []
     # The named person an unreviewed guess is with, if any.
     held_by: list[uuid.UUID | None] = []
     named_holders = (
@@ -298,6 +301,7 @@ async def plan(
             Face.suggestion_state,
             Frame.relative_path,
             Asset.captured_at,
+            Face.age,
         )
         .outerjoin(Frame, Frame.id == Face.frame_id)
         .outerjoin(Asset, Asset.id == Face.asset_id)
@@ -322,6 +326,7 @@ async def plan(
             s_state,
             path,
             captured,
+            looks_age,
         ) in page:
             vector = np.asarray(embedding, dtype="float32")
             if matrix.shape[1] == 0:
@@ -334,6 +339,9 @@ async def plan(
             group_of.append(None if with_named else person_id)
             held_by.append(person_id if with_named else None)
             taken_at.append(_aware(captured).timestamp() if captured is not None else math.nan)
+            looked.append(
+                float(looks_age) if looks_age is not None and looks_age >= 0 else math.nan
+            )
             frames.append(frame_id)
             boxes.append((float(box_w), float(box_h)))
             paths.append(path)
@@ -347,6 +355,7 @@ async def plan(
     matrix = matrix[:count]
     await progress("Reading faces", count, count)
     when = np.asarray(taken_at, dtype="float64")
+    looks_like = np.asarray(looked, dtype="float64")
     row_of = {face_id: i for i, face_id in enumerate(ids)}
 
     # 1. Small faces. Measured against the frame as it is on disk.
@@ -402,7 +411,7 @@ async def plan(
     # bar, when that is on and they have them; else the one mean.
     person_refs = [
         people_lib.references(prototype, threshold, looks, use_looks)
-        for _, _, prototype, threshold, looks, _, _ in named
+        for _, _, prototype, threshold, looks, _, _, _ in named
     ]
     # A face's score for a person is its likeness to their nearest look,
     # and the bar it must reach is that look's.
@@ -420,14 +429,25 @@ async def plan(
             nearest = to_looks.argmax(axis=1)
             scores[:, p] = to_looks[np.arange(count), nearest]
             bars[:, p] = np.asarray([bar for _, bar in refs], dtype="float32")[nearest]
-            born, eras = named[p][5], named[p][6]
+            born, eras = named[p][5] or named[p][7], named[p][6]
+            exact = named[p][5] is not None
             if born is None:
                 continue
             born_at = datetime(born.year, born.month, born.day, tzinfo=UTC).timestamp()
             with np.errstate(invalid="ignore"):
                 age = (when - born_at) / people_lib.YEAR.total_seconds()
-                before = age < -(people_lib.BIRTH_GRACE / people_lib.YEAR)
+                before = age < -(
+                    people_lib.BIRTH_GRACE / people_lib.YEAR if exact else people_lib.ESTIMATE_GRACE
+                )
                 child = (age >= 0) & (age < people_lib.CHILD_UNTIL) | (age < 0) & ~before
+                # The age the face looks against the age they were, where
+                # one of the two is a child's (people_lib.looks_verdict).
+                was = np.clip(age, 0, None)
+                gap = np.abs(looks_like - was)
+                room = np.maximum(people_lib.LOOKS_ROOM, people_lib.LOOKS_SHARE * was)
+                asked = (was < people_lib.CHILD_UNTIL) | (looks_like < people_lib.CHILD_UNTIL)
+                doubt = asked & (gap > room)
+                before = before | (asked & (gap > people_lib.LOOKS_NEVER * room))
             born_before[p] = before
             scores[before, p] = -1.0
             only = np.zeros(count, dtype=bool)
@@ -441,7 +461,8 @@ async def plan(
                     continue
                 scores[rows_at, p] = matrix[rows_at] @ np.asarray(reference, dtype="float32")
                 bars[rows_at, p] = lowest_bar
-            offer_only[p] = only
+            scores[before, p] = -1.0
+            offer_only[p] = only | doubt
     floors = np.maximum(people_lib.DISCOVERY_FLOOR, bars - people_lib.DISCOVERY_MARGIN)
 
     # 0. Take back what is already wrong. `came_from` is where a face let go
@@ -942,6 +963,102 @@ async def apply(
                 await _relearn(db, learner)
 
 
+AgeReader = Callable[[Path, list[tuple[float, float, float, float]]], list[float | None]]
+
+
+def _age_reader() -> AgeReader | None:
+    """The age model's reading of faces in one frame, or None when this
+    worker does not have the model."""
+    from framefound.ai.faces import FaceModelUnavailable, get_face_provider
+
+    try:
+        provider = get_face_provider()
+        if provider.ager() is None:
+            return None
+    except FaceModelUnavailable:
+        return None
+    return provider.ages
+
+
+async def fill_ages(
+    factory: async_sessionmaker[AsyncSession],
+    data_dir: Path,
+    *,
+    reader: AgeReader | None = None,
+    progress: Progress = _nothing,
+) -> int:
+    """Read how old each face looks, for the faces found before ages were
+    read (2026-12-19). Once per face: one whose frame cannot be read is
+    marked -1 and not tried again. Returns how many were read."""
+    async with factory() as db:
+        total = int(
+            (
+                await db.execute(select(func.count()).select_from(Face).where(Face.age.is_(None)))
+            ).scalar_one()
+        )
+    if total == 0:
+        return 0
+    reader = reader or await asyncio.to_thread(_age_reader)
+    if reader is None:
+        log.info("faces.ages_not_read", waiting=total)
+        return 0
+
+    def read(
+        batch: Sequence[tuple[uuid.UUID, str | None, tuple[float, float, float, float]]],
+    ) -> list[float]:
+        by_frame: dict[str, list[int]] = defaultdict(list)
+        ages: list[float] = [-1.0] * len(batch)
+        for n, (_face_id, path, _box) in enumerate(batch):
+            if path:
+                by_frame[path].append(n)
+        for path, rows_in in by_frame.items():
+            try:
+                found = reader(data_dir / path, [batch[n][2] for n in rows_in])
+            except Exception as err:
+                # The frame is gone or unreadable: marked, not retried.
+                log.debug("faces.age_frame_unreadable", path=path, error=str(err)[:120])
+                continue
+            for n, age in zip(rows_in, found, strict=True):
+                if age is not None:
+                    ages[n] = float(age)
+        return ages
+
+    done = 0
+    while True:
+        async with factory() as db:
+            page = (
+                await db.execute(
+                    select(
+                        Face.id,
+                        Frame.relative_path,
+                        Face.box_x,
+                        Face.box_y,
+                        Face.box_w,
+                        Face.box_h,
+                    )
+                    .outerjoin(Frame, Frame.id == Face.frame_id)
+                    .where(Face.age.is_(None))
+                    .order_by(Face.frame_id, Face.id)
+                    .limit(CHUNK)
+                )
+            ).all()
+            if not page:
+                break
+            batch = [(row[0], row[1], (row[2], row[3], row[4], row[5])) for row in page]
+            ages = await asyncio.to_thread(read, batch)
+            await db.execute(
+                update(Face),
+                [
+                    {"id": face_id, "age": age}
+                    for (face_id, _, _), age in zip(batch, ages, strict=True)
+                ],
+            )
+            await db.commit()
+        done += len(page)
+        await progress("Reading ages", min(done, total), total)
+    return done
+
+
 async def measures(db: AsyncSession) -> dict[str, Any]:
     """Where the People page stands: the figures a pass is judged by."""
     countable = (_reviewable(), Face.source.not_in(("rejected", SMALL)))
@@ -1157,6 +1274,7 @@ async def run(
     trigger: str = "button",
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     busy: Callable[[], Awaitable[bool]] = _busy_by_day,
+    age_reader: AgeReader | None = None,
 ) -> uuid.UUID | None:
     """One turn of the worker. Returns the run it worked on, if any.
 
@@ -1218,6 +1336,16 @@ async def run(
             await side.commit()
 
     try:
+        # Faces found before ages were read get one now, and each named
+        # person's birth year is worked out again from them.
+        if await fill_ages(factory, data_dir, reader=age_reader, progress=progress):
+            from framefound.api.v1.people import _relearn
+
+            async with factory() as db:
+                for someone in (
+                    (await db.execute(select(Person).where(Person.name != ""))).scalars().all()
+                ):
+                    await _relearn(db, someone)
         async with factory() as db:
             found = await plan(
                 db,

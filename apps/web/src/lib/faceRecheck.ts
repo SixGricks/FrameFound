@@ -73,7 +73,7 @@ export function reportLines(report: FaceRecheckReport, tense: "would" | "did"): 
   const notBorn = report.not_born ?? 0;
   if (notBorn > 0) {
     lines.push(
-      `${facesText(notBorn)} ${would ? "would be" : "were"} taken back from people who were not born when the picture was taken.`,
+      `${facesText(notBorn)} ${would ? "would be" : "were"} taken back from people who were not born yet, or were a very different age, when the picture was taken.`,
     );
   }
   const unlike = report.unlike ?? 0;

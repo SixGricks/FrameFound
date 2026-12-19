@@ -742,6 +742,10 @@ class Person(Base):
     # years a child changes fast: [{"age", "reference", "faces"}]. Null with
     # no birthday or too few dated faces (ai/people.py, `eras_for`).
     eras: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, default=None)
+    # About when they were born, worked out from how old their confirmed
+    # faces look and when those pictures were taken. Used when `born_on`
+    # was not given, with more room for error (ai/people.py, `born_from`).
+    born_estimate: Mapped[date | None] = mapped_column(Date, default=None)
     face_count: Mapped[int] = mapped_column(default=0)
     cover_face_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -813,6 +817,9 @@ class Face(Base):
     # frame is taken back by a re-check. True: the operator has said this
     # one is them all the same (a mirror, a photograph on the wall), and it
     # is left alone.
+    # How old the face looks, in years, by the age model (ai/faces.py). Null:
+    # not read yet. Under zero: tried, and the frame could not be read.
+    age: Mapped[float | None] = mapped_column(Float, default=None)
     twin_ok: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

@@ -887,6 +887,8 @@ export interface PersonSummary {
   cover: FaceRef | null;
   /** Their birthday (YYYY-MM-DD), when it has been given. */
   born_on?: string | null;
+  /** About when they were born (YYYY-MM-DD), worked out from their pictures. */
+  born_estimate?: string | null;
 }
 
 export interface PersonDetail extends PersonSummary {

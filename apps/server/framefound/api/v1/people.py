@@ -77,6 +77,8 @@ class PersonOut(BaseModel):
     cover: FaceOut | None
     # Their birthday, when the operator has given it (ai/people.py, "ages").
     born_on: date | None = None
+    # About when they were born, worked out from their pictures.
+    born_estimate: date | None = None
 
 
 class PersonDetail(PersonOut):
@@ -244,6 +246,7 @@ async def list_people(
             pending_count=counts.get((person.id, "detected"), 0),
             cover=covers.get(person.id),
             born_on=person.born_on,
+            born_estimate=person.born_estimate,
         )
         for person in people
     ]
@@ -475,6 +478,7 @@ async def get_person(
         faces=faces,
         suggestion_count=suggestions,
         born_on=person.born_on,
+        born_estimate=person.born_estimate,
         base=None if person.name else (await _covers(db, [person])).get(person.id),
         era_ages=[int(era["age"]) for era in person.eras or []],
     )
@@ -1040,15 +1044,21 @@ async def discover_more(
             )
         ),
     )
-    if person.born_on is not None:
+    born = person.born_on or person.born_estimate
+    exact = person.born_on is not None
+    if born is not None:
         # Nor a picture from before they were born.
         eligible = (
             *eligible,
             Face.asset_id.not_in(
                 select(Asset.id).where(
                     Asset.captured_at
-                    < datetime.combine(person.born_on, time.min, tzinfo=UTC)
-                    - people_lib.BIRTH_GRACE
+                    < datetime.combine(born, time.min, tzinfo=UTC)
+                    - (
+                        people_lib.BIRTH_GRACE
+                        if exact
+                        else people_lib.ESTIMATE_GRACE * people_lib.YEAR
+                    )
                 )
             ),
         )
@@ -1076,7 +1086,7 @@ async def discover_more(
         near_ids = [face_id for face_id, _ in rows]
         loose = (
             await db.execute(
-                select(Face.id, Face.embedding, Face.frame_id, Asset.captured_at)
+                select(Face.id, Face.embedding, Face.frame_id, Asset.captured_at, Face.age)
                 .outerjoin(Asset, Asset.id == Face.asset_id)
                 .where(Face.id.in_(near_ids))
             )
@@ -1084,7 +1094,7 @@ async def discover_more(
     else:  # tests / SQLite, which has no vector operators
         loose = (
             await db.execute(
-                select(Face.id, Face.embedding, Face.frame_id, Asset.captured_at)
+                select(Face.id, Face.embedding, Face.frame_id, Asset.captured_at, Face.age)
                 .outerjoin(Asset, Asset.id == Face.asset_id)
                 .where(*eligible)
             )
@@ -1094,10 +1104,12 @@ async def discover_more(
     ranked = sorted(
         (
             (sim, face_id, frame_id)
-            for face_id, vector, frame_id, taken in loose
+            for face_id, vector, frame_id, taken, looks in loose
             if (
                 sim := (
-                    best := people_lib.compare(refs, vector, person.born_on, person.eras, taken)
+                    best := people_lib.compare(
+                        refs, vector, born, person.eras, taken, looks=looks, exact=exact
+                    )
                 )[0]
             )
             >= best[1]
@@ -1397,19 +1409,27 @@ async def _relearn(db: DbDep, person: Person) -> None:
     """
     rows = (
         await db.execute(
-            select(Face.id, Face.embedding, Face.source, Asset.captured_at)
+            select(Face.id, Face.embedding, Face.source, Asset.captured_at, Face.age)
             .outerjoin(Asset, Asset.id == Face.asset_id)
             .where(Face.person_id == person.id, Face.embedding.is_not(None))
             # In a fixed order, so the same faces give the same looks.
             .order_by(Face.id)
         )
     ).all()
-    confirmed = [e for _, e, s, _ in rows if s == "confirmed" and e]
-    rejected = [e for _, e, s, _ in rows if s == "rejected" and e]
-    # With a birthday: a reference for each year of childhood there are
-    # enough confirmed, dated faces around.
+    confirmed = [e for _, e, s, _, _ in rows if s == "confirmed" and e]
+    rejected = [e for _, e, s, _, _ in rows if s == "rejected" and e]
+    # About when they were born, from how old their confirmed faces look
+    # and when each was taken. Nobody has to type a birthday.
+    person.born_estimate = (
+        people_lib.born_from([(looks, taken) for _, _, s, taken, looks in rows if s == "confirmed"])
+        if person.name
+        else None
+    )
+    born = person.born_on or person.born_estimate
+    # A reference for each year of childhood there are enough confirmed,
+    # dated faces around.
     person.eras = people_lib.eras_for(
-        person.born_on, [(e, taken) for _, e, s, taken in rows if s == "confirmed" and e]
+        born, [(e, taken) for _, e, s, taken, _ in rows if s == "confirmed" and e]
     )
 
     refused = (
@@ -1459,10 +1479,10 @@ async def _relearn(db: DbDep, person: Person) -> None:
                 # Against how they looked that year, when that is known.
                 "similarity": max(
                     0.0,
-                    people_lib.compare(refs, embedding, person.born_on, person.eras, taken)[0],
+                    people_lib.compare(refs, embedding, born, person.eras, taken)[0],
                 ),
             }
-            for face_id, embedding, source, taken in rows
+            for face_id, embedding, source, taken, _ in rows
             if source != "rejected" and embedding
         ]
         if rescored:
@@ -1722,7 +1742,15 @@ async def faces_in_asset(asset_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> 
                 # Not somebody who was not born when this was taken; a
                 # child by how they looked that year.
                 for score, bar, _sure in [
-                    people_lib.compare(refs, face.embedding, person.born_on, person.eras, taken_at)
+                    people_lib.compare(
+                        refs,
+                        face.embedding,
+                        person.born_on or person.born_estimate,
+                        person.eras,
+                        taken_at,
+                        looks=face.age,
+                        exact=person.born_on is not None,
+                    )
                 ]
             ]
             scored.sort(key=lambda found: found[0], reverse=True)

@@ -369,3 +369,72 @@ async def test_a_birthday_takes_away_suggestions_from_before_it(env: dict) -> No
 
     assert (await world.get(early)).suggested_person_id is None
     assert (await world.get(later)).suggested_person_id == stef
+
+
+# -------------------------------------------------- ages read from faces
+
+
+def test_a_birth_year_is_worked_out_from_how_old_the_faces_look() -> None:
+    aged = [(1.0 + i, datetime(2019 + i, 6, 1, tzinfo=UTC)) for i in range(5)]
+    born = people_lib.born_from([*aged, (None, datetime(2020, 1, 1, tzinfo=UTC)), (-1.0, None)])
+    assert born is not None and born.year == 2018
+    assert people_lib.born_from(aged[:4]) is None, "too few to say"
+
+
+def test_the_age_a_face_looks_must_fit_the_age_they_were() -> None:
+    assert people_lib.looks_verdict(None, 1.0) == "fits"
+    assert people_lib.looks_verdict(2.0, 1.0) == "fits"
+    assert people_lib.looks_verdict(8.0, 1.0) == "doubt"
+    assert people_lib.looks_verdict(14.0, 1.0) == "never"
+    assert people_lib.looks_verdict(3.0, 30.0) == "never"
+    assert people_lib.looks_verdict(45.0, 30.0) == "fits", "between adults it is not asked"
+
+
+async def test_a_boy_who_looks_much_older_is_not_the_toddler(env: dict) -> None:
+    """Nobody typed a birthday. The son's confirmed faces look one to five
+    from late 2018 on, so he was born about 2018; a face that looks twelve
+    in a 2019 picture is not him, however alike the vectors are."""
+    world: World = env["world"]
+    client = env["client"]
+    son = await world.person("Son", plane=0, confirmed=0)
+    for i in range(5):
+        face = await world.face(_vec(0.01 * i), person=son, source="confirmed", age=0.5 + i)
+        await _taken(world, face, datetime(2018 + i, 12, 1, tzinfo=UTC))
+    await client.post(f"/api/v1/people/{son}/confirm", json={"face_ids": [str(face)]})
+    async with world.factory() as db:
+        person = await db.get(Person, son)
+        assert person is not None and person.born_on is None
+        assert person.born_estimate is not None and person.born_estimate.year == 2018
+
+    nephew = await world.face(_vec(0.02), age=12.0)
+    await _taken(world, nephew, datetime(2019, 8, 1, tzinfo=UTC))
+    himself = await world.face(_vec(0.03), age=2.0)
+    await _taken(world, himself, datetime(2019, 8, 2, tzinfo=UTC))
+    earlier = await world.face(_vec(0.04), age=3.0)
+    await _taken(world, earlier, datetime(2012, 8, 2, tzinfo=UTC))
+
+    await world.pass_()
+
+    assert (await world.get(himself)).person_id == son
+    for other in (nephew, earlier):
+        placed = await world.get(other)
+        assert placed.person_id != son
+        assert placed.suggested_person_id is None
+
+
+async def test_faces_found_before_ages_were_read_get_one(env: dict) -> None:
+    world: World = env["world"]
+    seen = await world.face(_vec(0.0))
+    gone = await world.face(_vec(0.1), pixels=0)
+
+    def reader(path: Any, boxes: list[tuple[float, float, float, float]]) -> list[float | None]:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        return [7.0 for _ in boxes]
+
+    read = await face_recheck.fill_ages(world.factory, world.data_dir, reader=reader)
+
+    assert read == 2
+    assert (await world.get(seen)).age == 7.0
+    assert (await world.get(gone)).age == -1.0, "marked, so it is not tried for ever"
+    assert await face_recheck.fill_ages(world.factory, world.data_dir, reader=reader) == 0

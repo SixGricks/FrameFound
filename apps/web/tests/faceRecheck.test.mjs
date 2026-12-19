@@ -215,7 +215,7 @@ test("what a pass takes back is said first, and counts as a change", () => {
   assert.match(lines[0], /^3 faces would be taken back .* One person is in a picture once\.$/);
   assert.match(lines[1], /^2 faces confirmed .* would go back to that person as suggestions/);
   assert.match(lines[2], /^2 unnamed groups held more than one person: 4 faces would be taken out/);
-  assert.match(lines[3], /^1 face would be taken back from people who were not born/);
+  assert.match(lines[3], /^1 face would be taken back from people who were not born yet, or were a very different age/);
   assert.match(lines[4], /^1 unreviewed guess that no longer looks like the person would be/);
   // An automatic pass leaves confirmed faces alone, and says so.
   const left = reportLines({ ...tidy, takes_confirmed_doubles: false }, "did");
