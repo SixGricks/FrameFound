@@ -42,6 +42,10 @@ export default function PeoplePage() {
   // Counts each read of the lists, so the sections below read again too.
   const [version, setVersion] = useState(0);
   const loaded = useRef(0);
+  // Goes up each time the lists are read afresh. A "show more" answer that
+  // was asked for before that is about the old list and is dropped, or a
+  // group just named would come back as an unnamed tile.
+  const generation = useRef(0);
   const [settings, setSettings] = useState<FaceSettings | null>(null);
   const [busy, setBusy] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
@@ -55,6 +59,7 @@ export default function PeoplePage() {
       api.people({ named: false, limit: want }).catch(() => []),
       api.faceSettings().catch(() => null),
     ]);
+    generation.current += 1;
     loaded.current = groups.length;
     setNamed(withNames);
     setUnnamed(groups);
@@ -66,12 +71,14 @@ export default function PeoplePage() {
   async function showMore() {
     if (!unnamed) return;
     setLoadingMore(true);
+    const asked = generation.current;
     try {
       const next = await api.people({
         named: false,
         limit: UNNAMED_PAGE,
         offset: unnamed.length,
       });
+      if (asked !== generation.current) return;
       const joined = addPage(unnamed, next);
       loaded.current = joined.length;
       setUnnamed(joined);
