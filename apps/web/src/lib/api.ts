@@ -300,6 +300,39 @@ export interface TagSummary {
   suggest_enabled: boolean;
 }
 
+/** One tag suggested for a picture, in the review by picture. */
+export interface PictureSuggestion {
+  tag_id: string;
+  name: string;
+  slug: string;
+  confidence: number | null;
+  origin: "clip" | "claude" | "mcp" | "local";
+  at_ms: number | null;
+  model: string | null;
+  demo: boolean;
+}
+
+export interface PictureToReview {
+  asset_id: string;
+  filename: string;
+  media_type: MediaType;
+  library_id: string;
+  /** The folder inside its library; "" at the library's top. */
+  folder: string;
+  suggestions: PictureSuggestion[];
+}
+
+export interface PictureQueue {
+  pictures: PictureToReview[];
+  /** Pictures with something waiting under the filters, loaded or not. */
+  total: number;
+  /** True when `total` is a floor. */
+  more: boolean;
+  /** Waiting suggestions by who made them, whatever source is chosen. */
+  origins: Record<string, number>;
+  folders: string[];
+}
+
 export interface PendingSuggestion {
   asset_id: string;
   filename: string;
@@ -3697,6 +3730,32 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  /** Pictures with suggestions waiting, in folder order, each with every
+   *  tag suggested for it. */
+  picturesToReview: (filters: {
+    origin?: string | null;
+    library_id?: string | null;
+    folder?: string | null;
+    limit?: number;
+  }) =>
+    request<PictureQueue>(
+      `/tags/review/pictures${query({
+        origin: filters.origin || undefined,
+        library_id: filters.library_id || undefined,
+        folder: filters.folder || undefined,
+        limit: filters.limit,
+      })}`,
+    ),
+  /** Answer several tags suggested for one picture in one request. */
+  decideForPicture: (assetId: string, body: { accept: string[]; reject: string[] }) =>
+    request<{ accepted: number; rejected: number; skipped: number }>(
+      `/tags/review/pictures/${assetId}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    ),
   /** What has been answered for a tag, latest first. */
   answeredForTag: (tagId: string, answer?: "yes" | "no") =>
     request<AnsweredRow[]>(`/tags/${tagId}/answered${query({ answer })}`),

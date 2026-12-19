@@ -33,6 +33,7 @@ import {
   type TagSummary,
 } from "@/lib/api";
 import { relativeTime, shortDate } from "@/lib/format";
+import { picturesHref } from "@/lib/pictureReview";
 import { reviewAllLabel, reviewHref } from "@/lib/tagReview";
 import {
   OPENING_SORT,
@@ -323,9 +324,16 @@ export default function TagsPage() {
         {/* One press into the review, which then walks every tag that has
             something waiting. */}
         {tags && tags.some((t) => t.pending_count > 0) && (
-          <Link className="btn btn-primary" style={{ marginLeft: "auto" }} href={reviewHref()}>
-            {reviewAllLabel(tags)}
-          </Link>
+          <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
+            {/* The same queue the other way round: one picture, every tag
+                suggested for it. */}
+            <Link className="btn" href={picturesHref()}>
+              Review by picture
+            </Link>
+            <Link className="btn btn-primary" href={reviewHref()}>
+              {reviewAllLabel(tags)}
+            </Link>
+          </span>
         )}
       </div>
 
@@ -367,6 +375,11 @@ export default function TagsPage() {
                 </p>
               )}
             </div>
+            {review.pending_from_claude > 0 && (
+              <Link className="btn" href={picturesHref({ origin: "claude" })}>
+                Review Claude&apos;s suggestions ({review.pending_from_claude})
+              </Link>
+            )}
             {review.configured && (
               <button
                 className="btn btn-primary"
@@ -398,7 +411,12 @@ export default function TagsPage() {
                 {local.mode === "demo" && " In this demonstration they are made up."}
               </p>
             </div>
-            {/* In a new tab while a queue is open, as the table's links are. */}
+            {/* Straight to what it said, which the card used not to offer. */}
+            {local.pending_suggestions > 0 && (
+              <Link className="btn btn-primary" href={picturesHref({ origin: "local" })}>
+                Review its suggestions
+              </Link>
+            )}
             <Link className="btn" href="/browse?view=folders">
               Browse › Folders
             </Link>
