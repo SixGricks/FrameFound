@@ -932,9 +932,11 @@ Migration **0046**, which only adds a table and two columns.
   matching. Naming it from its photograph still works.
 
 **Still to build in Phase 3:** see the two entries above this one.
+
 ### 2026-12-16 — Planned: a friendlier Google Drive connection
 
-Plan only; nothing is built. Asked for by the operator: "review how Google
+Item 1 is built (2026-12-19, above), including the shared-drive flag;
+items 2 and 3 are not. Asked for by the operator: "review how Google
 Drive is connected and see if there is a more user friendly option." The
 review, the six options compared and the sources are in
 [google-drive-connection.md](google-drive-connection.md). Proposed for
@@ -1009,6 +1011,32 @@ each small enough to stop after:
 
 Not planned: Adobe's cloud InDesign APIs (enterprise only, files leave
 the network), InDesign Server, IDML written by the server, CEP.
+### 2026-12-16 — Researched: a local model for the chat panel, with Claude when needed
+
+Research and a recommendation only; nothing is built or measured. Asked
+for by the operator: "consider if a local AI model could run the chat and
+only call for Claude when necessary." The report is
+[local-chat.md](local-chat.md). Proposed for **after Phase 3**, as its own
+small phase.
+
+- **Finding:** a local model can take the look-up questions (one or two
+  read-only tool calls); the long jobs (cuts, selects, judging pictures,
+  bulk tag decisions) stay with Claude. No automatic test for "necessary"
+  is reliable, so hand-over is by fixed rules and a button, and asks
+  before anything is sent.
+- **The aim is to save money** (the operator, 2026-12-16), so the cheap
+  Claude comes first and a local model only if it would still pay.
+- **Now, no code:** note the month's `chat` spend, then set the chat
+  model to Haiku 5.5 (already offered; one fortieth of Opus 5.5 to read).
+- **1. Keep the budget true on Haiku.** *Small. One pull request.*
+  `ai/spend.py` learns Haiku 5.5's dearer rate above 100,000 tokens.
+- **2. Opus only when needed.** *Small to medium. One pull request, only
+  if Haiku falls short.* Anthropic's advisor tool, or an "Ask Opus"
+  button.
+- **3. Look at the ledger again; a local model only if it would pay.**
+  Measure Gemma 4 12B and gpt-oss-20b on stored questions first (*small*),
+  then a local conversation with "Hand to Claude" (*medium to large, an
+  ADR first*). Automatic hand-over by rule last, on figures.
 
 ### 2026-12-14 — Planned: faces that learn from naming and merging, a re-check pass, and merge suggestions
 
