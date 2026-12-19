@@ -22,6 +22,12 @@
 // the face was seen. The viewer steps through the grid, answers the face on
 // screen, or adds it to the selection; nothing selected is lost by looking.
 //
+// A group without a name has a base face, shown at the top: the others are
+// ranked against it, and Yes and No are answers about it ("the same person
+// as this face?"). No takes a face out of the group and groups it by who it
+// is. With no base on show, a group holding six people gave no way to tell
+// who "the same person" was (2026-12-19).
+//
 // The answer buttons are pinned to the foot of the screen while anything is
 // selected (and Y / N / Esc work), as on Tags. They used to sit above their
 // grid: after "down to here" two hundred faces into a queue they were several
@@ -42,6 +48,7 @@ import { typingInto } from "@/lib/keys";
 import { count as countOf } from "@/lib/storage";
 import { api, type FaceRef, type PersonDetail, type PersonMergeRecord } from "@/lib/api";
 import { mergeRecordText, undoneText } from "@/lib/mergeSuggestions";
+import { takenOutText } from "@/lib/peoplePage";
 
 // The id-taking endpoints accept at most this many per call.
 const ID_BATCH = 500;
@@ -85,6 +92,7 @@ export default function PersonPage() {
   const renameButton = useRef<HTMLButtonElement>(null);
   const wasRenaming = useRef(false);
   const [draft, setDraft] = useState("");
+  const [born, setBorn] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // The face whose picture is open in the viewer. Each face says whether it
@@ -117,6 +125,7 @@ export default function PersonPage() {
         };
         setPerson(data);
         setDraft(data.named ? data.name : "");
+        setBorn(data.born_on ?? "");
         setSuggested(found);
         // Only the faces that have gone leave a selection. Every save used
         // to empty both — one Yes in "Found elsewhere" threw away a line
@@ -142,6 +151,8 @@ export default function PersonPage() {
     load();
   }, [load]);
 
+  const unnamed = person !== null && !person.named;
+  const base = unnamed ? (person?.base ?? null) : null;
   const pending = person?.faces.filter((f) => f.source === "detected") ?? [];
   const confirmed = person?.faces.filter((f) => f.source === "confirmed") ?? [];
   const lists: Record<Which, FaceRef[]> = { pending, found: suggested, confirmed };
@@ -228,10 +239,27 @@ export default function PersonPage() {
   function judge(verdict: "confirm" | "reject") {
     if (!selected.size) return;
     const ids = [...selected];
+    if (verdict === "reject" && unnamed && ids.length >= (person?.faces.length ?? 0)) {
+      // Every face is leaving: the group goes with them, and this page with it.
+      setBusy(true);
+      return inBatches(ids, (batch) => api.rejectFaces(personId, batch))
+        .then(() => router.push("/people"))
+        .catch((err) => {
+          setError(err instanceof Error ? err.message : "Could not save that");
+          setBusy(false);
+        });
+    }
     return act(async () => {
       if (verdict === "reject") {
-        await inBatches(ids, (batch) => api.rejectFaces(personId, batch));
-        return `${ids.length} set aside.`;
+        let groups = 0;
+        let alone = 0;
+        await inBatches(ids, async (batch) => {
+          const done = await api.rejectFaces(personId, batch);
+          groups += done.new_groups ?? 0;
+          alone += done.alone ?? 0;
+        });
+        if (!unnamed) return `${ids.length} set aside.`;
+        return takenOutText(ids.length, groups, alone);
       }
       // Prefer the threshold form when the selection is a clean prefix and
       // there is more queue than the page is showing.
@@ -275,6 +303,33 @@ export default function PersonPage() {
             `${Math.round(threshold * 100)}% similar.`
         : `Nothing new above ${Math.round(threshold * 100)}% among ${pool} unnamed ` +
             `faces. Confirming more sharpens the match — try again after.`;
+    });
+  }
+
+  function makeBase(faceId: string) {
+    return act(async () => {
+      await api.setGroupBase(personId, faceId);
+      clear("pending");
+      return "The group is now compared to that face. The faces most like it come first.";
+    });
+  }
+
+  function splitByPerson() {
+    return act(async () => {
+      const done = await api.splitGroup(personId);
+      if (!done.moved) {
+        return "It could not tell more than one person apart here. Pick the faces that are somebody else and say No.";
+      }
+      return `Found ${done.people} people in this group. ${takenOutText(done.moved, done.new_groups, done.alone)}`;
+    });
+  }
+
+  function saveBorn(value: string) {
+    return act(async () => {
+      await api.setBorn(personId, value || null);
+      return value
+        ? "Saved. No picture from before that day will be given to them, and while they are a child a face is compared to how they looked around the picture's date. The next re-check takes back guesses the date rules out."
+        : "Birthday removed.";
     });
   }
 
@@ -382,6 +437,7 @@ export default function PersonPage() {
         } else {
           await api.rejectSuggestions(personId, [id]);
         }
+        if (which === "pending" && !yes && unnamed) return "1 taken out of this group.";
         if (which === "pending") return yes ? "1 confirmed." : "1 set aside.";
         return yes ? `1 added to ${person?.name}.` : "1 ruled out — it stays wherever it was.";
       },
@@ -582,7 +638,7 @@ export default function PersonPage() {
           onClick={() => (which === "pending" ? judge("confirm") : judgeSuggestions("accept"))}
           title={hasKeys ? "Y" : undefined}
         >
-          {which === "pending" ? `Yes, this is ${them}` : `Yes, add to ${them}`}
+          {unnamed ? "Yes, same person" : which === "pending" ? `Yes, this is ${them}` : `Yes, add to ${them}`}
         </button>
         <button
           className="btn"
@@ -590,11 +646,21 @@ export default function PersonPage() {
           onClick={() => (which === "pending" ? judge("reject") : judgeSuggestions("reject"))}
           title={hasKeys ? "N" : undefined}
         >
-          No, not them
+          {unnamed ? "No, somebody else" : "No, not them"}
         </button>
         <button className="btn" onClick={() => clear(which)} title={hasKeys ? "Esc" : undefined}>
           Clear
         </button>
+        {unnamed && which === "pending" && count === 1 && (
+          <button
+            className="btn"
+            disabled={busy || selected.has(base?.face_id ?? "")}
+            onClick={() => makeBase([...selected][0] ?? "")}
+            title="Rank the group against this face in place of the one at the top"
+          >
+            Compare the group to this face
+          </button>
+        )}
         {hasKeys && (
           <span className="faint pointer-hint" style={{ fontSize: "0.76rem" }}>
             Y / N answer these · Esc clears
@@ -694,6 +760,32 @@ export default function PersonPage() {
             {person?.named ? "Rename" : "Name them"}
           </button>
         )}
+        {unnamed && pending.length > 1 && (
+          <button
+            className="btn"
+            disabled={busy}
+            onClick={splitByPerson}
+            title="Take this group apart: the person the base face belongs to stays, each other person becomes a group of their own"
+          >
+            Split by person
+          </button>
+        )}
+        {person?.named && (
+          <label className="field" data-layout="row" style={{ margin: 0 }}>
+            <span className="faint">Born</span>
+            <input
+              type="date"
+              value={born}
+              max={new Date().toISOString().slice(0, 10)}
+              disabled={busy}
+              onChange={(e) => setBorn(e.target.value)}
+              onBlur={() => {
+                if (born !== (person.born_on ?? "")) saveBorn(born);
+              }}
+              title="Their birthday. Pictures from before it are never given to them, and a child is matched by how they looked around each picture's date."
+            />
+          </label>
+        )}
         {person?.named && (
           <button
             className="btn"
@@ -739,6 +831,21 @@ export default function PersonPage() {
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {base && (
+        <div className="card" style={{ marginBottom: 16, display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
+          <FaceCrop face={base} size={132} />
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <strong>This group is built around this face</strong>
+            <p className="faint" style={{ margin: "4px 0 0", fontSize: "0.86rem" }}>
+              Every face below is compared to it, the most alike first. Yes means the same
+              person as this face. No takes a face out of the group and puts it with whoever
+              it is. If this is the wrong face to go by, select the right one and choose
+              &ldquo;Compare the group to this face&rdquo;.
+            </p>
+          </div>
         </div>
       )}
 
@@ -852,7 +959,7 @@ export default function PersonPage() {
               ? (person?.name ?? undefined)
               : person?.named
                 ? `Is this ${person.name}?`
-                : "Is this the same person?"
+                : "Is this the same person as the group's face?"
           }
           detail={
             [
@@ -879,8 +986,14 @@ export default function PersonPage() {
           onNext={viewAt < viewList.length - 1 ? () => step(1) : undefined}
           onYes={answering ? () => answerViewed(true) : undefined}
           onNo={answering ? () => answerViewed(false) : undefined}
-          yesLabel={answering === "found" ? `Yes, add to ${them}` : `Yes, this is ${them}`}
-          noLabel="No, not them"
+          yesLabel={
+            unnamed
+              ? "Yes, same person"
+              : answering === "found"
+                ? `Yes, add to ${them}`
+                : `Yes, this is ${them}`
+          }
+          noLabel={unnamed ? "No, somebody else" : "No, not them"}
           onSelect={answering ? () => choose(answering, viewAt, false) : undefined}
           selected={
             answering !== null &&
@@ -894,6 +1007,12 @@ export default function PersonPage() {
             <FaceCrop face={viewed} size={44} />
             <span>this face</span>
           </span>
+          {base && viewing.list === "pending" && base.face_id !== viewed.face_id && (
+            <span className="preview-face">
+              <FaceCrop face={base} size={44} />
+              <span>the group&apos;s face</span>
+            </span>
+          )}
         </MediaPreview>
       )}
     </Shell>

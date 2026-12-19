@@ -47,3 +47,24 @@ export function mayHaveMore(shown: number, total: number | null, lastPage: numbe
 export function pairsShown<T>(pairs: T[], all: boolean): T[] {
   return all ? pairs : pairs.slice(0, PAIRS_FIRST);
 }
+
+/** What happened to faces taken out of an unnamed group. */
+export function takenOutText(taken: number, newGroups: number, alone: number): string {
+  const faces = (n: number) => (n === 1 ? "1 face" : `${n.toLocaleString("en-US")} faces`);
+  const parts = [`${faces(taken)} taken out of this group.`];
+  if (newGroups > 0) {
+    parts.push(
+      newGroups === 1
+        ? "The ones that are alike are a new group of their own."
+        : `The ones that are alike were sorted into ${newGroups} new groups.`,
+    );
+  }
+  if (alone > 0) {
+    parts.push(
+      alone === 1
+        ? "1 matches nobody else yet and waits for the next re-check."
+        : `${alone.toLocaleString("en-US")} match nobody else yet and wait for the next re-check.`,
+    );
+  }
+  return parts.join(" ");
+}

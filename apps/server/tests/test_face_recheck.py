@@ -257,12 +257,15 @@ async def test_between_the_floor_and_the_bar_is_a_suggestion_that_does_not_move(
 ) -> None:
     world: World = env["world"]
     stef = await world.person("Stef Grick", plane=0)
-    group = await world.person("", plane=5)
+    # A group of one person: two faces that are alike. (A group holding two
+    # different people is taken apart by the pass; test_face_tidy.py.)
+    group = await world.person("", plane=5, confirmed=0)
     near = await world.face(_vec(NEAR), person=group)
+    beside = await world.face(_vec(NEAR + 0.005), person=group)
 
     found = await world.pass_()
 
-    assert [(f, p) for f, p, _ in found.suggestions] == [(near, stef)]
+    assert {(f, p) for f, p, _ in found.suggestions} == {(near, stef), (beside, stef)}
     assert not found.joins
     face = await world.get(near)
     assert face.person_id == group, "still in its own group"

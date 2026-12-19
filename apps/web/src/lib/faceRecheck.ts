@@ -28,6 +28,9 @@ export function reportChangesAnything(report: FaceRecheckReport): boolean {
       report.suggestions +
       report.faces_into_groups +
       report.faces_into_new_groups +
+      (report.let_go ?? 0) +
+      (report.stranded ?? 0) +
+      (report.takes_confirmed_doubles ? (report.confirmed_doubles ?? 0) : 0) +
       (report.sets_small_aside ? report.small : 0) >
     0
   );
@@ -37,6 +40,58 @@ export function reportChangesAnything(report: FaceRecheckReport): boolean {
 export function reportLines(report: FaceRecheckReport, tense: "would" | "did"): string[] {
   const would = tense === "would";
   const lines: string[] = [];
+  // What is taken back comes first: it is done first, and the lines after
+  // it say where those faces went.
+  const doubles = report.doubles ?? 0;
+  if (doubles > 0) {
+    lines.push(
+      `${facesText(doubles)} ${would ? "would be" : "were"} taken back from a person or group that already has a face in the same picture. One person is in a picture once.`,
+    );
+  }
+  const confirmedDoubles = report.confirmed_doubles ?? 0;
+  if (confirmedDoubles > 0) {
+    lines.push(
+      report.takes_confirmed_doubles
+        ? `${facesText(confirmedDoubles)} confirmed for somebody who is already in the same picture ${
+            would ? "would go" : "went"
+          } back to that person as ${
+            confirmedDoubles === 1 ? "a suggestion" : "suggestions"
+          }. Say yes there if it is them too, in a mirror for instance.`
+        : `${facesText(confirmedDoubles)} confirmed for somebody who is already in the same picture ${
+            would ? "would be" : "were"
+          } left. Press Re-check faces to have them asked about again.`,
+    );
+  }
+  const groupsSplit = report.groups_split ?? 0;
+  if (groupsSplit > 0) {
+    lines.push(
+      `${many(groupsSplit, "unnamed group", "unnamed groups")} held more than one person: ${facesText(
+        report.split_off ?? 0,
+      )} ${would ? "would be" : "were"} taken out and grouped by who they are.`,
+    );
+  }
+  const notBorn = report.not_born ?? 0;
+  if (notBorn > 0) {
+    lines.push(
+      `${facesText(notBorn)} ${would ? "would be" : "were"} taken back from people who were not born when the picture was taken.`,
+    );
+  }
+  const unlike = report.unlike ?? 0;
+  if (unlike > 0) {
+    lines.push(
+      `${many(unlike, "unreviewed guess", "unreviewed guesses")} that no longer ${
+        unlike === 1 ? "looks" : "look"
+      } like the person ${would ? "would be" : "were"} taken back.`,
+    );
+  }
+  const stranded = report.stranded ?? 0;
+  if (stranded > 0) {
+    lines.push(
+      `${facesText(stranded)} you refused for an unnamed group ${
+        would ? "would be" : "were"
+      } let out of it, to be grouped as whoever they are.`,
+    );
+  }
   if (report.joins > 0) {
     lines.push(
       `${facesText(report.joins)} ${would ? "would join" : "joined"} a named person as ${

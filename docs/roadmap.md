@@ -3,6 +3,20 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-19 — Built: People, mixed groups, one face a picture, birthdays
+
+Asked for by the operator on 2026-12-19: unnamed groups held several
+people with no way to tell who a group was about, children were mixed up
+with each other and with a cousin years older, and two faces in one
+picture were given to one person. Built: a base face for every unnamed
+group, "No" that takes a face out and groups it, "Split by person", a
+re-check that takes back doubles, stale guesses and mixed groups before it
+places anything, and a birthday per person that rules out pictures from
+before it and compares a child to how they looked that year. Details in
+the changelog. Not built: estimating age from the face itself (needs a
+second model and a pass over every face); it would let "the boy beside a
+two-year-old is about two" count, which dates alone cannot say.
+
 ### 2026-12-19 — QA: a system pass, with findings sorted for later phases
 
 The operator asked for "a system qa test noting errors for future

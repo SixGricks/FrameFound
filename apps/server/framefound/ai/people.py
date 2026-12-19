@@ -17,6 +17,7 @@ The differences from tagging are what matter here:
 """
 
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 
 # Cosine similarity between ArcFace embeddings of the same person typically
 # lands above 0.5; different people below 0.3. 0.42 sits in the gap, chosen
@@ -278,3 +279,107 @@ def nearest_look(
     if not refs or not vector:
         return 0.0, DEFAULT_THRESHOLD
     return max((similarity(ref, vector), bar) for ref, bar in refs)
+
+
+# ---------------------------------------------------------------- ages
+#
+# A face vector does not know how old anybody is. Two cousins photographed at
+# the same age can sit closer together than one child at two and at eight,
+# so with one reference per person a nephew at seven is given to a son who
+# was one that year (operator, 2026-12-19). The picture's date and the
+# person's birthday say what the vector cannot:
+#
+# - A picture taken before somebody was born is not them.
+# - A child is compared to their own confirmed faces from about that age
+#   (an "era"), not to every age at once.
+# - A child at an age nobody has confirmed them at yet is only offered,
+#   never joined: there is nothing of that age to go by.
+#
+# Only for people the operator has given a birthday, and only for pictures
+# that have a date.
+
+# Under this age a face changes fast enough to need its own reference.
+CHILD_UNTIL = 14
+# An era needs this many confirmed faces, the rule a look has.
+MIN_ERA_FACES = MIN_LOOK_FACES
+# A clock set a few hours wrong, or a zone, must not rule out the day itself.
+BIRTH_GRACE = timedelta(days=1)
+YEAR = timedelta(days=365.25)
+
+
+def _born_moment(born: date) -> datetime:
+    return datetime(born.year, born.month, born.day, tzinfo=UTC)
+
+
+def age_at(born: date | None, taken: datetime | None) -> float | None:
+    """How old somebody was when a picture was taken, in years. Under zero:
+    not born yet. None when either date is not known."""
+    if born is None or taken is None:
+        return None
+    moment = taken if taken.tzinfo is not None else taken.replace(tzinfo=UTC)
+    return (moment - _born_moment(born)) / YEAR
+
+
+def not_born(age: float | None) -> bool:
+    return age is not None and age < -(BIRTH_GRACE / YEAR)
+
+
+def era_span(age: int) -> float:
+    """How many years either side of an age still look like it."""
+    return 1.0 if age < 6 else 2.0
+
+
+def eras_for(
+    born: date | None, dated: list[tuple[list[float], datetime | None]]
+) -> list[dict[str, object]] | None:
+    """A reference for each year of childhood the person has enough
+    confirmed, dated faces around. None without a birthday or without any."""
+    if born is None:
+        return None
+    aged = [
+        (embedding, age)
+        for embedding, taken in dated
+        if embedding and (age := age_at(born, taken)) is not None and not not_born(age)
+    ]
+    eras: list[dict[str, object]] = []
+    for year in range(CHILD_UNTIL):
+        near = [e for e, age in aged if abs(age - (year + 0.5)) <= era_span(year) + 0.5]
+        if len(near) >= MIN_ERA_FACES:
+            eras.append({"age": year, "reference": _unit_mean(near), "faces": len(near)})
+    return eras or None
+
+
+def era_reference(eras: list[dict[str, object]] | None, age: float) -> list[float] | None:
+    for era in eras or []:
+        if int(era["age"]) == int(age):  # type: ignore[call-overload]
+            reference: list[float] = list(era["reference"])  # type: ignore[call-overload]
+            return reference
+    return None
+
+
+def compare(
+    refs: list[tuple[list[float], float]],
+    vector: list[float] | None,
+    born: date | None = None,
+    eras: list[dict[str, object]] | None = None,
+    taken: datetime | None = None,
+) -> tuple[float, float, bool]:
+    """How like a person a face is, the bar it must reach, and whether a
+    match may be believed without review.
+
+    (-1, bar, False) for a picture from before they were born. A child with
+    an era for that age is scored against it alone. A child without one is
+    scored as anybody is, but may only be offered.
+    """
+    score, bar = nearest_look(refs, vector)
+    age = age_at(born, taken)
+    if age is None or not refs or not vector:
+        return score, bar, True
+    if not_born(age):
+        return -1.0, bar, False
+    if age >= CHILD_UNTIL:
+        return score, bar, True
+    reference = era_reference(eras, max(age, 0.0))
+    if reference is None:
+        return score, bar, False
+    return similarity(reference, vector), min(b for _, b in refs), True

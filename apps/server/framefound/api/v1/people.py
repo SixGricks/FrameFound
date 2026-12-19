@@ -18,6 +18,7 @@ import io
 import re
 import uuid
 from collections.abc import Sequence
+from datetime import UTC, date, datetime, time
 from typing import Any, cast
 
 import structlog
@@ -26,7 +27,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 
-from framefound.ai import face_recheck, merge_suggestions
+from framefound.ai import face_groups, face_recheck, merge_suggestions
 from framefound.ai import people as people_lib
 from framefound.auth.deps import CurrentUser, DbDep, SettingsDep, require_admin
 from framefound.db.models import Asset, Face, Frame, Person, PersonMerge, catalogued
@@ -74,10 +75,17 @@ class PersonOut(BaseModel):
     confirmed_count: int
     pending_count: int
     cover: FaceOut | None
+    # Their birthday, when the operator has given it (ai/people.py, "ages").
+    born_on: date | None = None
 
 
 class PersonDetail(PersonOut):
     faces: list[FaceOut]
+    # An unnamed group only: the face the others are compared to. "Yes" and
+    # "No" on the group's page are answers about this face.
+    base: FaceOut | None = None
+    # Childhood years this person has a reference of their own for.
+    era_ages: list[int] = []
     # Faces a catalogue-wide sweep has offered but nobody has judged yet.
     suggestion_count: int = 0
 
@@ -235,6 +243,7 @@ async def list_people(
             confirmed_count=counts.get((person.id, "confirmed"), 0),
             pending_count=counts.get((person.id, "detected"), 0),
             cover=covers.get(person.id),
+            born_on=person.born_on,
         )
         for person in people
     ]
@@ -400,6 +409,10 @@ async def get_person(
     person = await db.get(Person, person_id)
     if person is None:
         raise HTTPException(status_code=404, detail="No such person")
+    if not person.name:
+        # An unnamed group is ranked against one face of its own. Worked out
+        # here when the group has changed since it was last looked at.
+        await _score_group(db, person)
 
     stmt = (
         _faces()
@@ -461,6 +474,324 @@ async def get_person(
         cover=faces[0] if faces else None,
         faces=faces,
         suggestion_count=suggestions,
+        born_on=person.born_on,
+        base=None if person.name else (await _covers(db, [person])).get(person.id),
+        era_ages=[int(era["age"]) for era in person.eras or []],
+    )
+
+
+async def _score_group(db: DbDep, person: Person, *, again: bool = False) -> None:
+    """Rank an unnamed group's faces against its base face.
+
+    A group's mean is a blend of whoever is in it, and "is this the same
+    person?" has no answer when the reader cannot see who "the same" is
+    (operator, 2026-12-19). So the group has a base: one real face, the
+    cover, the one most like the rest unless the operator picked another.
+    Every other face is scored against it, which puts the base's own person
+    at the top of the page and everybody else at the bottom.
+
+    Does nothing when the scores are already there, unless `again`.
+    """
+    import numpy as np
+
+    rows = (
+        await db.execute(
+            select(Face.id, Face.embedding, Face.similarity)
+            .where(
+                Face.person_id == person.id,
+                Face.source == "detected",
+                Face.embedding.is_not(None),
+                _reviewable(),
+            )
+            .order_by(Face.id)
+        )
+    ).all()
+    if not rows:
+        return
+    ids = [face_id for face_id, _, _ in rows]
+    matrix = np.asarray([embedding for _, embedding, _ in rows], dtype="float32")
+    # The base stays the base once the operator has said yes to it: it is
+    # then confirmed and no longer among the faces being asked about.
+    base_vector = None
+    if person.cover_face_id in ids:
+        base_vector = matrix[ids.index(person.cover_face_id)]
+    elif person.cover_face_id is not None:
+        kept = (
+            await db.execute(
+                select(Face.embedding).where(
+                    Face.id == person.cover_face_id,
+                    Face.person_id == person.id,
+                    Face.source == "confirmed",
+                    Face.embedding.is_not(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if kept is not None:
+            base_vector = np.asarray(kept, dtype="float32")
+    if base_vector is not None and not again and all(s is not None for _, _, s in rows):
+        return
+    if base_vector is None:
+        chosen = face_groups.base_index(matrix)
+        person.cover_face_id = ids[chosen]
+        base_vector = matrix[chosen]
+    scores = matrix @ base_vector
+    await db.execute(
+        update(Face),
+        [
+            {"id": face_id, "similarity": round(float(score), 4)}
+            for face_id, score in zip(ids, scores, strict=True)
+        ],
+    )
+    await db.commit()
+
+
+class BaseRequest(BaseModel):
+    face_id: uuid.UUID
+
+
+@router.put("/{person_id}/base", status_code=200)
+async def set_base(
+    person_id: uuid.UUID, body: BaseRequest, _user: CurrentUser, db: DbDep
+) -> dict[str, str]:
+    """Compare an unnamed group to another of its faces.
+
+    The way out of a group whose base is the wrong person: pick a face of
+    the person the group should be, and the page is ranked against it.
+    """
+    person = await db.get(Person, person_id)
+    if person is None:
+        raise HTTPException(status_code=404, detail="No such person")
+    face = await db.get(Face, body.face_id)
+    if face is None or face.person_id != person_id or face.source == "rejected":
+        raise HTTPException(status_code=400, detail="That face is not in this group")
+    person.cover_face_id = face.id
+    await db.commit()
+    if not person.name:
+        await _score_group(db, person, again=True)
+    return {"base": str(face.id)}
+
+
+class SplitOut(BaseModel):
+    # People found in the group, this one included.
+    people: int
+    # Faces that left, and the new groups they made.
+    moved: int
+    new_groups: int
+    # Faces that left and match nobody else that left: on their own.
+    alone: int
+
+
+async def _regroup(db: DbDep, face_ids: Sequence[uuid.UUID]) -> tuple[int, int]:
+    """Group faces that have just been let go among themselves: a new
+    unnamed group for each person among them. Returns (new groups, faces
+    left on their own). The next re-check places the ones on their own."""
+    import numpy as np
+
+    rows = (
+        await db.execute(
+            select(Face.id, Face.embedding, Face.frame_id)
+            .where(Face.id.in_(face_ids), Face.person_id.is_(None), Face.embedding.is_not(None))
+            .order_by(Face.id)
+        )
+    ).all()
+    if len(rows) < people_lib.MIN_CLUSTER_SIZE:
+        return 0, len(rows)
+    matrix = np.asarray([embedding for _, embedding, _ in rows], dtype="float32")
+    parts, _alone = face_groups.split(matrix)
+    made = 0
+    grouped = 0
+    for part in parts:
+        # One person, once a picture: the first face from a frame stays.
+        frames: set[uuid.UUID] = set()
+        members = []
+        for k in part:
+            if rows[k][2] not in frames:
+                frames.add(rows[k][2])
+                members.append(k)
+        if len(members) < people_lib.MIN_CLUSTER_SIZE:
+            continue
+        mean = matrix[members].mean(axis=0)
+        norm = float(np.linalg.norm(mean))
+        group = Person(
+            name="",
+            slug="",
+            threshold=people_lib.DEFAULT_THRESHOLD,
+            face_count=0,
+            prototype=[float(v) for v in (mean / norm if norm > 0 else mean)],
+            cover_face_id=rows[members[face_groups.base_index(matrix[members])]][0],
+        )
+        db.add(group)
+        await db.flush()
+        await db.execute(
+            update(Face)
+            .where(Face.id.in_([rows[k][0] for k in members]), Face.person_id.is_(None))
+            .values(person_id=group.id, similarity=None)
+        )
+        made += 1
+        grouped += len(members)
+    await db.commit()
+    return made, len(rows) - grouped
+
+
+async def _refresh_group(db: DbDep, person: Person) -> None:
+    """An unnamed group after faces left it: its reference again, or gone
+    when nothing is left in it."""
+    import numpy as np
+
+    rows = (
+        await db.execute(
+            select(Face.id, Face.embedding, Face.source).where(Face.person_id == person.id)
+        )
+    ).all()
+    if not rows:
+        await merge_suggestions.drop_for(db, person.id)
+        await db.delete(person)
+        await db.commit()
+        return
+    held = [e for _, e, source in rows if source != "rejected" and e is not None]
+    if held:
+        mean = np.asarray(held, dtype="float32").mean(axis=0)
+        norm = float(np.linalg.norm(mean))
+        person.prototype = [float(v) for v in (mean / norm if norm > 0 else mean)]
+    await db.commit()
+    await _score_group(db, person, again=True)
+
+
+async def _take_out(db: DbDep, person: Person, face_ids: Sequence[uuid.UUID]) -> int:
+    """Take faces out of an unnamed group and remember that they are not
+    it, so no pass puts them back: the refusal goes in the face's one
+    suggestion slot, where a named person's refusals are kept too, and is
+    left out when the slot holds somebody else's suggestion."""
+    result = await db.execute(
+        update(Face)
+        .where(Face.id.in_(face_ids), Face.person_id == person.id, Face.source != "confirmed")
+        .values(person_id=None, source="detected", similarity=None)
+    )
+    await db.execute(
+        update(Face)
+        .where(
+            Face.id.in_(face_ids),
+            Face.person_id.is_(None),
+            or_(Face.suggested_person_id.is_(None), Face.suggested_person_id == person.id),
+        )
+        .values(
+            suggested_person_id=person.id, suggested_similarity=None, suggestion_state="rejected"
+        )
+    )
+    if person.cover_face_id in face_ids:
+        person.cover_face_id = None
+    await db.commit()
+    return _rows(result)
+
+
+@router.post("/{person_id}/split", response_model=SplitOut, dependencies=[require_admin])
+async def split_group(person_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> SplitOut:
+    """Take an unnamed group apart by person.
+
+    The person the base face belongs to keeps this group. Each other person
+    found becomes a group of their own, and a face that goes with nobody is
+    left on its own for the next re-check to place.
+    """
+    import numpy as np
+
+    person = await db.get(Person, person_id)
+    if person is None:
+        raise HTTPException(status_code=404, detail="No such person")
+    if person.name:
+        raise HTTPException(
+            status_code=400,
+            detail="Only a group without a name can be split. Refuse the faces that are not them.",
+        )
+    rows = (
+        await db.execute(
+            select(Face.id, Face.embedding)
+            .where(
+                Face.person_id == person_id,
+                Face.source == "detected",
+                Face.embedding.is_not(None),
+            )
+            .order_by(Face.id)
+        )
+    ).all()
+    if len(rows) < 2:
+        return SplitOut(people=1, moved=0, new_groups=0, alone=0)
+    matrix = np.asarray([embedding for _, embedding in rows], dtype="float32")
+    parts, alone = face_groups.split(matrix)
+    ids = [face_id for face_id, _ in rows]
+    # The part with the base face in it stays; without one, the largest.
+    stays = next(
+        (n for n, part in enumerate(parts) if person.cover_face_id in {ids[k] for k in part}),
+        0,
+    )
+    leaving = [ids[k] for n, part in enumerate(parts) if n != stays for k in part]
+    leaving += [ids[k] for k in alone]
+    if not leaving:
+        return SplitOut(people=1, moved=0, new_groups=0, alone=0)
+    moved = await _take_out(db, person, leaving)
+    made, on_their_own = await _regroup(db, leaving)
+    await _refresh_group(db, person)
+    await merge_suggestions.refresh(db)
+    log.info("people.split", person_id=str(person_id), moved=moved, new_groups=made)
+    return SplitOut(
+        people=len(parts) + len(alone), moved=moved, new_groups=made, alone=on_their_own
+    )
+
+
+class BornRequest(BaseModel):
+    born_on: date | None = None
+
+
+@router.put("/{person_id}/born", response_model=PersonOut)
+async def set_birthday(
+    person_id: uuid.UUID, body: BornRequest, _user: CurrentUser, db: DbDep
+) -> PersonOut:
+    """Say when somebody was born, or take the date away.
+
+    From then on no picture from before that day is given or offered to
+    them, and while they are a child a face is compared to how they looked
+    around the picture's date. Guesses already made that the date rules
+    out are taken back by the next re-check.
+    """
+    person = await db.get(Person, person_id)
+    if person is None:
+        raise HTTPException(status_code=404, detail="No such person")
+    if not person.name:
+        raise HTTPException(status_code=400, detail="Name them first.")
+    if body.born_on is not None and body.born_on > date.today():
+        raise HTTPException(status_code=400, detail="That day has not come yet.")
+    person.born_on = body.born_on
+    if body.born_on is not None:
+        # A suggestion already waiting for them from before that day is
+        # ruled out too: nobody should be asked about it.
+        await db.execute(
+            update(Face)
+            .where(
+                Face.suggested_person_id == person_id,
+                Face.suggestion_state == "pending",
+                Face.asset_id.in_(
+                    select(Asset.id).where(
+                        Asset.captured_at
+                        < datetime.combine(body.born_on, time.min, tzinfo=UTC)
+                        - people_lib.BIRTH_GRACE
+                    )
+                ),
+            )
+            .values(suggested_person_id=None, suggested_similarity=None, suggestion_state=None)
+            .execution_options(synchronize_session=False)
+        )
+    await db.commit()
+    await _relearn(db, person)
+    await face_recheck.learned(db)
+    counts = await _confirmed_counts(db, [person.id])
+    return PersonOut(
+        id=person.id,
+        name=person.name,
+        slug=person.slug,
+        named=True,
+        confirmed_count=counts.get(person.id, 0),
+        pending_count=0,
+        cover=await _cover_for(db, person),
+        born_on=person.born_on,
     )
 
 
@@ -507,6 +838,7 @@ async def name_person(
         confirmed_count=person.face_count,
         pending_count=0,
         cover=await _cover_for(db, person),
+        born_on=person.born_on,
     )
 
 
@@ -543,6 +875,15 @@ async def reject_faces(
     person = await db.get(Person, person_id)
     if person is None:
         raise HTTPException(status_code=404, detail="No such person")
+    if not person.name:
+        # Nobody to be "not": the faces are somebody else, so they leave the
+        # group and are grouped by who they are. Kept here as rejected they
+        # were stranded: in a group they do not belong to, never looked at
+        # again by any pass.
+        taken_out = await _take_out(db, person, body.face_ids)
+        made, alone = await _regroup(db, body.face_ids)
+        await _refresh_group(db, person)
+        return {"rejected": taken_out, "new_groups": made, "alone": alone}
     result = await db.execute(
         update(Face)
         .where(Face.id.in_(body.face_ids), Face.person_id == person_id)
@@ -671,7 +1012,7 @@ async def discover_more(
     # The lowest of them is the one reported: nothing under it was offered.
     floor = min(bar for _, bar in refs)
     unnamed = select(Person.id).where(Person.name == "").scalar_subquery()
-    eligible = (
+    eligible: tuple[Any, ...] = (
         Face.embedding.is_not(None),
         _reviewable(),
         # A face a re-check set aside as too small tells nobody apart.
@@ -691,33 +1032,87 @@ async def discover_more(
                 func.coalesce(Face.suggestion_state, "") != "rejected",
             ),
         ),
+        # One person, once a picture: not a frame they are already in.
+        Face.frame_id.not_in(
+            select(Face.frame_id).where(
+                Face.person_id == person_id,
+                Face.source.not_in(("rejected", face_recheck.SMALL)),
+            )
+        ),
     )
+    if person.born_on is not None:
+        # Nor a picture from before they were born.
+        eligible = (
+            *eligible,
+            Face.asset_id.not_in(
+                select(Asset.id).where(
+                    Asset.captured_at
+                    < datetime.combine(person.born_on, time.min, tzinfo=UTC)
+                    - people_lib.BIRTH_GRACE
+                )
+            ),
+        )
 
     if db.get_bind().dialect.name == "postgresql":
         # Embeddings are L2-normalised, so cosine distance is 1 - similarity.
-        distances = [Face.embedding.cosine_distance(ref) for ref, _ in refs]
+        # Their childhood references too, so a face only like them at that
+        # age is among the candidates scored below.
+        near_by = [
+            *refs,
+            *((list(era["reference"]), floor) for era in person.eras or []),
+        ]
+        distances = [Face.embedding.cosine_distance(ref) for ref, _ in near_by]
         distance = func.least(*distances) if len(distances) > 1 else distances[0]
-        near = or_(*(d <= 1.0 - bar for d, (_, bar) in zip(distances, refs, strict=True)))
+        near = or_(*(d <= 1.0 - bar for d, (_, bar) in zip(distances, near_by, strict=True)))
         rows = (
             await db.execute(
                 select(Face.id, distance.label("distance"))
                 .where(*eligible, near)
                 .order_by(distance)
-                .limit(limit)
+                # More than asked for: some go below, by date or by frame.
+                .limit(limit * 3)
             )
         ).all()
-        scored = [(face_id, 1.0 - float(dist)) for face_id, dist in rows]
+        near_ids = [face_id for face_id, _ in rows]
+        loose = (
+            await db.execute(
+                select(Face.id, Face.embedding, Face.frame_id, Asset.captured_at)
+                .outerjoin(Asset, Asset.id == Face.asset_id)
+                .where(Face.id.in_(near_ids))
+            )
+        ).all()
     else:  # tests / SQLite, which has no vector operators
-        loose = (await db.execute(select(Face.id, Face.embedding).where(*eligible))).all()
-        scored = sorted(
-            (
-                (face_id, sim)
-                for face_id, vector in loose
-                if (sim := (best := people_lib.nearest_look(refs, vector))[0]) >= best[1]
-            ),
-            key=lambda pair: pair[1],
-            reverse=True,
-        )[:limit]
+        loose = (
+            await db.execute(
+                select(Face.id, Face.embedding, Face.frame_id, Asset.captured_at)
+                .outerjoin(Asset, Asset.id == Face.asset_id)
+                .where(*eligible)
+            )
+        ).all()
+    # Scored here, the same way on both: a child against how they looked
+    # around the picture's date (ai/people.py, "ages").
+    ranked = sorted(
+        (
+            (sim, face_id, frame_id)
+            for face_id, vector, frame_id, taken in loose
+            if (
+                sim := (
+                    best := people_lib.compare(refs, vector, person.born_on, person.eras, taken)
+                )[0]
+            )
+            >= best[1]
+        ),
+        key=lambda found: (-found[0], str(found[1])),
+    )
+    scored: list[tuple[uuid.UUID, float]] = []
+    frames_offered: set[uuid.UUID] = set()
+    for sim, face_id, frame_id in ranked:
+        if frame_id in frames_offered:
+            continue  # the better face from this frame is already offered
+        frames_offered.add(frame_id)
+        scored.append((face_id, sim))
+        if len(scored) >= limit:
+            break
 
     searched = (
         await db.execute(
@@ -797,6 +1192,8 @@ async def accept_suggestions(
     person = await db.get(Person, person_id)
     if person is None:
         raise HTTPException(status_code=404, detail="No such person")
+    if body.face_ids is not None:
+        await _mark_twins(db, person_id, body.face_ids)
     result = await db.execute(
         update(Face)
         .where(
@@ -866,6 +1263,28 @@ async def merge_people(
         raise HTTPException(status_code=404, detail="No such person")
     count, merge_id = await fold_into(db, target, source)
     return {"faces_moved": count, "merge_id": str(merge_id)}
+
+
+async def _mark_twins(db: DbDep, person_id: uuid.UUID, face_ids: Sequence[uuid.UUID]) -> None:
+    """The operator is saying, face by face, that these are this person. One
+    in a frame the person is already in is a second face of theirs in one
+    picture (a mirror, a photograph on the wall): marked, so a re-check
+    does not take it back as a mistake. Not committed here."""
+    theirs = (
+        select(Face.frame_id)
+        .where(
+            Face.person_id == person_id,
+            Face.source.not_in(("rejected", face_recheck.SMALL)),
+            Face.id.not_in(face_ids),
+        )
+        .scalar_subquery()
+    )
+    await db.execute(
+        update(Face)
+        .where(Face.id.in_(face_ids), Face.frame_id.in_(theirs))
+        .values(twin_ok=True)
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def fold_into(db: DbDep, target: Person, source: Person) -> tuple[int, uuid.UUID]:
@@ -978,14 +1397,20 @@ async def _relearn(db: DbDep, person: Person) -> None:
     """
     rows = (
         await db.execute(
-            select(Face.id, Face.embedding, Face.source)
+            select(Face.id, Face.embedding, Face.source, Asset.captured_at)
+            .outerjoin(Asset, Asset.id == Face.asset_id)
             .where(Face.person_id == person.id, Face.embedding.is_not(None))
             # In a fixed order, so the same faces give the same looks.
             .order_by(Face.id)
         )
     ).all()
-    confirmed = [e for _, e, s in rows if s == "confirmed" and e]
-    rejected = [e for _, e, s in rows if s == "rejected" and e]
+    confirmed = [e for _, e, s, _ in rows if s == "confirmed" and e]
+    rejected = [e for _, e, s, _ in rows if s == "rejected" and e]
+    # With a birthday: a reference for each year of childhood there are
+    # enough confirmed, dated faces around.
+    person.eras = people_lib.eras_for(
+        person.born_on, [(e, taken) for _, e, s, taken in rows if s == "confirmed" and e]
+    )
 
     refused = (
         (
@@ -1029,8 +1454,15 @@ async def _relearn(db: DbDep, person: Person) -> None:
     # score to say the question is closed, not open at some low confidence.
     if person.prototype:
         rescored = [
-            {"id": face_id, "similarity": people_lib.nearest_look(refs, embedding)[0]}
-            for face_id, embedding, source in rows
+            {
+                "id": face_id,
+                # Against how they looked that year, when that is known.
+                "similarity": max(
+                    0.0,
+                    people_lib.compare(refs, embedding, person.born_on, person.eras, taken)[0],
+                ),
+            }
+            for face_id, embedding, source, taken in rows
             if source != "rejected" and embedding
         ]
         if rescored:
@@ -1272,13 +1704,26 @@ async def faces_in_asset(asset_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> 
         if p.prototype
     ]
 
+    taken_at = (
+        await db.execute(select(Asset.captured_at).where(Asset.id == asset_id))
+    ).scalar_one_or_none()
+    # Who the operator has already said is in each frame: that person is
+    # not a guess for another face in it.
+    said = {(f.frame_id, f.person_id) for f in faces if f.source == "confirmed" and f.person_id}
+
     out: list[FaceInPhoto] = []
     for face in faces:
         guesses: list[FaceGuess] = []
         if face.embedding:
             scored = [
-                (*people_lib.nearest_look(refs, face.embedding), person)
+                (score, bar, person)
                 for person, refs in with_prototype
+                if not ((face.frame_id, person.id) in said and face.person_id != person.id)
+                # Not somebody who was not born when this was taken; a
+                # child by how they looked that year.
+                for score, bar, _sure in [
+                    people_lib.compare(refs, face.embedding, person.born_on, person.eras, taken_at)
+                ]
             ]
             scored.sort(key=lambda found: found[0], reverse=True)
             guesses = [
@@ -1386,6 +1831,8 @@ async def assign_face(
             created = True
 
     previous = face.person_id
+    await _mark_twins(db, person.id, [face.id])
+    await db.refresh(face, ["twin_ok"])
     face.person_id = person.id
     face.source = "confirmed"
     face.similarity = None
