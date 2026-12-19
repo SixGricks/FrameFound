@@ -15,7 +15,14 @@ import { useCallback, useEffect, useState } from "react";
 import Autocomplete, { type Suggestion } from "@/components/Autocomplete";
 import { api, type AssetTag } from "@/lib/api";
 
-export default function TagEditor({ assetId }: { assetId: string }) {
+export default function TagEditor({
+  assetId,
+  autoFocus = false,
+}: {
+  assetId: string;
+  /** Start in the name box: for an editor a key press has just opened. */
+  autoFocus?: boolean;
+}) {
   const [tags, setTags] = useState<AssetTag[] | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -141,6 +148,7 @@ export default function TagEditor({ assetId }: { assetId: string }) {
             ariaLabel="Add a tag"
             placeholder="Add a tag — e.g. Power Broom"
             disabled={busy}
+            autoFocus={autoFocus}
             fetcher={async (q) => {
               const found = await api.suggestTags(q);
               // Tags already on this asset are not worth offering.

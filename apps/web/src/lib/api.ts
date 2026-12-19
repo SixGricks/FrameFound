@@ -751,6 +751,19 @@ export interface TagSuggestion {
   exact: boolean;
 }
 
+/** What putting a tag on, or taking it off, a selection did. */
+export interface BulkTagResult {
+  tag_id: string;
+  name: string;
+  slug: string;
+  /** Assets whose tag changed. */
+  changed: number;
+  /** Assets that were already as asked. */
+  already: number;
+  /** Assets that have gone since the page was drawn. */
+  missing: number;
+}
+
 /** A picture somebody has answered for a tag. */
 export interface AnsweredRow {
   asset_id: string;
@@ -4025,6 +4038,13 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+    }),
+  /** One tag put on, or taken off, many assets; the tag re-learns once. */
+  tagMany: (assetIds: string[], name: string, remove = false) =>
+    request<BulkTagResult>("/tags/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ asset_ids: assetIds, name, remove }),
     }),
   /** Pictures with suggestions waiting, in folder order, each with every
    *  tag suggested for it. */

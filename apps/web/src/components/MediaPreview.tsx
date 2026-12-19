@@ -80,6 +80,8 @@ export interface MediaPreviewProps {
   /** Space: add this item to, or take it out of, the page's selection. */
   onSelect?: () => void;
   selected?: boolean;
+  /** T: open the page's tag box for this item. */
+  onTag?: () => void;
   /** Where focus goes on closing; by default, back to what opened the
    *  viewer. A page that steps through a list returns the tile of the item
    *  last on screen, so the reader comes back to where they were looking. */
@@ -394,6 +396,11 @@ export default function MediaPreview(props: MediaPreviewProps) {
         // as soon as the last answer was saved.
         if (event.repeat || now.busy) return;
         (key === "y" ? now.onYes : now.onNo)?.();
+      } else if (key === "t") {
+        if (!now.onTag) return;
+        // Used even on a repeat: a held T must not reach the page behind.
+        used();
+        if (!event.repeat) now.onTag();
       } else if (key === " ") {
         // Space presses a focused button or link, as it does everywhere.
         if (inPlayer || el?.closest("button, a, summary")) return;

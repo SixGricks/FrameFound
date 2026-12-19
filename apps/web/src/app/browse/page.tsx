@@ -38,13 +38,17 @@ import { useRouter, useSearchParams } from "next/navigation";
 import LookFrame from "@/components/LookFrame";
 import MediaPreview from "@/components/MediaPreview";
 import ReviewWithAi, { type ReviewTarget } from "@/components/ReviewWithAi";
+import BulkTagBar from "@/components/BulkTagBar";
 import Shell from "@/components/Shell";
+import TagEditor from "@/components/TagEditor";
 import Thumb from "@/components/Thumb";
 import { api, type AssetSummary, type FolderLevel, type Library } from "@/lib/api";
+import { NO_TICKS, tick, tickAll, ticked, type Ticks } from "@/lib/bulkTag";
 import { setChatContext } from "@/lib/chatContext";
 import { browseDraftHref, draftAsksPicker, pickerOffers } from "@/lib/cuts";
 import { duration, resolution, shortDate } from "@/lib/format";
 import { usePageTitle } from "@/lib/hooks";
+import { typingInto } from "@/lib/keys";
 import {
   browseHref,
   contentsText,
@@ -150,6 +154,9 @@ function BrowsePage() {
   const [canAskAi, setCanAskAi] = useState(false);
   // The asset open in the viewer.
   const [viewing, setViewing] = useState<string | null>(null);
+  // The ticks of "tag many at once", and whether the viewer's tag box is open.
+  const [ticks, setTicks] = useState<Ticks>(NO_TICKS);
+  const [tagging, setTagging] = useState(false);
   // The folder the "Review with AI" dialog is open on, and the button that
   // opened it (focus goes back there).
   const [reviewing, setReviewing] = useState<ReviewTarget | null>(null);
@@ -337,7 +344,30 @@ function BrowsePage() {
   useEffect(() => {
     setViewing(null);
     setReviewing(null);
+    setTicks(NO_TICKS);
+    setTagging(false);
   }, [key]);
+
+  // Tag many at once: what is ticked on this page. Another page or filter
+  // starts with nothing ticked (above), so a tag never lands on pictures
+  // that are no longer on screen.
+  const order = items.map((asset) => asset.id);
+  const tickedIds = ticked(ticks, order);
+  const anyTicked = tickedIds.length > 0;
+
+  // Esc lets the selection go, as it does on the Tags page.
+  useEffect(() => {
+    if (!anyTicked || viewing) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.repeat) return;
+      if (typingInto(event.target)) return;
+      const el = event.target instanceof Element ? event.target : null;
+      if (el?.closest('.topbar, [role="menu"], [data-chat-panel], dialog')) return;
+      setTicks(NO_TICKS);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [anyTicked, viewing]);
 
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const counted = countedFor === filtersOf(key);
@@ -795,11 +825,28 @@ function BrowsePage() {
           </div>
         )
       ) : (
+        <>
+        <div className="toolbar">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setTicks(tickAll(order))}
+            title="Tick every item on this page, to tag them together"
+          >
+            Select all {items.length} on this page
+          </button>
+          <span className="faint" style={{ fontSize: "0.8rem" }}>
+            click a picture to look · tick to select
+            <span className="pointer-hint">, shift-click for a range</span> · then tag them
+            together
+          </span>
+        </div>
         <div className="grid">
           {items.map((asset, index) => (
             <div
               key={asset.id}
               className="tile browse-tile"
+              data-selected={ticks.chosen.has(asset.id)}
               style={{ animationDelay: `${Math.min(index, 20) * 18}ms` }}
               title={asset.relative_path}
             >
@@ -858,6 +905,21 @@ function BrowsePage() {
                     ＋ listing
                   </button>
                 )}
+                {/* A sibling of the picture's link, never inside it: ticking
+                    must not open the viewer. */}
+                <label className="tagpick-check" title="Select">
+                  <input
+                    type="checkbox"
+                    checked={ticks.chosen.has(asset.id)}
+                    aria-label={`Select ${asset.filename}`}
+                    // A checkbox's change rides on its click, so the shift
+                    // key is there to be read: shift-tick is a range.
+                    onChange={(event) => {
+                      const shift = (event.nativeEvent as { shiftKey?: boolean }).shiftKey === true;
+                      setTicks((now) => tick(now, order, index, shift));
+                    }}
+                  />
+                </label>
               </div>
               <div className="tile-meta">
                 <div className="tile-name">
@@ -880,6 +942,15 @@ function BrowsePage() {
             </div>
           ))}
         </div>
+        {anyTicked && (
+          <BulkTagBar
+            ids={tickedIds}
+            onClear={() => setTicks(NO_TICKS)}
+            // Browsing one tag, taking it off changes what belongs here.
+            onDone={() => setLookedRound((n) => n + 1)}
+          />
+        )}
+        </>
       )}
 
       {viewed && (
@@ -892,7 +963,11 @@ function BrowsePage() {
           // What a local model said it shows, when one has; else where it is.
           detail={viewed.look_caption || viewed.relative_path}
           position={`${viewAt + 1} of ${items.length} on this page`}
-          onClose={() => setViewing(null)}
+          // Esc with the tag box open shuts the box; the next one, the viewer.
+          onClose={() => (tagging ? setTagging(false) : setViewing(null))}
+          onSelect={() => setTicks((now) => tick(now, order, viewAt, false))}
+          selected={ticks.chosen.has(viewed.id)}
+          onTag={() => setTagging(true)}
           onPrev={viewAt > 0 ? () => setViewing(items[viewAt - 1]?.id ?? null) : undefined}
           onNext={
             viewAt < items.length - 1 ? () => setViewing(items[viewAt + 1]?.id ?? null) : undefined
@@ -908,6 +983,22 @@ function BrowsePage() {
             <Link className="btn" {...toFolderOf(viewed)}>
               Open its folder
             </Link>
+          )}
+          <button
+            type="button"
+            className="btn"
+            aria-expanded={tagging}
+            onClick={() => setTagging((now) => !now)}
+            title="T"
+          >
+            {tagging ? "Hide tags" : "Tag…"}
+          </button>
+          {tagging && (
+            // Keyed by the picture: stepping to the next one starts its own
+            // box, already open, so T, a name, Enter, → is the whole loop.
+            <div className="preview-tags">
+              <TagEditor key={viewed.id} assetId={viewed.id} autoFocus />
+            </div>
           )}
         </MediaPreview>
       )}
