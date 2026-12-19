@@ -1186,3 +1186,32 @@ def test_drafts_never_imports_the_connector() -> None:
         for alias in node.names
     ]
     assert not [n for n in names if n == "mcp" or n.startswith(("mcp.", "framefound.mcp"))]
+
+
+async def test_a_draft_that_ended_between_two_reads_is_not_read_as_stopped(
+    env: dict[str, Any],
+) -> None:
+    """The page reads a draft and then its job. The handler ends the draft
+    and the runner ends the job, and both can happen between the two reads:
+    a draft read as waiting beside a job read as done used to be taken for a
+    handler that died, and a draft that had just become a cut was shown as
+    "It stopped without finishing"."""
+    site: Site = env["site"]
+    await site.editor(env["factory"])
+    draft = await _ask_for(env, title="Between")
+    async with env["factory"]() as db:
+        held = await db.get(CutDraft, draft.id, populate_existing=True)
+        assert held is not None and held.state in drafts.ACTIVE
+        async with env["factory"]() as elsewhere:
+            await elsewhere.execute(
+                update(CutDraft)
+                .where(CutDraft.id == draft.id)
+                .values(state="done", message="Drafted.")
+            )
+            await elsewhere.execute(
+                update(LocalAiJob).where(LocalAiJob.id == draft.job_id).values(state="done")
+            )
+            await elsewhere.commit()
+        job = await drafts.job_of(db, held)
+        assert job is not None and job.state == "done"
+        assert drafts.shown(held, job) == ("done", "Drafted.", False)

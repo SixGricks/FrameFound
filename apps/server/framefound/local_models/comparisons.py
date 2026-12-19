@@ -777,7 +777,15 @@ async def jobs_of(
     db: AsyncSession, entries: Sequence[ComparisonModel]
 ) -> dict[uuid.UUID, LocalAiJob]:
     """Each column's job as the table has it now, by column id; a column whose
-    job row is gone (pruned) is not in it."""
+    job row is gone (pruned) is not in it.
+
+    The columns were read before this, and a turn can end in between: the
+    handler closes the column, then the runner ends the job. A column read
+    as running a moment before both, beside a job read as finished a moment
+    after, is what `shown` takes for a handler that returned without closing
+    it, and the page said "stopped" about a column that had just finished
+    (seen now and then in CI as `stopped` where `done` was expected). So an
+    open column whose job reads as finished is read again."""
     wanted = {entry.job_id: entry.id for entry in entries if entry.job_id is not None}
     if not wanted:
         return {}
@@ -786,7 +794,12 @@ async def jobs_of(
         .where(LocalAiJob.id.in_(list(wanted)))
         .execution_options(populate_existing=True)
     )
-    return {wanted[job.id]: job for job in rows.all()}
+    found = {wanted[job.id]: job for job in rows.all()}
+    for entry in entries:
+        job = found.get(entry.id)
+        if job is not None and job.state in jobs.FINISHED and entry.state not in FINISHED:
+            await db.refresh(entry)
+    return found
 
 
 # --- the figures ------------------------------------------------------------------------------

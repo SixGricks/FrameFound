@@ -6,6 +6,17 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed (2026-12-19) — a draft or comparison that had just finished could read as stopped
+- The Cuts page reads a draft and then its job, and the model comparison
+  page reads its columns and then their jobs. When the work ended between
+  the two reads, a draft that had just become a cut showed "It stopped
+  without finishing. Draft it again." and a column that had just finished
+  showed as stopped, until the page read again. Both now read the row
+  again when its job turns out to have ended.
+- This is also why two tests failed now and then in CI
+  (`test_cuts_demo` with `failed` for `done`, and
+  `test_local_models_compare_api` with `stopped` for `done`).
+
 ### Changed (2026-12-19) — People: the people you named come first
 Written and tested on Linux with made-up groups; not yet seen on the
 Mac's real faces.

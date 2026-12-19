@@ -597,10 +597,22 @@ def shown(
 
 
 async def job_of(db: AsyncSession, draft: CutDraft) -> LocalAiJob | None:
-    """The draft's job as the database has it now (None once pruned)."""
+    """The draft's job as the database has it now (None once pruned).
+
+    The draft was read before this, and the two can end in between: the
+    handler ends the draft, then the runner ends the job. A draft read as
+    running a moment before both, beside a job read as finished a moment
+    after, is what `shown` takes for a handler that died, and the page said
+    "It stopped without finishing" about a draft that had just become a cut
+    (seen now and then in CI as `failed` where `done` was expected). So a
+    job that reads as finished has an open draft read again: what the draft
+    says after its job ended is the truth."""
     if draft.job_id is None:
         return None
-    return await db.get(LocalAiJob, draft.job_id, populate_existing=True)
+    job = await db.get(LocalAiJob, draft.job_id, populate_existing=True)
+    if job is not None and job.state in jobs.FINISHED and draft.state not in FINISHED:
+        await db.refresh(draft)
+    return job
 
 
 # --- the job ------------------------------------------------------------------------
