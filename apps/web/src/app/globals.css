@@ -6439,3 +6439,27 @@ s.pill.compare-truth-tag {
     scroll-margin-top: 128px;
   }
 }
+
+/* A tag's Answered list (components/TagAnswered.tsx): which answer each
+   picture has, on the picture. */
+.tile-badge[data-answer="yes"] {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.tile-badge[data-answer="no"] {
+  border-color: var(--ember);
+  color: var(--ember);
+}
+/* What was answered on the review screen, each with Undo. */
+.answered-log {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 14px;
+  font-size: 0.86rem;
+}
+.answered-log-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}

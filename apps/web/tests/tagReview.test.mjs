@@ -9,6 +9,9 @@ import { test } from "node:test";
 import * as tagReview from "../src/lib/tagReview.ts";
 
 const {
+  answeredLine,
+  changedLine,
+  undoneLine,
   arrivals,
   arrivedLine,
   elsewhere,
@@ -116,4 +119,24 @@ test("only suggestions new to the screen count as arrived", () => {
 
 test("the Tags page's button counts everything waiting", () => {
   assert.equal(reviewAllLabel(TABLE), "Review everything waiting (8)");
+});
+
+test("a set of answers is listed by tag and count", () => {
+  assert.equal(answeredLine({ tagName: "Barn", accept: ["a", "b"], reject: ["c"] }), "Barn: 2 yes, 1 no");
+  assert.equal(answeredLine({ tagName: "Barn", accept: [], reject: ["c"] }), "Barn: 1 no");
+});
+
+test("undo says how many went back, and when some had been changed since", () => {
+  assert.equal(undoneLine("Barn", 3, 3), "3 put back to be reviewed for Barn.");
+  assert.equal(
+    undoneLine("Barn", 2, 3),
+    "2 put back to be reviewed for Barn. 1 had been changed since.",
+  );
+  assert.match(undoneLine("Barn", 0, 3), /^Nothing to undo for Barn/);
+});
+
+test("a changed answer is said in words", () => {
+  assert.equal(changedLine("a.jpg", "no", "Barn"), "a.jpg is not Barn.");
+  assert.equal(changedLine("a.jpg", "yes", "Barn"), "a.jpg is Barn.");
+  assert.match(changedLine("a.jpg", "waiting", "Barn"), /waiting to be reviewed for Barn again/);
 });

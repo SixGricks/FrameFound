@@ -101,6 +101,34 @@ class PendingSuggestion(BaseModel):
     demo: bool = False
 
 
+class AnsweredRow(BaseModel):
+    """A picture somebody has answered for a tag: yes, or no."""
+
+    asset_id: uuid.UUID
+    filename: str
+    media_type: str
+    # "yes" for a tag put on by hand or a suggestion confirmed; "no" for a
+    # suggestion refused or a tag taken off.
+    answer: str
+    # False for a tag put on by hand that was never a suggestion.
+    suggested: bool
+    origin: str | None = None
+
+
+class ChangeAnswers(BaseModel):
+    """A new answer for pictures already answered: Undo, and "change my
+    answer". `to` is "waiting" (ask again), "yes" or "no"."""
+
+    asset_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_BULK_DECISIONS)
+    to: str = Field(pattern="^(waiting|yes|no)$")
+
+
+class ChangeAnswersResult(BaseModel):
+    changed: int
+    # Named but not changed: still waiting, already as asked, or not there.
+    skipped: int
+
+
 async def _counts(db: DbDep) -> tuple[dict[uuid.UUID, int], dict[uuid.UUID, int]]:
     """Confirmed and pending counts per tag, in two queries rather than 2N."""
     confirmed = {
@@ -498,6 +526,110 @@ async def pending_for_tag(
         )
         for link, asset, repo, demo in rows
     ]
+
+
+# What an answered row's `source` reads as, and what each new answer writes.
+_ANSWERED = ("manual", "confirmed", "rejected")
+_WRITES = {"waiting": "suggested", "yes": "confirmed", "no": "rejected"}
+
+
+@router.get("/{tag_id}/answered", response_model=list[AnsweredRow])
+async def answered_for_tag(
+    tag_id: uuid.UUID,
+    _user: CurrentUser,
+    db: DbDep,
+    answer: str | None = Query(default=None, pattern="^(yes|no)$"),
+    limit: int = Query(default=120, ge=1, le=500),
+) -> list[AnsweredRow]:
+    """What has been answered for a tag: where a wrong No is found again.
+
+    Latest tagged or suggested first. The row does not record when it was
+    answered, so that is the nearest order there is."""
+    wanted = (
+        ("rejected",)
+        if answer == "no"
+        else ("manual", "confirmed")
+        if answer == "yes"
+        else _ANSWERED
+    )
+    rows = (
+        await db.execute(
+            select(AssetTag, Asset)
+            .join(Asset, Asset.id == AssetTag.asset_id)
+            .where(AssetTag.tag_id == tag_id, AssetTag.source.in_(wanted), catalogued())
+            .order_by(AssetTag.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        AnsweredRow(
+            asset_id=asset.id,
+            filename=asset.filename,
+            media_type=asset.media_type,
+            answer="no" if link.source == "rejected" else "yes",
+            suggested=link.origin is not None or link.source == "confirmed",
+            origin=link.origin,
+        )
+        for link, asset in rows
+    ]
+
+
+async def change_answers(
+    db: AsyncSession,
+    tag_id: uuid.UUID,
+    asset_ids: list[uuid.UUID],
+    to: str,
+    user_id: uuid.UUID | None,
+) -> ChangeAnswersResult:
+    """Give pictures already answered for a tag a new answer, in one
+    transaction, and re-learn the tag once.
+
+    Undo is `to="waiting"`: the pictures go back into the review queue. The
+    Answered list changes a Yes to a No and back. Only rows somebody has
+    answered change: one still waiting is the review's to answer, and a
+    picture the tag was never on is not given one. A row sent back to waiting
+    keeps whatever confidence it still has; a refusal forgot its own, so it
+    sorts last in the queue.
+    """
+    if await db.get(Tag, tag_id) is None:
+        raise LookupError("No such tag")
+    writes = _WRITES[to]
+    named = set(asset_ids)
+    values: dict[str, object] = {"source": writes, "created_by": user_id}
+    if to == "no":
+        values["confidence"] = None
+    result = await db.execute(
+        update(AssetTag)
+        .where(
+            AssetTag.tag_id == tag_id,
+            AssetTag.asset_id.in_(named),
+            AssetTag.source.in_(_ANSWERED),
+            AssetTag.source != writes,
+            # A tag put on by hand already reads as yes.
+            *([AssetTag.source != "manual"] if to == "yes" else []),
+        )
+        .values(**values)
+        .returning(AssetTag.asset_id)
+        .execution_options(synchronize_session=False)
+    )
+    changed = len(result.all())
+    await db.commit()
+    if changed:
+        _relearn(tag_id)
+    log.info("tagging.answers_changed", tag_id=str(tag_id), to=to, changed=changed)
+    return ChangeAnswersResult(changed=changed, skipped=len(named) - changed)
+
+
+@router.post("/{tag_id}/answers", response_model=ChangeAnswersResult)
+async def change_answers_for_tag(
+    tag_id: uuid.UUID, body: ChangeAnswers, user: CurrentUser, db: DbDep
+) -> ChangeAnswersResult:
+    """Undo answers, or change them (the review's Undo, a tag's Answered
+    list, and the asset page's Undo after taking a tag off)."""
+    try:
+        return await change_answers(db, tag_id, body.asset_ids, body.to, user.id)
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
 
 
 # --- a second opinion from Claude, under the budget -----------------------

@@ -583,6 +583,17 @@ export interface TagSuggestion {
   exact: boolean;
 }
 
+/** A picture somebody has answered for a tag. */
+export interface AnsweredRow {
+  asset_id: string;
+  filename: string;
+  media_type: MediaType;
+  answer: "yes" | "no";
+  /** False for a tag put on by hand that was never a suggestion. */
+  suggested: boolean;
+  origin: string | null;
+}
+
 export interface NameSuggestion {
   id: string;
   name: string;
@@ -3685,6 +3696,16 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+    }),
+  /** What has been answered for a tag, latest first. */
+  answeredForTag: (tagId: string, answer?: "yes" | "no") =>
+    request<AnsweredRow[]>(`/tags/${tagId}/answered${query({ answer })}`),
+  /** Undo answers ("waiting"), or change them; the tag re-learns once. */
+  changeTagAnswers: (tagId: string, assetIds: string[], to: "waiting" | "yes" | "no") =>
+    request<{ changed: number; skipped: number }>(`/tags/${tagId}/answers`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ asset_ids: assetIds, to }),
     }),
   relearnTag: (tagId: string) =>
     request<{ status: string }>(`/tags/${tagId}/relearn`, { method: "POST" }),
