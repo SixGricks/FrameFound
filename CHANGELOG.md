@@ -21,6 +21,8 @@ not used on the Mac's catalogue.
   suggested for it, with filters for library, folder and source.
 - **Rename, merge and delete** a tag from the Tags table, which also
   sorts, searches and can show only tags with suggestions waiting.
+- **Bulk tagging**: tick pictures on Browse or Search and put one tag on
+  all of them, or take it off (`POST /tags/bulk`).
 - A phone layout for the Tags table, and "200 of 736 waiting" where a
   queue is longer than the screen shows.
 - Migration 0053: an index on `asset_tags (source, tag_id)`. Counting

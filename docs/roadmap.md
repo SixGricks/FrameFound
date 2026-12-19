@@ -33,9 +33,10 @@ SQLite, not on the Mac: the Tags table's counts took about 120 ms, and
 the index added in migration 0053 cut the waiting count on a 270,000-row
 table from 114 ms to 39 ms.
 
-**Not built.** Bulk tagging from Browse and Search is written but is a
-separate pull request (85) that had not merged when this was written.
-The folder filter on review by picture is a plain list, with no
+- **Bulk tagging.** Tick pictures on Browse or Search and put one tag
+  on all of them, or take it off; the tag re-learns once.
+
+**Not built.** The folder filter on review by picture is a plain list, with no
 type-to-find. The per-tag review has no source filter.
 
 **Where.** `apps/web/src/app/tags/`, `lib/tagReview.ts`,
