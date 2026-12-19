@@ -53,6 +53,7 @@ import {
 import { setChatContext } from "@/lib/chatContext";
 import { relativeTime, shortDate, timecode } from "@/lib/format";
 import { typingInto } from "@/lib/keys";
+import { movedOn, neighbour, restLine, stepTitle } from "@/lib/tagReview";
 import {
   LOCAL_SUGGESTIONS_FROM,
   localWaitingText,
@@ -182,16 +183,21 @@ export default function TagsPage() {
         if (mine === localAsked.current) setLocal(next);
       })
       .catch(() => undefined);
+    // Handed back as well as kept: the caller that has just emptied a queue
+    // needs the fresh counts to know which tag to move on to.
+    let rows: TagSummary[] = [];
     try {
-      setTags(await api.tags());
+      rows = await api.tags();
     } catch {
-      setTags([]);
+      rows = [];
     }
+    setTags(rows);
     try {
       setReview(await api.claudeReviewStatus());
     } catch {
       setReview(null);
     }
+    return rows;
   }, []);
 
   useEffect(() => {
@@ -263,13 +269,15 @@ export default function TagsPage() {
     };
   }, [watching]);
 
-  const openTag = useCallback(async (tag: TagSummary) => {
+  // `carry` is a notice to show over the new queue: what the last answers
+  // did, when the page moved on by itself from a queue they emptied.
+  const openTag = useCallback(async (tag: TagSummary, carry: string | null = null) => {
     const ticket = ++opening.current;
     setOpen(tag);
     setPending(null);
     setChosen(new Set());
     setAnchor(null);
-    setAnswer(null);
+    setAnswer(carry);
     setAnswerFailed(false);
     setViewing(null);
     setOpened((count) => count + 1);
@@ -345,7 +353,7 @@ export default function TagsPage() {
       setAnswerFailed(false);
       try {
         const result = await api.decideTags(open.id, { accept, reject });
-        await load();
+        const fresh = await load();
         // Another tag (or this one, afresh) was opened while this was
         // saving: the answers are recorded, but this grid is not theirs.
         if (ticket !== opening.current) return;
@@ -366,9 +374,17 @@ export default function TagsPage() {
         if (result.rejected) parts.push(`${result.rejected} rejected`);
         if (result.skipped)
           parts.push(`${result.skipped} already answered elsewhere`);
-        setAnswer(
-          `${parts.join(", ") || "Nothing changed"}. ${open.name} is re-learning.`,
-        );
+        const said = `${parts.join(", ") || "Nothing changed"}. ${open.name} is re-learning.`;
+        // The queue is empty: on to the next tag with something waiting,
+        // rather than "Nothing left" and a scroll back up to the table. What
+        // the answers did is carried over, with a line saying the tag changed.
+        const left = (pending ?? []).filter((r) => !done.has(r.asset_id)).length;
+        const onward = left ? null : neighbour(fresh, open.id, 1);
+        if (onward) {
+          openTag(onward, `${said} ${movedOn(open.name, onward)}`);
+          return;
+        }
+        setAnswer(said);
       } catch (err) {
         // Shown after "Not saved:", here and in the viewer.
         setAnswer(err instanceof Error ? err.message : "the answers could not be sent");
@@ -377,7 +393,7 @@ export default function TagsPage() {
         setBusy(false);
       }
     },
-    [open, load],
+    [open, load, pending, openTag],
   );
 
   /** Toggle one tile, or a range from the last click when shift is held. */
@@ -442,6 +458,11 @@ export default function TagsPage() {
   const viewAt = viewing && pending ? pending.findIndex((r) => r.asset_id === viewing) : -1;
   const viewed = viewAt >= 0 ? pending?.[viewAt] : undefined;
   const looking = viewed !== undefined;
+
+  // Next tag / Previous tag: the nearest tags with something waiting, in the
+  // table's order. Null when this is the only one.
+  const nextTag = open && tags ? neighbour(tags, open.id, 1) : null;
+  const previousTag = open && tags ? neighbour(tags, open.id, -1) : null;
 
   /** Move the viewer up or down the queue. */
   function step(by: number) {
@@ -509,11 +530,17 @@ export default function TagsPage() {
       } else if (key === "n" && selectedIds.length) {
         event.preventDefault();
         decide([], selectedIds);
+      } else if (key === "]" && nextTag) {
+        event.preventDefault();
+        openTag(nextTag);
+      } else if (key === "[" && previousTag) {
+        event.preventDefault();
+        openTag(previousTag);
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, busy, selectedIds, decide, looking]);
+  }, [open, busy, selectedIds, decide, looking, nextTag, previousTag, openTag]);
 
   async function startReview() {
     setBusy(true);
@@ -777,6 +804,26 @@ export default function TagsPage() {
               )}{" "}
               so far — every answer here sharpens the next round
             </span>
+            {/* The way on without scrolling back up to the table. Both go
+                round the tags that have something waiting. */}
+            <span className="tagreview-step">
+              <button
+                className="btn"
+                disabled={!previousTag || busy}
+                title={stepTitle(previousTag, -1)}
+                onClick={() => previousTag && openTag(previousTag)}
+              >
+                ← Previous tag
+              </button>
+              <button
+                className="btn"
+                disabled={!nextTag || busy}
+                title={stepTitle(nextTag, 1)}
+                onClick={() => nextTag && openTag(nextTag)}
+              >
+                Next tag →
+              </button>
+            </span>
           </div>
           {answer && (
             <div
@@ -793,7 +840,20 @@ export default function TagsPage() {
           {!pending ? (
             <div className="empty">Loading…</div>
           ) : !pending.length ? (
-            <div className="empty">Nothing left to review for this tag.</div>
+            <div className="empty">
+              Nothing left to review for {open.name}. {restLine(tags ?? [], open.id)}
+              {nextTag && (
+                <div style={{ marginTop: 12 }}>
+                  <button
+                    className="btn btn-primary"
+                    disabled={busy}
+                    onClick={() => openTag(nextTag)}
+                  >
+                    Review {nextTag.name} ({nextTag.pending_count})
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <>
               <div className="toolbar">

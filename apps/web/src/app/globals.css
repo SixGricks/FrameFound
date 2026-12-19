@@ -1802,6 +1802,14 @@ small a {
    desktop, two rows on a phone) rather than underneath it. */
 .tagreview-head {
   scroll-margin-top: 78px;
+  flex-wrap: wrap;
+}
+/* Next tag / Previous tag, at the far end of the review's heading. */
+.tagreview-step {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
 }
 @media (max-width: 900px) {
   .tagreview-head {
