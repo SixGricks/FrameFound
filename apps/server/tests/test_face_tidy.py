@@ -422,6 +422,32 @@ async def test_a_boy_who_looks_much_older_is_not_the_toddler(env: dict) -> None:
         assert placed.suggested_person_id is None
 
 
+async def test_an_earlier_guess_that_looks_too_old_goes_back_to_a_question(env: dict) -> None:
+    """A guess made before ages were read: joined to the son, in a 2019
+    picture, looking eight. Today it would only be offered, so the pass
+    takes it back and asks."""
+    world: World = env["world"]
+    client = env["client"]
+    son = await world.person("Son", plane=0, confirmed=0)
+    for i in range(5):
+        face = await world.face(_vec(0.01 * i), person=son, source="confirmed", age=0.5 + i)
+        await _taken(world, face, datetime(2018 + i, 12, 1, tzinfo=UTC))
+    await client.post(f"/api/v1/people/{son}/confirm", json={"face_ids": [str(face)]})
+
+    cousin = await world.face(_vec(0.02), person=son, age=8.0)
+    await _taken(world, cousin, datetime(2019, 8, 1, tzinfo=UTC))
+    himself = await world.face(_vec(0.03), person=son, age=2.0)
+    await _taken(world, himself, datetime(2019, 8, 2, tzinfo=UTC))
+
+    await world.pass_()
+
+    assert (await world.get(himself)).person_id == son
+    asked = await world.get(cousin)
+    assert asked.person_id is None
+    assert asked.suggested_person_id == son
+    assert asked.suggestion_state == "pending"
+
+
 async def test_faces_found_before_ages_were_read_get_one(env: dict) -> None:
     world: World = env["world"]
     seen = await world.face(_vec(0.0))

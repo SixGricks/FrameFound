@@ -421,6 +421,8 @@ async def plan(
     # them (a child at an age nobody has confirmed them at).
     offer_only: dict[int, Any] = {}
     born_before: dict[int, Any] = {}
+    # Per person: the faces whose looks do not fit the age they were.
+    looks_off: dict[int, Any] = {}
     if named and (match_named or tidy):
         for p, refs in enumerate(person_refs):
             if not refs:
@@ -463,11 +465,15 @@ async def plan(
                 bars[rows_at, p] = lowest_bar
             scores[before, p] = -1.0
             offer_only[p] = only | doubt
+            looks_off[p] = doubt
     floors = np.maximum(people_lib.DISCOVERY_FLOOR, bars - people_lib.DISCOVERY_MARGIN)
 
     # 0. Take back what is already wrong. `came_from` is where a face let go
     # was, so nothing below puts it back there.
     came_from: dict[int, uuid.UUID] = {}
+    # Let go only because of the age they look: may be offered back to the
+    # same person, as a suggestion to answer.
+    ask_again: set[int] = set()
 
     def let_go(i: int) -> None:
         holder = held_by[i] or group_of[i]
@@ -526,6 +532,20 @@ async def plan(
             elif float(scores[i, p]) < float(floors[i, p]):
                 out.unlike += 1
                 let_go(i)
+            elif (
+                match_named
+                and p in looks_off
+                and bool(looks_off[p][i])
+                and i not in came_from
+                # The one suggestion slot must be free, or theirs already.
+                and (slots[i][0] is None or (slots[i][0] == person and slots[i][1] == "pending"))
+            ):
+                # A guess that would only be offered today: back to a
+                # suggestion, not left joined.
+                out.unlike += 1
+                let_go(i)
+                ask_again.add(i)
+                taken[person].discard(frames[i])
 
         # An unnamed group that holds more than one person.
         for group, rows_in in sorted(by_group.items(), key=lambda item: str(item[0])):
@@ -602,7 +622,9 @@ async def plan(
                         break
                     continue
                 person = named_ids[p]
-                if frames[i] in taken[person] or came_from.get(i) == person:
+                if frames[i] in taken[person]:
+                    continue
+                if came_from.get(i) == person and i not in ask_again:
                     continue
                 if s_person == person and s_state == "rejected":
                     continue
