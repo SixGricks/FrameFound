@@ -13,9 +13,12 @@ group, "No" that takes a face out and groups it, "Split by person", a
 re-check that takes back doubles, stale guesses and mixed groups before it
 places anything, and a birthday per person that rules out pictures from
 before it and compares a child to how they looked that year. Details in
-the changelog. Not built: estimating age from the face itself (needs a
-second model and a pass over every face); it would let "the boy beside a
-two-year-old is about two" count, which dates alone cannot say.
+the changelog. The same day the operator said no to typing birthdays
+("Get context from images"), so the age a face looks is now read by the
+face pack's age model, each person's birth year is worked out from their
+own pictures, and a face that looks years off the age the person was is
+not matched to them. To measure on the real catalogue: how far off the
+model is on small children.
 
 ### 2026-12-19 — QA: a system pass, with findings sorted for later phases
 

@@ -1442,6 +1442,7 @@ def detect_faces(asset_id: str) -> None:
                                 box_h=hit.h,
                                 detection_score=hit.score,
                                 embedding=hit.embedding,
+                                age=hit.age,
                                 source="detected",
                             )
                         )
@@ -1516,9 +1517,11 @@ def detect_faces(asset_id: str) -> None:
                         score, bar, sure = people_lib.compare(
                             compared_by[person.id],
                             face.embedding,
-                            person.born_on,
+                            person.born_on or person.born_estimate,
                             person.eras,
                             taken_at,
+                            looks=face.age,
+                            exact=person.born_on is not None,
                         )
                         if sure and score >= bar:
                             candidates.append((score, index, face, person))

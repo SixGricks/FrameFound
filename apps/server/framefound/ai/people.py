@@ -357,29 +357,78 @@ def era_reference(eras: list[dict[str, object]] | None, age: float) -> list[floa
     return None
 
 
+# A birthday worked out from pictures can be a couple of years off, so a
+# picture is only ruled out as "before they were born" beyond this.
+ESTIMATE_GRACE = 2.0
+# An estimate needs this many confirmed faces with an age and a date.
+MIN_FACES_FOR_BORN = 5
+# How far the age a face looks may be from the age the person was, in
+# years, before the match is doubted: the larger of the two. The age model
+# is rough, and rougher the older the face.
+LOOKS_ROOM = 5.0
+LOOKS_SHARE = 0.4
+# Beyond this many times that room it is not them at all.
+LOOKS_NEVER = 2.0
+
+
+def born_from(aged: list[tuple[float | None, datetime | None]]) -> date | None:
+    """About when somebody was born: for each confirmed face, the picture's
+    date less the age the face looks; the middle one. None with too few."""
+    births = sorted(
+        (taken if taken.tzinfo is not None else taken.replace(tzinfo=UTC)) - looks * YEAR
+        for looks, taken in aged
+        if looks is not None and looks >= 0 and taken is not None
+    )
+    if len(births) < MIN_FACES_FOR_BORN:
+        return None
+    return births[len(births) // 2].date()
+
+
+def looks_verdict(looks: float | None, age: float) -> str:
+    """Does the age a face looks fit the age the person was? "fits",
+    "doubt" (offer, do not join) or "never". Only asked when one of the two
+    is a child's age: between adults the model's reading says too little."""
+    if looks is None or looks < 0 or (age >= CHILD_UNTIL and looks >= CHILD_UNTIL):
+        return "fits"
+    room = max(LOOKS_ROOM, LOOKS_SHARE * age)
+    gap = abs(looks - age)
+    if gap > LOOKS_NEVER * room:
+        return "never"
+    return "doubt" if gap > room else "fits"
+
+
 def compare(
     refs: list[tuple[list[float], float]],
     vector: list[float] | None,
     born: date | None = None,
     eras: list[dict[str, object]] | None = None,
     taken: datetime | None = None,
+    looks: float | None = None,
+    exact: bool = True,
 ) -> tuple[float, float, bool]:
     """How like a person a face is, the bar it must reach, and whether a
     match may be believed without review.
 
-    (-1, bar, False) for a picture from before they were born. A child with
-    an era for that age is scored against it alone. A child without one is
-    scored as anybody is, but may only be offered.
+    `born` is their birthday, given (`exact`) or worked out from their
+    pictures. (-1, bar, False) for a picture from before it, and for a face
+    that looks far from the age they were (`looks`: a boy who looks eight
+    is not somebody who was one). A child with an era for that age is
+    scored against it alone. A child without one, and a face whose age is
+    in doubt, is scored as anybody is but may only be offered.
     """
     score, bar = nearest_look(refs, vector)
     age = age_at(born, taken)
     if age is None or not refs or not vector:
         return score, bar, True
-    if not_born(age):
+    if age < -(BIRTH_GRACE / YEAR if exact else ESTIMATE_GRACE):
+        return -1.0, bar, False
+    age = max(age, 0.0)
+    fits = looks_verdict(looks, age)
+    if fits == "never":
         return -1.0, bar, False
     if age >= CHILD_UNTIL:
-        return score, bar, True
-    reference = era_reference(eras, max(age, 0.0))
+        return score, bar, fits == "fits"
+    reference = era_reference(eras, age)
     if reference is None:
         return score, bar, False
-    return similarity(reference, vector), min(b for _, b in refs), True
+    return similarity(reference, vector), min(b for _, b in refs), fits == "fits"

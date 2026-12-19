@@ -6,6 +6,30 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed (2026-12-19) — People: ages are read from the pictures
+The operator did not want to type birthdays. Tested with made-up faces and
+ages; the age model itself was run on one sample photograph of adults and
+gave believable ages. How well it reads children is not measured, and it
+has not been run on the Mac's catalogue.
+- Each face now gets **the age it looks**, from the small age model in the
+  face pack already in use (`buffalo_l`, `genderage.onnx`; only its age is
+  read). New faces get one as they are found. The next re-check reads one
+  for every face already in the catalogue first ("Reading ages"), once.
+- Each named person's **birth year is worked out** from their confirmed
+  faces: the picture's date less the age the face looks, the middle of
+  them. It needs five confirmed, dated faces. The **Born** date on a
+  person's page is now optional and only makes it exact.
+- **A face must look about the right age.** Where the person was a child
+  in the picture, or the face looks like a child's, a face more than five
+  years off the age they were (or 40% of it, if more) is only offered, and
+  one more than twice that is not them: a boy who looks eight is not
+  somebody who was one that year. A picture from more than two years
+  before their worked-out birth year is not them either.
+- Without the age model on a worker, nothing breaks: faces are found and
+  matched as before, without the age check.
+- A picture with no date cannot be checked this way.
+- Migration 0055: `faces.age`, `people.born_estimate`.
+
 ### Changed (2026-12-19) — People: mixed groups, one face a picture, birthdays
 Written and tested on Linux with made-up faces; not yet run on the Mac's
 real catalogue, and the pages were not looked at in a browser.

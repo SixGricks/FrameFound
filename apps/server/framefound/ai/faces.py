@@ -32,6 +32,13 @@ log = structlog.get_logger()
 MODEL_REPO = "public-data/insightface"
 DETECTOR_FILE = "models/buffalo_l/det_10g.onnx"
 RECOGNISER_FILE = "models/buffalo_l/w600k_r50.onnx"
+# The same pack's small attribute model: how old a face looks. Used only to
+# keep a child from being matched to somebody years older or younger
+# (ai/people.py, "ages"); it names nobody and its sex output is not read.
+AGE_FILE = "models/buffalo_l/genderage.onnx"
+AGE_SIZE = 96  # its trained input
+# The crop it was trained on is the box and half as much again around it.
+AGE_CROP = 1.5
 
 DIMENSIONS = 512
 DETECTOR_SIZE = 640  # SCRFD's trained input
@@ -65,6 +72,8 @@ class DetectedFace:
     h: float
     score: float
     embedding: list[float]
+    # How old the face looks, in years. None when the age model is missing.
+    age: float | None = None
 
 
 class FaceModelUnavailable(RuntimeError):
@@ -89,6 +98,8 @@ class InsightFaceOnnx:
         self._cache_dir = cache_dir or models_dir()
         self._detector: Any = None
         self._recogniser: Any = None
+        self._ager: Any = None
+        self._no_ager = False
 
     def _session(self, filename: str) -> Any:
         try:
@@ -118,6 +129,59 @@ class InsightFaceOnnx:
             log.info("faces.loading_recogniser", model=RECOGNISER_FILE)
             self._recogniser = self._session(RECOGNISER_FILE)
         return self._recogniser
+
+    def ager(self) -> Any:
+        """The age model, or None when it cannot be had. Faces are found and
+        told apart without it; only the age check is lost."""
+        if self._ager is None and not self._no_ager:
+            try:
+                log.info("faces.loading_ager", model=AGE_FILE)
+                self._ager = self._session(AGE_FILE)
+            except FaceModelUnavailable:
+                raise
+            except Exception as err:
+                self._no_ager = True
+                log.warning("faces.age_model_unavailable", error=str(err)[:200])
+        return self._ager
+
+    def age_of(self, rgb: Any, box: tuple[float, float, float, float]) -> float | None:
+        """How old the face in `box` (pixels: x1, y1, x2, y2) of an RGB image
+        looks, in years."""
+        import numpy as np
+        from PIL import Image
+
+        session = self.ager()
+        if session is None:
+            return None
+        x1, y1, x2, y2 = box
+        half = max(x2 - x1, y2 - y1) * AGE_CROP / 2
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        # A crop that runs off the picture is filled with black, as in training.
+        crop = rgb.crop((int(cx - half), int(cy - half), int(cx + half), int(cy + half))).resize(
+            (AGE_SIZE, AGE_SIZE), Image.Resampling.BILINEAR
+        )
+        # Raw 0-255: this model scales its input itself.
+        blob = np.asarray(crop, dtype="float32").transpose(2, 0, 1)[None]
+        out = np.asarray(session.run(None, {session.get_inputs()[0].name: blob})[0]).reshape(-1)
+        if out.size < 3:
+            return None
+        return round(max(0.0, float(out[2]) * 100.0), 1)
+
+    def ages(
+        self, image_path: Path, boxes: list[tuple[float, float, float, float]]
+    ) -> list[float | None]:
+        """Ages for faces already found: `boxes` are normalised (x, y, w, h)."""
+        from PIL import Image
+
+        if self.ager() is None:
+            return [None] * len(boxes)
+        with Image.open(image_path) as opened:
+            rgb = opened.convert("RGB")
+            width, height = rgb.size
+            return [
+                self.age_of(rgb, (x * width, y * height, (x + w) * width, (y + h) * height))
+                for x, y, w, h in boxes
+            ]
 
     def detect(self, image_path: Path) -> list[DetectedFace]:
         """Every usable face in one image, with its embedding."""
@@ -159,6 +223,7 @@ class InsightFaceOnnx:
                         h=round(box_h / height, 6),
                         score=round(float(score), 4),
                         embedding=vector,
+                        age=self.age_of(rgb, (x1, y1, x2, y2)),
                     )
                 )
         return faces
