@@ -962,6 +962,36 @@ first as a small pull request of its own, then item 4, then the rest.
 **Still to confirm:** whether review is done
 mostly at the desk or on a phone, and which phase this goes in.
 
+### 2026-12-16 — Planned: a cleaner tagging and tag review UI
+
+The plan as written on 2026-12-16. **All of it is since built** (2026-12-19
+entry above): Next tag (#84), item 1 (#86), item 2 (#87), item 3 (#89),
+item 4 (#85) and item 5 (#88). Asked for by the operator: "The tagging and
+reviewing tags process is clumsy. I want the UI on that cleaned up in a
+future PR." The findings and the design are in
+[tagging-review-ui.md](tagging-review-ui.md); read from the code, not yet
+checked against a real review session. In short: the review queue opens
+under the tag table, works one tag at a time, has three ways to answer
+and no undo; tags go on one picture at a time; a tag cannot be renamed,
+merged or deleted. Five pull requests, screens only, the learning
+unchanged:
+
+1. **Review gets its own screen**, with next tag, one way to answer, and a
+   queue that refills. *Medium.*
+2. **Undo, and a list of what was answered**, so a wrong No can be found.
+   *Small to medium.*
+3. **Review by picture and by shoot**, filtered by source and folder.
+   *Medium.*
+4. **Tag many at once** from Browse, Search and the viewer. *Medium.*
+5. **Tag housekeeping**: rename, merge, delete; a table that sorts and
+   searches. *Small to medium.*
+
+The operator confirmed on 2026-12-16 that all of the points are felt, and
+that the worst is "tagging and not having Next". So **Next tag** ships
+first as a small pull request of its own, then item 4, then the rest.
+**Still to confirm:** whether review is done
+mostly at the desk or on a phone, and which phase this goes in.
+
 ### 2026-12-16 — Planned: a friendlier Google Drive connection
 
 Item 1 is built (2026-12-19, above), including the shared-drive flag;
