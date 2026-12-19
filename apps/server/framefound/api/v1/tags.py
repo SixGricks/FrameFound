@@ -12,12 +12,13 @@ import re
 import threading
 import uuid
 from datetime import datetime
+from typing import Any
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.ai.tagging import slugify
@@ -693,11 +694,14 @@ async def answered_for_tag(
     db: DbDep,
     answer: str | None = Query(default=None, pattern="^(yes|no)$"),
     limit: int = Query(default=120, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ) -> list[AnsweredRow]:
     """What has been answered for a tag: where a wrong No is found again.
 
     Latest tagged or suggested first. The row does not record when it was
-    answered, so that is the nearest order there is."""
+    answered, so that is the nearest order there is. `offset` reads further
+    back, a page at a time: without it a tag with more answers than one page
+    kept its older ones out of reach."""
     wanted = (
         ("rejected",)
         if answer == "no"
@@ -712,6 +716,7 @@ async def answered_for_tag(
             .where(AssetTag.tag_id == tag_id, AssetTag.source.in_(wanted), catalogued())
             .order_by(AssetTag.id.desc())
             .limit(limit)
+            .offset(offset)
         )
     ).all()
     return [
@@ -893,6 +898,260 @@ async def delete_tag(tag_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> None:
 # --- a second opinion from Claude, under the budget -----------------------
 #
 # Declared before `/{tag_id}/relearn` so "review" is never parsed as a tag id.
+
+
+# --- review by picture: every tag suggested for one picture, together -------
+#
+# The queue above is one tag at a time. A reviewer's proposals read the other
+# way round (this picture: fairway, bunker, mower), and so does "what did the
+# model say about Tuesday's shoot", so the same waiting rows are also served
+# grouped by picture, in folder order, with filters for who suggested them
+# and where the pictures are.
+
+_ORIGINS = ("clip", "claude", "mcp", "local")
+# Pictures looked at to list the folders and count the queue. Past this the
+# counts are "at least", and the page says so.
+_PICTURE_SCAN = 5000
+
+
+class PictureSuggestion(BaseModel):
+    tag_id: uuid.UUID
+    name: str
+    slug: str
+    confidence: float | None
+    origin: str = "clip"
+    at_ms: int | None = None
+    model: str | None = None
+    demo: bool = False
+
+
+class PictureToReview(BaseModel):
+    asset_id: uuid.UUID
+    filename: str
+    media_type: str
+    library_id: uuid.UUID
+    # The folder inside its library; "" at the library's top.
+    folder: str
+    suggestions: list[PictureSuggestion]
+
+
+class PictureQueue(BaseModel):
+    pictures: list[PictureToReview]
+    # Pictures with something waiting under these filters, shown or not.
+    total: int
+    # True when there are more than were looked at: `total` is a floor.
+    more: bool = False
+    # Waiting suggestions by who made them, for this library and folder
+    # whatever `origin` asks, so the filter can say what each choice holds.
+    origins: dict[str, int]
+    # Folders (of this library, or all) that hold a picture with something
+    # waiting, for the folder filter.
+    folders: list[str]
+
+
+class PictureDecision(BaseModel):
+    accept: list[uuid.UUID] = Field(default_factory=list, max_length=200)
+    reject: list[uuid.UUID] = Field(default_factory=list, max_length=200)
+
+
+def _origin_is(origin: str) -> Any:
+    """Rows older than migration 0025 have no origin: they were the learner's."""
+    if origin == "clip":
+        return or_(AssetTag.origin == "clip", AssetTag.origin.is_(None))
+    return AssetTag.origin == origin
+
+
+def _folder_of(relative_path: str) -> str:
+    return relative_path.replace("\\", "/").rpartition("/")[0]
+
+
+def _like_prefix(text: str) -> str:
+    """`text` as a LIKE pattern that matches only itself."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+@router.get("/review/pictures", response_model=PictureQueue)
+async def pictures_to_review(
+    _user: CurrentUser,
+    db: DbDep,
+    origin: str | None = Query(default=None),
+    library_id: uuid.UUID | None = None,
+    folder: str | None = Query(default=None, max_length=2048),
+    limit: int = Query(default=100, ge=1, le=300),
+) -> PictureQueue:
+    """Pictures with suggestions waiting, in folder order, each with every
+    tag suggested for it. A folder takes in the folders under it."""
+    if origin is not None and origin not in _ORIGINS:
+        raise HTTPException(status_code=422, detail=f"origin is one of {', '.join(_ORIGINS)}")
+    wanted = (folder or "").replace("\\", "/").strip("/")
+
+    where = [AssetTag.source == "suggested", catalogued()]
+    if library_id is not None:
+        where.append(Asset.library_id == library_id)
+    by_origin = [_origin_is(origin)] if origin else []
+    # A folder is a prefix of the path, so the database can do the narrowing.
+    in_folder = (
+        [Asset.relative_path.like(_like_prefix(wanted) + "/%", escape="\\")] if wanted else []
+    )
+
+    # The pictures that have anything waiting, in folder order: the page to
+    # show, and one more to know whether the list stops there.
+    def waiting(*extra: Any) -> Any:
+        return (
+            select(Asset.id, Asset.library_id, Asset.relative_path)
+            .where(
+                catalogued(),
+                *([Asset.library_id == library_id] if library_id is not None else []),
+                *extra,
+                select(AssetTag.id)
+                .where(AssetTag.asset_id == Asset.id, AssetTag.source == "suggested", *by_origin)
+                .exists(),
+            )
+            .order_by(Asset.library_id, Asset.relative_path)
+        )
+
+    page = (await db.execute(waiting(*in_folder).limit(limit))).all()
+
+    # How many there are. The count stops at `_PICTURE_SCAN` pictures: past
+    # that it is "or more".
+    counted = (
+        await db.execute(
+            select(func.count()).select_from(
+                select(AssetTag.asset_id)
+                .join(Asset, Asset.id == AssetTag.asset_id)
+                .where(*where, *by_origin, *in_folder)
+                .distinct()
+                .limit(_PICTURE_SCAN + 1)
+                .subquery()
+            )
+        )
+    ).scalar_one()
+    more = counted > _PICTURE_SCAN
+    total = min(counted, _PICTURE_SCAN)
+
+    # Which folders hold them, whatever folder is being looked at, so another
+    # can be picked. Read from the same number of pictures at most.
+    paths = (
+        await db.execute(
+            select(Asset.relative_path)
+            .join(AssetTag, AssetTag.asset_id == Asset.id)
+            .where(*where, *by_origin)
+            .distinct()
+            .limit(_PICTURE_SCAN)
+        )
+    ).scalars()
+    folders = sorted({_folder_of(path) for path in paths} - {""})
+
+    # Who suggested what, here, whatever source is being looked at.
+    origins: dict[str, int] = {}
+    for who, count in (
+        await db.execute(
+            select(AssetTag.origin, func.count())
+            .join(Asset, Asset.id == AssetTag.asset_id)
+            .where(*where, *in_folder)
+            .group_by(AssetTag.origin)
+        )
+    ).all():
+        origins[who or "clip"] = origins.get(who or "clip", 0) + count
+
+    by_asset: dict[uuid.UUID, list[PictureSuggestion]] = {}
+    assets: dict[uuid.UUID, Asset] = {}
+    if page:
+        ids = [row[0] for row in page]
+        rows = (
+            await db.execute(
+                select(AssetTag, Tag, Asset, Look.model, Look.demo)
+                .join(Tag, Tag.id == AssetTag.tag_id)
+                .join(Asset, Asset.id == AssetTag.asset_id)
+                .outerjoin(Look, Look.id == AssetTag.look_id)
+                .where(
+                    AssetTag.asset_id.in_(ids),
+                    AssetTag.source == "suggested",
+                    *([_origin_is(origin)] if origin else []),
+                )
+                .order_by(AssetTag.confidence.desc().nullslast(), Tag.name)
+            )
+        ).all()
+        for link, tag, asset, repo, demo in rows:
+            assets[asset.id] = asset
+            by_asset.setdefault(asset.id, []).append(
+                PictureSuggestion(
+                    tag_id=tag.id,
+                    name=tag.name,
+                    slug=tag.slug,
+                    confidence=link.confidence,
+                    origin=link.origin or "clip",
+                    at_ms=link.at_ms,
+                    model=(repo.rpartition("/")[2] or repo) if repo else None,
+                    demo=bool(demo),
+                )
+            )
+    return PictureQueue(
+        pictures=[
+            PictureToReview(
+                asset_id=asset_id,
+                filename=assets[asset_id].filename,
+                media_type=assets[asset_id].media_type,
+                library_id=lib,
+                folder=_folder_of(path),
+                suggestions=by_asset[asset_id],
+            )
+            for asset_id, lib, path in page
+            if asset_id in by_asset
+        ],
+        total=total,
+        more=more,
+        origins=origins,
+        folders=folders,
+    )
+
+
+@router.post("/review/pictures/{asset_id}", response_model=BulkDecisionResult)
+async def decide_for_picture(
+    asset_id: uuid.UUID, body: PictureDecision, user: CurrentUser, db: DbDep
+) -> BulkDecisionResult:
+    """Answer several tags suggested for one picture in one transaction.
+    Each tag that changed re-learns once. As with the bulk review of one
+    tag, only rows still waiting change: an answer given meanwhile stands."""
+    both = set(body.accept) & set(body.reject)
+    if both:
+        raise HTTPException(
+            status_code=422, detail=f"{len(both)} tag(s) are in both lists; answer each once"
+        )
+    if not body.accept and not body.reject:
+        raise HTTPException(
+            status_code=422, detail="Nothing to decide: give tags to accept or reject"
+        )
+    if await db.get(Asset, asset_id) is None:
+        raise HTTPException(status_code=404, detail="No such asset")
+
+    async def settle(ids: set[uuid.UUID], **values: object) -> list[uuid.UUID]:
+        if not ids:
+            return []
+        result = await db.execute(
+            update(AssetTag)
+            .where(
+                AssetTag.asset_id == asset_id,
+                AssetTag.tag_id.in_(ids),
+                AssetTag.source == "suggested",
+            )
+            .values(created_by=user.id, **values)
+            .returning(AssetTag.tag_id)
+            .execution_options(synchronize_session=False)
+        )
+        return [row[0] for row in result.all()]
+
+    accepted = await settle(set(body.accept), source="confirmed")
+    rejected = await settle(set(body.reject), source="rejected", confidence=None)
+    await db.commit()
+    for tag_id in [*accepted, *rejected]:
+        _relearn(tag_id)
+    named = len(set(body.accept) | set(body.reject))
+    return BulkDecisionResult(
+        accepted=len(accepted),
+        rejected=len(rejected),
+        skipped=named - len(accepted) - len(rejected),
+    )
 
 
 class ClaudeReviewState(BaseModel):

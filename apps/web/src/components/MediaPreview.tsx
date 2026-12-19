@@ -387,6 +387,10 @@ export default function MediaPreview(props: MediaPreviewProps) {
         used();
         (key === "arrowleft" ? now.onPrev : now.onNext)?.();
       } else if (key === "y" || key === "n") {
+        // Shift+Y and Shift+N mean "the selection" on the page behind. Here
+        // they would answer the one picture on screen instead, so they do
+        // nothing while the viewer is open.
+        if (event.shiftKey) return;
         used();
         // A held key repeats, and each repeat would answer the next clip
         // as soon as the last answer was saved.

@@ -26,6 +26,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import Link from "next/link";
 
 import Shell from "@/components/Shell";
+import TagMore from "@/components/TagMore";
 import {
   api,
   type ClaudeReviewStatus,
@@ -33,14 +34,12 @@ import {
   type TagSummary,
 } from "@/lib/api";
 import { relativeTime, shortDate } from "@/lib/format";
-import { reviewAllLabel, reviewHref } from "@/lib/tagReview";
+import { picturesHref } from "@/lib/pictureReview";
+import { answeredHref, reviewAllLabel, reviewHref } from "@/lib/tagReview";
 import {
   OPENING_SORT,
   ariaSort,
-  deleteQuestion,
   filterTags,
-  mergeQuestion,
-  mergeTargets,
   mergedLine,
   nextSort,
   shownLine,
@@ -91,12 +90,7 @@ export default function TagsPage() {
   const [query, setQuery] = useState("");
   const [onlyWaiting, setOnlyWaiting] = useState(false);
   // The row whose More is open, and which of its three jobs is being done.
-  const [more, setMore] = useState<{
-    tagId: string;
-    doing: "rename" | "merge" | "delete" | null;
-  } | null>(null);
-  const [newName, setNewName] = useState("");
-  const [mergeInto, setMergeInto] = useState("");
+  const [more, setMore] = useState<{ tagId: string } | null>(null);
   const [working, setWorking] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   // What a delete did: its row is gone, so it is said above the table.
@@ -220,14 +214,7 @@ export default function TagsPage() {
 
   function openMore(tag: TagSummary) {
     setMoreError(null);
-    setMore((now) => (now?.tagId === tag.id ? null : { tagId: tag.id, doing: null }));
-  }
-
-  function choose(tag: TagSummary, doing: "rename" | "merge" | "delete") {
-    setMoreError(null);
-    setNewName(tag.name);
-    setMergeInto("");
-    setMore({ tagId: tag.id, doing });
+    setMore((now) => (now?.tagId === tag.id ? null : { tagId: tag.id }));
   }
 
   // One of More's three jobs. A refusal stays in the open row, beside what
@@ -247,8 +234,8 @@ export default function TagsPage() {
     }
   }
 
-  function rename(tag: TagSummary) {
-    const name = newName.trim();
+  function rename(tag: TagSummary, typed: string) {
+    const name = typed.trim();
     if (!name || name === tag.name) {
       setMore(null);
       return;
@@ -259,10 +246,10 @@ export default function TagsPage() {
     });
   }
 
-  function merge(tag: TagSummary) {
-    if (!mergeInto) return;
+  function merge(tag: TagSummary, into: string) {
+    if (!into) return;
     act(async () => {
-      const result = await api.mergeTag(tag.id, mergeInto);
+      const result = await api.mergeTag(tag.id, into);
       setRowNote({ tagId: result.into, ok: true, text: mergedLine(tag.name, result) });
     });
   }
@@ -274,10 +261,10 @@ export default function TagsPage() {
     });
   }
 
-  function header(key: SortKey, label: string) {
+  function header(key: SortKey, label: string, className?: string) {
     const state = ariaSort(sort, key);
     return (
-      <th scope="col" aria-sort={state}>
+      <th scope="col" aria-sort={state} className={className}>
         <button
           type="button"
           className="sortbtn"
@@ -317,15 +304,23 @@ export default function TagsPage() {
         {tags && (
           <span className="faint mono">
             {countOf(tags.length, "tag")} ·{" "}
-            {tags.reduce((n, t) => n + t.pending_count, 0)} waiting for review
+            {tags.reduce((n, t) => n + t.pending_count, 0).toLocaleString("en-US")} waiting for
+            review
           </span>
         )}
         {/* One press into the review, which then walks every tag that has
             something waiting. */}
         {tags && tags.some((t) => t.pending_count > 0) && (
-          <Link className="btn btn-primary" style={{ marginLeft: "auto" }} href={reviewHref()}>
-            {reviewAllLabel(tags)}
-          </Link>
+          <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8, flexWrap: "wrap" }}>
+            {/* The same queue the other way round: one picture, every tag
+                suggested for it. */}
+            <Link className="btn" href={picturesHref()}>
+              Review by picture
+            </Link>
+            <Link className="btn btn-primary" href={reviewHref()}>
+              {reviewAllLabel(tags)}
+            </Link>
+          </span>
         )}
       </div>
 
@@ -367,6 +362,11 @@ export default function TagsPage() {
                 </p>
               )}
             </div>
+            {review.pending_from_claude > 0 && (
+              <Link className="btn" href={picturesHref({ origin: "claude" })}>
+                Review Claude&apos;s suggestions ({review.pending_from_claude})
+              </Link>
+            )}
             {review.configured && (
               <button
                 className="btn btn-primary"
@@ -398,7 +398,12 @@ export default function TagsPage() {
                 {local.mode === "demo" && " In this demonstration they are made up."}
               </p>
             </div>
-            {/* In a new tab while a queue is open, as the table's links are. */}
+            {/* Straight to what it said, which the card used not to offer. */}
+            {local.pending_suggestions > 0 && (
+              <Link className="btn btn-primary" href={picturesHref({ origin: "local" })}>
+                Review its suggestions
+              </Link>
+            )}
             <Link className="btn" href="/browse?view=folders">
               Browse › Folders
             </Link>
@@ -447,7 +452,7 @@ export default function TagsPage() {
                   {header("name", "Tag")}
                   {header("tagged", "Tagged")}
                   {header("waiting", "To review")}
-                  {header("learned", "Learned")}
+                  {header("learned", "Learned", "tagtable-learned")}
                   <th scope="col">
                     <span className="tagtable-hidden">Actions</span>
                   </th>
@@ -456,7 +461,6 @@ export default function TagsPage() {
               <tbody>
                 {shown.map((tag) => {
                   const open = more?.tagId === tag.id ? more : null;
-                  const target = tags.find((t) => t.id === mergeInto);
                   return (
                     <Fragment key={tag.id}>
                       <tr>
@@ -491,18 +495,29 @@ export default function TagsPage() {
                             <span className="faint">—</span>
                           )}
                         </td>
-                        <td className="faint">
+                        <td className="faint tagtable-learned">
                           {tag.learned_at ? shortDate(tag.learned_at) : "not yet"}
                         </td>
                         <td>
-                          <div style={{ whiteSpace: "nowrap" }}>
-                            {tag.pending_count > 0 && (
+                          <div className="tagtable-actions">
+                            {tag.pending_count > 0 ? (
                               <Link
                                 className="btn"
                                 style={{ padding: "4px 10px" }}
                                 href={reviewHref(tag.slug)}
                               >
                                 Review
+                              </Link>
+                            ) : (
+                              // With nothing waiting there is no Review, and
+                              // this is the only way back to a wrong No.
+                              <Link
+                                className="btn"
+                                style={{ padding: "4px 10px" }}
+                                href={answeredHref(tag.slug)}
+                                title={`What has been answered for ${tag.name}, to change an answer`}
+                              >
+                                Answered
                               </Link>
                             )}{" "}
                             <button
@@ -515,7 +530,7 @@ export default function TagsPage() {
                               {relearning === tag.id || watching?.id === tag.id
                                 ? "Re-learning…"
                                 : "Re-learn"}
-                            </button>{" "}
+                            </button>
                             <button
                               className="btn"
                               style={{ padding: "4px 10px" }}
@@ -543,134 +558,16 @@ export default function TagsPage() {
                         </td>
                       </tr>
                       {open && (
-                        <tr className="tagtable-more">
-                          <td colSpan={5}>
-                            <div
-                              className="tagtable-more-row"
-                              role="group"
-                              aria-label={`Change ${tag.name}`}
-                            >
-                              <button
-                                className="btn"
-                                aria-pressed={open.doing === "rename"}
-                                onClick={() => choose(tag, "rename")}
-                              >
-                                Rename
-                              </button>
-                              <button
-                                className="btn"
-                                aria-pressed={open.doing === "merge"}
-                                disabled={tags.length < 2}
-                                onClick={() => choose(tag, "merge")}
-                              >
-                                Merge into…
-                              </button>
-                              <button
-                                className="btn"
-                                aria-pressed={open.doing === "delete"}
-                                onClick={() => choose(tag, "delete")}
-                              >
-                                Delete…
-                              </button>
-                              <button className="btn tagtable-close" onClick={() => setMore(null)}>
-                                Close
-                              </button>
-                            </div>
-                            {open.doing === "rename" && (
-                              <form
-                                className="tagtable-more-row"
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  rename(tag);
-                                }}
-                              >
-                                <input
-                                  className="input"
-                                  autoFocus
-                                  value={newName}
-                                  maxLength={120}
-                                  onChange={(e) => setNewName(e.target.value)}
-                                  aria-label={`New name for ${tag.name}`}
-                                />
-                                <button
-                                  className="btn btn-primary"
-                                  type="submit"
-                                  disabled={working || !newName.trim()}
-                                >
-                                  {working ? "Renaming…" : "Rename"}
-                                </button>
-                              </form>
-                            )}
-                            {open.doing === "merge" && (
-                              <form
-                                className="tagtable-more-row"
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  merge(tag);
-                                }}
-                              >
-                                <select
-                                  className="select"
-                                  autoFocus
-                                  value={mergeInto}
-                                  onChange={(e) => setMergeInto(e.target.value)}
-                                  aria-label={`Merge ${tag.name} into`}
-                                >
-                                  <option value="">Choose the tag to keep</option>
-                                  {mergeTargets(tags, tag).map((t) => (
-                                    <option key={t.id} value={t.id}>
-                                      {t.name} ({t.asset_count})
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  className="btn btn-primary"
-                                  type="submit"
-                                  disabled={working || !target}
-                                >
-                                  {working
-                                    ? "Merging…"
-                                    : target
-                                      ? `Merge into ${target.name}`
-                                      : "Merge"}
-                                </button>
-                                {target && (
-                                  <span className="faint tagtable-more-says">
-                                    {mergeQuestion(tag, target)}
-                                  </span>
-                                )}
-                              </form>
-                            )}
-                            {open.doing === "delete" && (
-                              <div className="tagtable-more-row">
-                                <span className="tagtable-more-says">{deleteQuestion(tag)}</span>
-                                <button
-                                  className="btn tagtable-delete"
-                                  disabled={working}
-                                  onClick={() => remove(tag)}
-                                >
-                                  {working ? "Deleting…" : `Delete ${tag.name}`}
-                                </button>
-                                <button
-                                  className="btn"
-                                  autoFocus
-                                  disabled={working}
-                                  onClick={() => setMore(null)}
-                                >
-                                  Keep it
-                                </button>
-                              </div>
-                            )}
-                            {moreError && (
-                              <div
-                                role="alert"
-                                style={{ marginTop: 8, fontSize: "0.84rem", color: "var(--ember)" }}
-                              >
-                                {moreError}
-                              </div>
-                            )}
-                          </td>
-                        </tr>
+                        <TagMore
+                          tag={tag}
+                          tags={tags}
+                          working={working}
+                          error={moreError}
+                          onRename={(name) => rename(tag, name)}
+                          onMerge={(into) => merge(tag, into)}
+                          onDelete={() => remove(tag)}
+                          onClose={() => setMore(null)}
+                        />
                       )}
                     </Fragment>
                   );
