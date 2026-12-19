@@ -27,6 +27,7 @@ not used on the Mac's catalogue.
   queue is longer than the screen shows.
 - Migration 0053: an index on `asset_tags (source, tag_id)`. Counting
   what is waiting per tag read the whole table without it.
+
 ### Added (2026-12-19) — Google Drive: a guided setup
 Written and tested on Linux against a made-up Drive. Against Google
 itself only a refused key was tried; no real shared drive was read.

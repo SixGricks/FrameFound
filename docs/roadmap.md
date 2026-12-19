@@ -42,6 +42,7 @@ type-to-find. The per-tag review has no source filter.
 **Where.** `apps/web/src/app/tags/`, `lib/tagReview.ts`,
 `lib/tagTable.ts`, `lib/pictureReview.ts`; `api/v1/tags.py`. Guide:
 [tagging.md](tagging.md), "Using it".
+
 ### 2026-12-19 — Built: Google Drive, a guided setup (first piece of the connection plan)
 
 The operator asked on 2026-12-16 for a friendlier way to connect Google
