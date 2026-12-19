@@ -387,7 +387,9 @@ async def _widen_until_filled[T](
         window = min(window * 4, MAX_FRAME_WINDOW)
 
 
-def _best_frame_per_asset(nearest_frames: Select[Any], window: int, limit: int) -> Select[Any]:
+def _best_frame_per_asset(
+    nearest_frames: Select[Any], window: int, limit: int
+) -> Select[*tuple[Any, ...]]:
     """The nearest `limit` assets, each at its best frame, among the `window`
     nearest frames — plus how many frames that window held.
 

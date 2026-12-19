@@ -1802,6 +1802,14 @@ small a {
    desktop, two rows on a phone) rather than underneath it. */
 .tagreview-head {
   scroll-margin-top: 78px;
+  flex-wrap: wrap;
+}
+/* Next tag / Previous tag, at the far end of the review's heading. */
+.tagreview-step {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
 }
 @media (max-width: 900px) {
   .tagreview-head {
@@ -6430,4 +6438,124 @@ s.pill.compare-truth-tag {
   #recent-failures {
     scroll-margin-top: 128px;
   }
+}
+
+/* A tag's Answered list (components/TagAnswered.tsx): which answer each
+   picture has, on the picture. */
+.tile-badge[data-answer="yes"] {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.tile-badge[data-answer="no"] {
+  border-color: var(--ember);
+  color: var(--ember);
+}
+/* What was answered on the review screen, each with Undo. */
+.answered-log {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 14px;
+  font-size: 0.86rem;
+}
+.answered-log-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ---------- the Tags table: sorting, search, and More on a row ---------- */
+
+.tagtable-tools {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+}
+.tagtable-tools .input {
+  width: min(280px, 100%);
+}
+.tagtable-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+/* A column header that sorts: it reads as the header it is, not as a button. */
+.sortbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+.sortbtn:hover {
+  color: var(--paper);
+}
+.sortbtn-mark {
+  display: inline-block;
+  width: 0.8em;
+  font-size: 0.62rem;
+  color: var(--amber);
+}
+.tagtable-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.tagtable-more > td {
+  background: var(--surface-2);
+}
+.tagtable-more-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tagtable-more-row + .tagtable-more-row {
+  margin-top: 10px;
+}
+.tagtable-more-row .input,
+.tagtable-more-row .select {
+  width: min(320px, 100%);
+}
+.tagtable-more-says {
+  flex: 1 1 320px;
+  font-size: 0.86rem;
+}
+.tagtable-close {
+  margin-left: auto;
+  border-color: transparent;
+  background: transparent;
+}
+.tagtable-delete {
+  border-color: var(--ember);
+  color: var(--ember);
+}
+/* "Why these suggestions?" on the review screen. */
+.tagreview-why {
+  margin: 0 0 14px;
+  font-size: 0.88rem;
+}
+.tagreview-why summary {
+  display: inline-block;
+  cursor: pointer;
+  color: var(--paper-dim);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.tagreview-why p {
+  margin: 8px 0 0;
+  max-width: 72ch;
 }

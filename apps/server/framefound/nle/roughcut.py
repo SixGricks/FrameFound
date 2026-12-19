@@ -282,6 +282,8 @@ async def build_rough_cut(
     levels_given: Sequence[float | None] | None = None,
     snap_to_speech: bool = False,
     narration: str | None = None,
+    music: str | None = None,
+    music_gain_db: float | None = None,
 ) -> RoughCut:
     """Lay `cuts` end to end into an FCP7 XML sequence and, with `record`,
     write it into cut history in the session given (which this commits).
@@ -444,9 +446,32 @@ async def build_rough_cut(
             made_by=fcp7.xml_text(_made_by(reading)),
         )
 
+    bed: fcp7.Music | None = None
+    song_id: uuid.UUID | None = None
+    if music and music.strip():
+        song = await find_asset(db, music.strip())
+        song_id = song.id
+        if song.media_type != "audio":
+            raise CutError(
+                f"{song.filename} is not a sound file; `music` takes one (a .wav or .mp3 "
+                "in a library)"
+            )
+        if not song.duration_s:
+            raise CutError(f"{song.filename}: its length is not known yet, so it cannot be laid")
+        song_path = local_path(song, profiles) if profiles else None
+        if song_path is None:
+            song_library = libraries.get(song.library_id)
+            song_root = song_library.root_path.rstrip("/") if song_library else ""
+            song_path = f"{song_root}/{song.relative_path}"
+            if song.filename not in unmapped:
+                unmapped.append(song.filename)
+        bed = fcp7.Music(
+            name=song.filename, path=song_path, duration_s=song.duration_s, gain_db=music_gain_db
+        )
+
     # None (the connector's case) leaves the rate to the first video piece.
     xml = fcp7.build_sequence(
-        title.strip() or DEFAULT_TITLE, built, fps=sequence_fps, narration=under
+        title.strip() or DEFAULT_TITLE, built, fps=sequence_fps, narration=under, music=bed
     )
     total = sum(c.out_s - c.in_s for c in built)
     # What the answer says of the reading, taken now: a failed history
@@ -464,6 +489,15 @@ async def build_rough_cut(
             "voice": reading.voice,
             "synthetic": True,
         }
+    # Asked before history is written: a failed write rolls the session
+    # back, and the clips' names could not be read after that.
+    on_black = await shotlist.pieces_on_black(
+        db,
+        [
+            (assets[cut.id].id, assets[cut.id].filename, piece.in_s, piece.out_s)
+            for cut, piece in zip(cuts, built, strict=True)
+        ],
+    )
     recorded = False
     cut_id: str | None = None
     version: int | None = None
@@ -487,6 +521,8 @@ async def build_rough_cut(
                 parent=revises,
                 provenance=provenance,
                 narration_id=reading_id,
+                music_asset_id=song_id,
+                music_gain_db=music_gain_db,
             )
             # The identity survives the commit without a reload, which an
             # async session cannot do lazily; the version is read back by
@@ -512,6 +548,14 @@ async def build_rough_cut(
             f" {snapped} in or out point{'s' if snapped != 1 else ''} moved to the gap between "
             f"words (at most {SNAP_WITHIN_S:g}s)."
         )
+    if on_black:
+        shown = ", ".join(on_black[:4]) + (
+            f" and {len(on_black) - 4} more" if len(on_black) > 4 else ""
+        )
+        note += (
+            f" {len(on_black)} piece{'s are' if len(on_black) != 1 else ' is'} on black "
+            f"(a capped lens or a fade), check before using: {shown}."
+        )
     if levels_given is None:
         note += levels.summary(gains, targets)
     elif any(gain is not None for gain in gains):
@@ -521,6 +565,14 @@ async def build_rough_cut(
             f" Narration {under.name!r} ({said['seconds']:.1f}s) lies whole on its own "
             "audio track from the start, marked as a synthetic voice; it is not fitted to "
             "the picture."
+        )
+    if bed is not None:
+        covered = min(total, bed.duration_s)
+        note += (
+            f" Music {bed.name!r} lies under the first {covered:.1f}s on two linked tracks "
+            "(left and right)"
+            + (f" at {bed.gain_db:+g} dB" if bed.gain_db else ", at the level it was recorded")
+            + ("; it ends before the picture does." if bed.duration_s < total else ".")
         )
     if unmapped:
         note += (
@@ -561,6 +613,15 @@ class NothingToSend(CutError):
     """No piece of the cut has a clip left in the catalogue. A `CutError`
     so every caller that reads one reads this; its own class so the API can
     answer it as a conflict with the cut rather than a bad request."""
+
+
+async def kept_music(db: AsyncSession, cut: Cut) -> str | None:
+    """The id of the song under `cut`, or None when it has none or the
+    song has left the catalogue: a cut is still worth opening without it."""
+    if cut.music_asset_id is None:
+        return None
+    found = await db.scalar(select(Asset.id).where(Asset.id == cut.music_asset_id))
+    return str(found) if found is not None else None
 
 
 @dataclass(frozen=True)
@@ -630,5 +691,7 @@ async def rebuild(db: AsyncSession, cut: Cut, *, profile: str | None) -> Rebuilt
         sequence_fps=majority_rate(spans),
         levels_given=kept,
         narration=str(cut.narration_id) if cut.narration_id is not None else None,
+        music=await kept_music(db, cut),
+        music_gain_db=cut.music_gain_db,
     )
     return Rebuilt(cut=built, missing=missing, offline=offline)

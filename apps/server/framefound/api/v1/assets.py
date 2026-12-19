@@ -299,7 +299,7 @@ def _looked() -> Any:
     )
 
 
-def folder_level_query(library_id: uuid.UUID, path: str, dialect: str) -> Select[Any]:
+def folder_level_query(library_id: uuid.UUID, path: str, dialect: str) -> Select[*tuple[Any, ...]]:
     """One row per folder directly inside `path`, plus one named "" for the
     files directly in it, each with what it holds; by name, "" first.
 
