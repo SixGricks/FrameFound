@@ -1077,3 +1077,25 @@ def test_a_comparisons_state_on_the_list_comes_from_its_columns() -> None:
     assert comparisons.overall(["done", "stopped"]) == "stopped"
     assert comparisons.overall(["done", "failed"]) == "stopped"
     assert comparisons.overall(["done", "done"]) == "finished"
+
+
+async def test_a_column_that_finished_between_two_reads_is_not_read_as_stopped(
+    factory: Factory,
+) -> None:
+    """The page reads the columns and then their jobs. The handler closes a
+    column and the runner ends its job, and both can happen between the two
+    reads: a column read as running beside a job read as done used to be
+    taken for a handler that returned without closing it, and a column that
+    had just finished was shown as stopped."""
+    comparison = await make(factory)
+    [entry_id] = await add(factory, comparison, await add_model(factory))
+    await set_entry(factory, entry_id, state="running")
+    async with factory() as db:
+        entries = await comparisons.entries_of(db, comparison.id)
+        assert [entry.state for entry in entries] == ["running"]
+        await set_entry(factory, entry_id, state="done", message="")
+        await set_job(factory, entry_id, state="done")
+        found = await comparisons.jobs_of(db, entries)
+        [entry] = entries
+        assert found[entry.id].state == "done"
+        assert comparisons.shown(entry, found[entry.id], NOW)[0] == "done"
