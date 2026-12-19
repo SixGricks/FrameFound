@@ -6,6 +6,24 @@ versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added (2026-12-19) — Google Drive: a guided setup
+Written and tested on Linux against a made-up Drive. Against Google
+itself only a refused key was tried; no real shared drive was read.
+- **Security → Google Drive** walks through the setup in six numbered
+  steps with links into Google Cloud, takes the key as a chosen file,
+  and has a **Copy** button for the address to invite.
+- **Test connection** says what the account can see, or which step is
+  missing: key refused, Drive API not turned on, nothing shared yet
+  (`POST /gdrive/test`).
+- **Choose from Drive…** on the Drive page and for training folders:
+  click down from the shared drives to a folder instead of pasting a
+  link (`GET /gdrive/browse`).
+
+### Fixed (2026-12-19) — the Drive organizer in a shared drive
+- The organizer's calls did not tell Google they understand shared
+  drives, so a shoot in one was "not found". Every file call now does.
+  Read from the code and fixed with a test; not confirmed on the Mac.
+
 ### Added (2026-12-18) — Phase 4: music under a cut
 Written and tested on Linux; the timeline has not been opened in Premiere.
 - `build_rough_cut` takes `music` (a sound file in a library) and

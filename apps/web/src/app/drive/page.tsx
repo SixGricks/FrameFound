@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 
+import DriveFolderBrowser from "@/components/DriveFolderBrowser";
 import Shell from "@/components/Shell";
 import {
   api,
@@ -17,6 +18,7 @@ import {
   type GdriveRename,
   type GdriveSettings,
 } from "@/lib/api";
+import { folderLink } from "@/lib/driveSetup";
 import { usePageTitle } from "@/lib/hooks";
 
 function renumber(renames: GdriveRename[]): GdriveRename[] {
@@ -41,6 +43,7 @@ export default function DrivePage() {
   const [busy, setBusy] = useState<"preview" | "apply" | "undo" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState(false);
 
   useEffect(() => {
     api.gdriveSettings().then(setSettings).catch(() => setSettings(null));
@@ -128,17 +131,17 @@ export default function DrivePage() {
       {settings && !settings.configured && (
         <div className="card">
           <p style={{ marginTop: 0 }}>
-            Not connected yet. Add a Google service account on the{" "}
-            <Link href="/security">Security page</Link>, then share each
-            property folder in Drive with the account&apos;s email address. Only
-            folders you share are visible to it.
+            Not connected yet. The <Link href="/security">Security page</Link>{" "}
+            walks through it: a service account in Google Cloud, its key file,
+            and one invitation to your shared drive. Only what you add it to
+            is visible to it.
           </p>
         </div>
       )}
 
       <div className="card">
         <p className="faint" style={{ marginTop: 0 }}>
-          Paste a Drive folder link. FrameFound classifies every photo — from
+          Choose a folder from Drive, or paste its link. FrameFound classifies every photo — from
           the catalogue when the shoot is on the NAS, otherwise from a small
           Drive thumbnail — and proposes gallery-order names like{" "}
           <span className="mono">01 - Front exterior - IMG_1724.jpg</span>.
@@ -158,6 +161,15 @@ export default function DrivePage() {
             }}
             aria-label="Drive folder link"
           />
+          {settings?.configured && settings.enabled && (
+            <button
+              className="btn"
+              disabled={busy !== null || browsing}
+              onClick={() => setBrowsing(true)}
+            >
+              Choose from Drive…
+            </button>
+          )}
           <button
             className="btn btn-primary"
             disabled={busy !== null || !folder.trim()}
@@ -174,6 +186,15 @@ export default function DrivePage() {
             {busy === "undo" ? "Undoing…" : "Undo last organize"}
           </button>
         </div>
+        {browsing && (
+          <DriveFolderBrowser
+            onClose={() => setBrowsing(false)}
+            onChoose={(chosen) => {
+              setFolder(folderLink(chosen.id));
+              setBrowsing(false);
+            }}
+          />
+        )}
         {busy === "preview" && (
           <p className="faint mono">
             Listing the folder and classifying… big folders can take a minute.

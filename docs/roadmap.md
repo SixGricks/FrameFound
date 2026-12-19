@@ -3,6 +3,43 @@
 Versioning: SemVer. MVP = end of Milestone 8 ≈ v0.9; v1.0 after beta feedback.
 Each milestone maps to a GitHub Milestone; items become issues at milestone start.
 
+### 2026-12-19 — Built: Google Drive, a guided setup (first piece of the connection plan)
+
+The operator asked on 2026-12-16 for a friendlier way to connect Google
+Drive and liked the recommendation: keep the service account, make the
+setup guided, and add "Sign in with Google" beside it later. This is
+the first half. "Built" means written and tested against a made-up
+Drive: **no real shared drive was read from here**. The only thing
+tried against Google itself was a made-up key, which Google refused and
+the page reported as such.
+
+**What it does.**
+
+- **Numbered steps** on Security, each with a link to where it is done
+  in Google Cloud, including turning on the Drive API (the old card left
+  that out) and what to do when Google refuses to create a key.
+- **The key is a chosen file**, checked before it is sent; pasting is
+  still there.
+- **Test connection**: one token, then the shared drives and the folders
+  shared one by one. Each failure has its own sentence and points at the
+  step that fixes it.
+- **Invite once**: the address with a Copy button, and the advice to add
+  it to the shared drive rather than folder by folder.
+- **A folder browser** on the Drive page and for training folders.
+- **Shared drives fixed**: every organizer call now passes
+  `supportsAllDrives`, and listings ask for shared-drive items.
+
+**To check on the Mac.** Run Test connection with the real key; open the
+"Intel Auctions" shared drive in the browser; preview one shoot there.
+Whether the old fault was real is settled by that preview.
+
+**Not built.** Sign in with Google (the second half of the plan), and
+listing delivery to Drive.
+
+**Where.** `integrations/gdrive.py`, `api/v1/gdrive.py`,
+`components/GdriveCard.tsx`, `components/DriveFolderBrowser.tsx`,
+`lib/driveSetup.ts`.
+
 ### 2026-12-18 — Built: music under a cut, on linked left and right tracks (brief item 12)
 
 The line left over from the lost brief: "stereo music written as two
