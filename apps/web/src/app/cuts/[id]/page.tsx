@@ -37,6 +37,7 @@ import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 
 import CutCompare from "@/components/CutCompare";
+import CutPreview from "@/components/CutPreview";
 import CutShots from "@/components/CutShots";
 import DraftCard from "@/components/DraftCard";
 import DraftCutForm, { type DraftSeed } from "@/components/DraftCutForm";
@@ -791,6 +792,8 @@ function CutInner() {
           </ul>
         </div>
       )}
+
+      {shown.pieces.length > 0 && <CutPreview cutId={shown.id} canAsk={canChange} />}
 
       <PremiereDownload
         cutId={shown.id}

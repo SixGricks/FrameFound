@@ -15,6 +15,7 @@ from framefound.api.v1.clip_looks import router as clip_looks_router
 from framefound.api.v1.cuts import router as cuts_router
 from framefound.api.v1.develop import router as develop_router
 from framefound.api.v1.duplicates import router as duplicates_router
+from framefound.api.v1.face_recheck import router as face_recheck_router
 from framefound.api.v1.gdrive import router as gdrive_router
 from framefound.api.v1.libraries import router as libraries_router
 from framefound.api.v1.listing_suggestions import router as listing_suggestions_router
@@ -26,6 +27,7 @@ from framefound.api.v1.maintenance import router as maintenance_router
 from framefound.api.v1.media import router as media_router
 from framefound.api.v1.panel import router as panel_router
 from framefound.api.v1.people import router as people_router
+from framefound.api.v1.people_merges import router as people_merges_router
 from framefound.api.v1.places import router as places_router
 from framefound.api.v1.remote_access import router as remote_access_router
 from framefound.api.v1.search import router as search_router
@@ -37,6 +39,7 @@ from framefound.api.v1.speaker import router as speaker_router
 from framefound.api.v1.storage import router as storage_router
 from framefound.api.v1.system import router as system_router
 from framefound.api.v1.tags import router as tags_router
+from framefound.api.v1.who_spoke import router as who_spoke_router
 from framefound.auth.router import router as auth_router
 
 api_v1 = APIRouter()
@@ -44,6 +47,7 @@ api_v1.include_router(auth_router)
 api_v1.include_router(system_router)
 api_v1.include_router(libraries_router)
 api_v1.include_router(assets_router)
+api_v1.include_router(who_spoke_router)
 api_v1.include_router(media_router)
 api_v1.include_router(search_router)
 api_v1.include_router(selects_router)
@@ -52,6 +56,10 @@ api_v1.include_router(storage_router)
 api_v1.include_router(duplicates_router)
 api_v1.include_router(places_router)
 api_v1.include_router(basemaps_router)
+# Before the people router: its `/{person_id}` routes would read "recheck"
+# as a person's id.
+api_v1.include_router(face_recheck_router)
+api_v1.include_router(people_merges_router)
 api_v1.include_router(people_router)
 api_v1.include_router(tags_router)
 api_v1.include_router(slideshows_router)
