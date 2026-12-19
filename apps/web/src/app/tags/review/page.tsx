@@ -22,6 +22,11 @@
 // emptied from inside the viewer carries on in the viewer on the next tag:
 // a clip can rarely be judged from a thumbnail.
 //
+// Every answer can be undone for as long as the screen is open: the sets of
+// answers given here are listed with Undo, which puts those pictures back
+// to be reviewed. Answered, beside Waiting, lists everything ever answered
+// for the tag, so a wrong No from another day can be found and changed.
+//
 // Every answer re-learns the tag, and the re-learn can bring more
 // suggestions. The queue reads itself again when that finishes and says how
 // many arrived, rather than waiting for a reload.
@@ -36,6 +41,7 @@ import {
   SuggestionPicture,
   suggestionDetail,
 } from "@/components/TagSuggestion";
+import TagAnswered from "@/components/TagAnswered";
 import TagViewer from "@/components/TagViewer";
 import { api, type PendingSuggestion, type TagSummary } from "@/lib/api";
 import { setChatContext } from "@/lib/chatContext";
@@ -43,6 +49,7 @@ import { usePageTitle } from "@/lib/hooks";
 import { typingInto } from "@/lib/keys";
 import { momentSeconds } from "@/lib/looks";
 import {
+  answeredLine,
   arrivals,
   arrivedLine,
   firstWaiting,
@@ -51,7 +58,9 @@ import {
   restLine,
   reviewHref,
   stepTitle,
+  undoneLine,
   waitingLine,
+  type Answered,
 } from "@/lib/tagReview";
 
 // How long the screen waits for the re-learn an answer started, and how
@@ -83,6 +92,13 @@ function TagReview() {
     before: string | null;
     until: number;
   } | null>(null);
+
+  // The sets of answers given since this screen was opened, newest first,
+  // across every tag it has walked: each can be undone.
+  const [log, setLog] = useState<Answered[]>([]);
+  const logKey = useRef(0);
+  // Waiting (the queue) or Answered (what was said before).
+  const [tab, setTab] = useState<"waiting" | "answered">("waiting");
 
   const title = useRef<HTMLHeadingElement>(null);
   // Which reading of a queue a response belongs to: a slow one for one tag
@@ -132,6 +148,7 @@ function TagReview() {
     setAnswerFailed(false);
     setViewing(null);
     setWatching(null);
+    setTab("waiting");
     if (!openId) return;
     api
       .pendingForTag(openId)
@@ -182,6 +199,18 @@ function TagReview() {
         // recorded, but this grid is not theirs.
         if (ticket !== reading.current) return;
         const done = new Set([...accept, ...reject]);
+        if (result.accepted || result.rejected) {
+          logKey.current += 1;
+          const entry: Answered = {
+            key: logKey.current,
+            tagId: open.id,
+            tagName: open.name,
+            accept,
+            reject,
+            undone: false,
+          };
+          setLog((entries) => [entry, ...entries]);
+        }
         const parts = [];
         if (result.accepted) parts.push(`${result.accepted} confirmed`);
         if (result.rejected) parts.push(`${result.rejected} rejected`);
@@ -265,6 +294,39 @@ function TagReview() {
       clearInterval(timer);
     };
   }, [watching]);
+
+  /** Read the open tag's queue again, in place. */
+  const rereadQueue = useCallback(async (tagId: string) => {
+    const ticket = reading.current;
+    try {
+      const again = await api.pendingForTag(tagId);
+      if (ticket === reading.current) setPending(again);
+    } catch {
+      // The queue on screen is still right as far as it goes.
+    }
+  }, []);
+
+  /** Put one set of answers back to be reviewed. */
+  async function undo(entry: Answered) {
+    if (busy) return;
+    const ids = [...entry.accept, ...entry.reject];
+    setBusy(true);
+    setAnswerFailed(false);
+    try {
+      const result = await api.changeTagAnswers(entry.tagId, ids, "waiting");
+      setLog((entries) =>
+        entries.map((each) => (each.key === entry.key ? { ...each, undone: true } : each)),
+      );
+      setAnswer(undoneLine(entry.tagName, result.changed, ids.length));
+      await loadTags();
+      if (entry.tagId === openId) await rereadQueue(entry.tagId);
+    } catch (err) {
+      setAnswer(err instanceof Error ? err.message : "the undo could not be sent");
+      setAnswerFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   /** Tick one tile, or a range from the last one ticked when shift is held. */
   function choose(index: number, shift: boolean) {
@@ -359,7 +421,7 @@ function TagReview() {
   useEffect(() => {
     if (!openId) return;
     function onKey(event: KeyboardEvent) {
-      if (looking) return;
+      if (looking || tab !== "waiting") return;
       if (typingInto(event.target)) return;
       // A held key repeats: a held Y would answer picture after picture.
       if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
@@ -393,7 +455,7 @@ function TagReview() {
     return () => window.removeEventListener("keydown", onKey);
     // `ticked` stands for `selectedIds`, which is a new array each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openId, looking, busy, ticked, decide, answerFocused, nextTag, previousTag, goTo]);
+  }, [openId, looking, tab, busy, ticked, decide, answerFocused, nextTag, previousTag, goTo]);
 
   /** Where focus goes when the viewer closes: the tile last on screen. */
   function focusAfterViewing(): HTMLElement | null {
@@ -500,7 +562,62 @@ function TagReview() {
         </div>
       )}
 
-      {queueProblem ? (
+      {log.some((entry) => !entry.undone) && (
+        <div className="card answered-log" aria-label="Answered on this screen">
+          {log
+            .filter((entry) => !entry.undone)
+            .slice(0, 5)
+            .map((entry) => (
+              <div className="answered-log-row" key={entry.key}>
+                <span>{answeredLine(entry)}</span>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 10px" }}
+                  disabled={busy}
+                  onClick={() => undo(entry)}
+                  title="Put these back to be reviewed"
+                >
+                  Undo
+                </button>
+              </div>
+            ))}
+        </div>
+      )}
+
+      <div className="toolbar" role="group" aria-label="What to show">
+        <button
+          type="button"
+          className="btn"
+          aria-pressed={tab === "waiting"}
+          onClick={() => setTab("waiting")}
+        >
+          Waiting{pending ? ` (${pending.length})` : ""}
+        </button>
+        <button
+          type="button"
+          className="btn"
+          aria-pressed={tab === "answered"}
+          onClick={() => {
+            // The list has notices of its own; the queue's would sit above them.
+            setAnswer(null);
+            setTab("answered");
+          }}
+          title="Everything answered for this tag, to find and change a wrong answer"
+        >
+          Answered
+        </button>
+      </div>
+
+      {tab === "answered" ? (
+        <TagAnswered
+          tag={open}
+          onChanged={() => {
+            loadTags();
+            rereadQueue(open.id);
+          }}
+        />
+      ) : queueProblem ? (
         <div className="card" role="alert" style={{ borderColor: "var(--ember)" }}>
           Could not open the queue: {queueProblem}
         </div>

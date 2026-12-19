@@ -103,3 +103,34 @@ export function reviewAllLabel(tags: readonly Waiting[]): string {
   const waiting = tags.reduce((sum, tag) => sum + tag.pending_count, 0);
   return `Review everything waiting (${waiting})`;
 }
+
+/** One set of answers given on the review screen, kept so it can be undone. */
+export interface Answered {
+  key: number;
+  tagId: string;
+  tagName: string;
+  accept: string[];
+  reject: string[];
+  undone: boolean;
+}
+
+/** "Barn: 2 yes, 1 no", for the list of what was answered here. */
+export function answeredLine(entry: Pick<Answered, "tagName" | "accept" | "reject">): string {
+  const parts: string[] = [];
+  if (entry.accept.length) parts.push(`${entry.accept.length} yes`);
+  if (entry.reject.length) parts.push(`${entry.reject.length} no`);
+  return `${entry.tagName}: ${parts.join(", ") || "nothing"}`;
+}
+
+/** What Undo did, from how many the server put back and how many it named. */
+export function undoneLine(tagName: string, changed: number, asked: number): string {
+  if (!changed) return `Nothing to undo for ${tagName}: those answers were already changed.`;
+  const back = `${changed} put back to be reviewed for ${tagName}.`;
+  return changed < asked ? `${back} ${asked - changed} had been changed since.` : back;
+}
+
+/** What changing an answer in the Answered list did. */
+export function changedLine(filename: string, to: "waiting" | "yes" | "no", tagName: string): string {
+  if (to === "waiting") return `${filename} is waiting to be reviewed for ${tagName} again.`;
+  return to === "yes" ? `${filename} is ${tagName}.` : `${filename} is not ${tagName}.`;
+}
