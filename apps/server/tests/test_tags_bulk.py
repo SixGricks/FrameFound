@@ -72,7 +72,11 @@ async def test_many_answers_in_one_request_relearn_once(env: dict) -> None:  # n
         json={"accept": [str(i) for i in ids[:4]], "reject": [str(i) for i in ids[4:]]},
     )
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"accepted": 4, "rejected": 2, "skipped": 0}
+    body = resp.json()
+    assert (body["accepted"], body["rejected"], body["skipped"]) == (4, 2, 0)
+    # It names what it changed, so an Undo can put back exactly that.
+    assert sorted(body["accepted_ids"]) == sorted(str(i) for i in ids[:4])
+    assert sorted(body["rejected_ids"]) == sorted(str(i) for i in ids[4:])
     sources = await _sources(env, tag_id)
     assert [sources[i] for i in ids] == ["confirmed"] * 4 + ["rejected"] * 2
     # The point of bulk: one re-learn for six answers, not six.
@@ -100,7 +104,15 @@ async def test_settled_answers_are_never_overturned_by_a_stale_page(env: dict) -
         f"/api/v1/tags/{tag_id}/decide",
         json={"accept": [str(ids[0]), str(ids[1])], "reject": [str(first), str(ids[2])]},
     )
-    assert resp.json() == {"accepted": 1, "rejected": 1, "skipped": 2}
+    assert resp.json() == {
+        "accepted": 1,
+        "rejected": 1,
+        "skipped": 2,
+        # Only the two it changed; the earlier no and the hand tag are not
+        # this request's to undo.
+        "accepted_ids": [str(ids[1])],
+        "rejected_ids": [str(ids[2])],
+    }
     sources = await _sources(env, tag_id)
     assert sources[ids[0]] == "rejected", "an earlier no stays a no"
     assert sources[first] == "manual", "a hand tag is never rejected in bulk"
@@ -113,7 +125,13 @@ async def test_unknown_or_foreign_assets_are_skipped(env: dict) -> None:  # noqa
     resp = await env["client"].post(
         f"/api/v1/tags/{tag_id}/decide", json={"accept": [str(ids[0]), str(stranger)]}
     )
-    assert resp.json() == {"accepted": 1, "rejected": 0, "skipped": 1}
+    assert resp.json() == {
+        "accepted": 1,
+        "rejected": 0,
+        "skipped": 1,
+        "accepted_ids": [str(ids[0])],
+        "rejected_ids": [],
+    }
 
 
 async def test_nothing_changed_means_nothing_relearned(env: dict) -> None:  # noqa: F811

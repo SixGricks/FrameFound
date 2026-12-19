@@ -166,28 +166,29 @@ function PictureReview() {
           accept: accept.map((s) => s.tag_id),
           reject: reject.map((s) => s.tag_id),
         });
+        // What this request changed is this screen's to undo. Anything
+        // answered elsewhere meanwhile was left alone by the server: show
+        // what is stored for it, and offer no Undo there.
         let said: Record<string, Answer> = {
-          ...Object.fromEntries(accept.map((s) => [s.tag_id, "yes" as Answer])),
-          ...Object.fromEntries(reject.map((s) => [s.tag_id, "no" as Answer])),
+          ...Object.fromEntries(result.accepted_ids.map((id) => [id, "yes" as Answer])),
+          ...Object.fromEntries(result.rejected_ids.map((id) => [id, "no" as Answer])),
         };
         if (result.skipped) {
-          // Some were answered elsewhere meanwhile and the server left them
-          // alone. Show what is stored, not what was asked for, and offer no
-          // Undo on these: it would put someone else's answer back in the
-          // queue.
-          const asked = Object.keys(said);
+          const others = [...accept, ...reject].map((s) => s.tag_id).filter((id) => !(id in said));
           const stored = await api.assetTags(picture.asset_id).catch(() => null);
-          if (stored) {
-            const now = new Map(stored.map((row) => [row.tag_id, row.source]));
-            said = Object.fromEntries(
-              asked.flatMap((tagId) => {
-                const source = now.get(tagId);
-                if (source === "suggested") return [];
-                return [[tagId, source === "rejected" || !source ? "no" : "yes"] as const];
-              }),
-            );
-          }
-          setSettled((before) => new Set([...before, ...asked.map((t) => `${picture.asset_id}:${t}`)]));
+          const now = new Map((stored ?? []).map((row) => [row.tag_id, row.source]));
+          const theirs = Object.fromEntries(
+            others.flatMap((tagId) => {
+              const source = now.get(tagId);
+              // Not readable, or waiting again: leave the chip open.
+              if (!stored || source === "suggested") return [];
+              return [[tagId, source === "rejected" || !source ? "no" : "yes"] as const];
+            }),
+          );
+          said = { ...said, ...theirs };
+          setSettled(
+            (before) => new Set([...before, ...Object.keys(theirs).map((t) => `${picture.asset_id}:${t}`)]),
+          );
         }
         const next = {
           ...answers,

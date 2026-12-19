@@ -21,8 +21,8 @@ example. No records a rejection, and the same wrong guess is never offered
 again. The **Tags** page has a review queue if you would rather work through
 them in bulk than one asset at a time.
 
-**Answer them in bulk.** On the Tags page, press **Review** beside a tag; the
-page scrolls to its queue. The queue is strongest first, so there is usually
+**Answer them in bulk.** On the Tags page, press **Review** beside a tag; its
+queue opens on a screen of its own. The queue is strongest first, so there is usually
 one line between right and wrong — draw it, then answer everything above it
 at once:
 
@@ -76,6 +76,29 @@ them loses a selection or an open panel by looking:
   looks and the tick chooses; **Space** chooses from the viewer.
 - **Slideshows.** A proposed photograph opens large and can be removed from
   there.
+
+**From one tag to the next.** When a tag's queue is empty the review screen
+moves to the next tag that has suggestions waiting and says so. **Next tag**
+and **Previous tag** (or **]** and **[**) do the same at any time.
+
+**Undo, and what was answered before.** Each set of answers is listed on the
+review screen with **Undo**, which puts that set back in the queue. Undo
+covers only what your press changed: a suggestion somebody answered
+elsewhere in the meantime is left as they answered it. **Answered**, beside
+Waiting, lists everything ever answered for the tag, latest first, and
+changes any one of them to yes, no or waiting again. **Why these
+suggestions?** on the same screen says how the tag was learned.
+
+**Review by picture.** **Review by picture** on the Tags page turns the queue
+round: one picture at a time, with every tag suggested for it. Answer each
+tag with Yes or No, or the lot with **A** (add all) and **R** (refuse all);
+**←** and **→** (or **[** and **]**) step between pictures. It can be
+narrowed to one library, one folder, or to the suggestions Claude made.
+
+**Housekeeping.** **More** on a tag's row renames it, merges it into another
+tag, or deletes it. The table sorts by any column, has a search box, and
+can show only the tags with suggestions waiting. None of this touches a
+file: tags live in FrameFound's catalogue.
 
 In the table, a tag's name and its **Tagged** count open Browse filtered to
 that tag — the way to see what a round of answers just tagged. While a queue

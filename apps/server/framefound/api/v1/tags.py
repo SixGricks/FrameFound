@@ -81,6 +81,11 @@ class BulkDecisionResult(BaseModel):
     # meantime (another tab, the asset page, Claude in chat), or never a
     # suggestion of this tag. Left exactly as they were.
     skipped: int
+    # Which ones changed: the assets, for answers about one tag; the tags,
+    # for answers about one picture. An Undo built from these puts back
+    # only what this request did, never an answer someone else gave.
+    accepted_ids: list[uuid.UUID] = Field(default_factory=list)
+    rejected_ids: list[uuid.UUID] = Field(default_factory=list)
 
 
 class PendingSuggestion(BaseModel):
@@ -464,7 +469,7 @@ async def decide_many(
 
     named = len(set(accept) | set(reject))
 
-    async def settle(ids: list[uuid.UUID], **values: object) -> int:
+    async def settle(ids: list[uuid.UUID], **values: object) -> list[uuid.UUID]:
         """One conditional UPDATE: the "still waiting" check and the write are
         the same statement. Reading the rows first and writing them by id
         let an answer committed in between (the asset page, another tab,
@@ -472,7 +477,7 @@ async def decide_many(
         WHERE after any row lock it waits on, so a row settled meanwhile is
         simply not matched — and counted as skipped."""
         if not ids:
-            return 0
+            return []
         result = await db.execute(
             update(AssetTag)
             .where(
@@ -484,14 +489,15 @@ async def decide_many(
             .returning(AssetTag.asset_id)
             .execution_options(synchronize_session=False)
         )
-        return len(result.all())
+        return [row[0] for row in result.all()]
 
-    accepted = await settle(list(set(accept)), source="confirmed")
-    if accepted:
+    accepted_ids = await settle(list(set(accept)), source="confirmed")
+    if accepted_ids:
         # Said yes to here, so it is one of these libraries' tags.
         for asset_id in set(accept):
             await tag_vocabulary.used(db, asset_id, tag_id)
-    rejected = await settle(list(set(reject)), source="rejected", confidence=None)
+    rejected_ids = await settle(list(set(reject)), source="rejected", confidence=None)
+    accepted, rejected = len(accepted_ids), len(rejected_ids)
     await db.commit()
     if accepted or rejected:
         _relearn(tag_id)
@@ -503,7 +509,13 @@ async def decide_many(
         rejected=rejected,
         skipped=skipped,
     )
-    return BulkDecisionResult(accepted=accepted, rejected=rejected, skipped=skipped)
+    return BulkDecisionResult(
+        accepted=accepted,
+        rejected=rejected,
+        skipped=skipped,
+        accepted_ids=accepted_ids,
+        rejected_ids=rejected_ids,
+    )
 
 
 @router.post("/{tag_id}/decide", response_model=BulkDecisionResult)
@@ -1026,6 +1038,8 @@ async def decide_for_picture(
         accepted=len(accepted),
         rejected=len(rejected),
         skipped=named - len(accepted) - len(rejected),
+        accepted_ids=accepted,
+        rejected_ids=rejected,
     )
 
 
