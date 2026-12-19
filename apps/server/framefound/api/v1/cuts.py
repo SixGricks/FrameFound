@@ -50,6 +50,7 @@ from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,8 +76,9 @@ from framefound.db.models import (
 )
 from framefound.local_models import availability, jobs
 from framefound.local_models.kinds import is_demo_runtime
+from framefound.media import cut_render
 from framefound.media import folders as folders_lib
-from framefound.nle import drafts, roughcut, shotlist
+from framefound.nle import cut_import, drafts, roughcut, shotlist
 
 # The lane's task module brings the queue's client for the wake-up, and with
 # it every kind of job (`draft_cut` among them, registered by nle.drafts).
@@ -1309,5 +1311,204 @@ async def delete_cut(cut_id: uuid.UUID, user: CurrentUser, db: DbDep, request: R
         db, "cuts.deleted", actor_user_id=user.id, ip=client_ip(request), detail=detail
     )
     await db.commit()
+    from framefound.config import get_settings
+
+    cut_render.forget(get_settings().data_dir, cut_id)
     log.info("cuts.deleted", cut_id=str(cut_id), by=str(user.id))
     return Response(status_code=204)
+
+
+# ------------------------------------------------------- a finished timeline
+
+
+class ImportIn(BaseModel):
+    library_id: uuid.UUID
+    # The timeline file's text (Final Cut Pro 7 XML), read by the browser.
+    xml: str = Field(min_length=1, max_length=cut_import.MAX_CHARS)
+    filename: str = Field(default="", max_length=300)
+    title: str = Field(default="", max_length=300)
+    client: str = Field(default="", max_length=200)
+    # When it was cut; the page sends the file's own date.
+    cut_on: datetime | None = None
+    # False: say what would be recorded. True: record it.
+    record: bool = False
+
+
+class ImportLineOut(_Out):
+    name: str
+    in_s: float
+    out_s: float
+    asset_id: uuid.UUID | None
+    relative_path: str | None
+
+
+class ImportOut(_Out):
+    title: str
+    pieces: int
+    matched: int
+    duration_s: float
+    unmatched: list[str]
+    lines: list[ImportLineOut]
+    # A cut already in history with this title and these pieces.
+    already_id: uuid.UUID | None
+    # The cut this call recorded.
+    recorded_id: uuid.UUID | None
+
+
+IMPORT_LINES = 400
+
+
+@router.post("/import", response_model=ImportOut)
+async def import_timeline(
+    body: ImportIn, user: CurrentUser, db: DbDep, request: Request
+) -> ImportOut:
+    """Read a finished Premiere timeline and, with `record`, put it in cut
+    history, so its shots count as used (nle/cut_import.py). Clips are
+    matched by file name; the footage is not opened."""
+    if user.role == "readonly":
+        raise HTTPException(403, "A read-only account cannot import a timeline.")
+    library = await db.get(Library, body.library_id)
+    if library is None:
+        raise HTTPException(404, "No such library.")
+    try:
+        reading = await cut_import.read(
+            db, library, body.xml, title=body.title, filename=body.filename
+        )
+        recorded: Cut | None = None
+        if body.record:
+            recorded = await cut_import.record(
+                db, reading, client=body.client, cut_on=body.cut_on, created_by=user.id
+            )
+    except cut_import.CannotImport as err:
+        raise HTTPException(409 if body.record else 422, str(err)) from None
+    if recorded is not None:
+        await auth_service.audit(
+            db,
+            "cuts.imported",
+            actor_user_id=user.id,
+            ip=client_ip(request),
+            detail={"cut_id": str(recorded.id), "title": recorded.title, "pieces": reading.matched},
+        )
+        await db.commit()
+        log.info("cuts.imported", cut_id=str(recorded.id), by=str(user.id))
+    return ImportOut(
+        title=reading.title,
+        pieces=len(reading.lines),
+        matched=reading.matched,
+        duration_s=reading.duration_s,
+        unmatched=reading.unmatched,
+        lines=[
+            ImportLineOut(
+                name=line.name,
+                in_s=line.in_s,
+                out_s=line.out_s,
+                asset_id=line.asset_id,
+                relative_path=line.relative_path,
+            )
+            for line in reading.lines[:IMPORT_LINES]
+        ],
+        already_id=reading.already.id if reading.already else None,
+        recorded_id=recorded.id if recorded else None,
+    )
+
+
+# ------------------------------------------------------------- a preview
+
+
+class RenderIn(BaseModel):
+    # Burn the transcript's lines into the picture.
+    captions: bool = False
+    # Show the speaker's name at the start of a piece whose lines are named.
+    names: bool = False
+
+
+class RenderOut(_Out):
+    # none | queued | working | done | failed
+    state: str
+    message: str
+    captions: bool
+    names: bool
+    pieces: int
+    pieces_done: int
+    duration_s: float
+    bytes: int
+    asked_at: datetime | None
+    finished_at: datetime | None
+    left_out: list[str]
+    # Where the finished file is, for a browser that is signed in.
+    url: str | None
+
+
+def _render_out(cut_id: uuid.UUID, status: cut_render.Status) -> RenderOut:
+    def when(text: str | None) -> datetime | None:
+        try:
+            return datetime.fromisoformat(text) if text else None
+        except ValueError:
+            return None
+
+    return RenderOut(
+        state=status.state,
+        message=status.message,
+        captions=status.captions,
+        names=status.names,
+        pieces=status.pieces,
+        pieces_done=status.pieces_done,
+        duration_s=status.duration_s,
+        bytes=status.bytes,
+        asked_at=when(status.asked_at),
+        finished_at=when(status.finished_at),
+        left_out=status.left_out,
+        url=f"/api/v1/cuts/{cut_id}/render/file" if status.state == cut_render.DONE else None,
+    )
+
+
+@router.get("/{cut_id}/render", response_model=RenderOut)
+async def read_render(cut_id: uuid.UUID, _user: CurrentUser, db: DbDep, deps: DepsDep) -> RenderOut:
+    """Whether this version has a preview to watch, is being rendered, or
+    why the last render stopped."""
+    await _cut(db, cut_id)
+    return _render_out(cut_id, cut_render.read_status(deps.settings.data_dir, cut_id))
+
+
+@router.post("/{cut_id}/render", status_code=202, response_model=RenderOut)
+async def ask_render(
+    cut_id: uuid.UUID,
+    user: CurrentUser,
+    db: DbDep,
+    deps: DepsDep,
+    body: RenderIn | None = None,
+) -> RenderOut:
+    """Render this version to one MP4 from the proxies, to watch or send: a
+    preview, not an export (media/cut_render.py). Asked for again, it is made
+    again and replaces the last. One already under way is left to finish."""
+    if user.role == "readonly":
+        raise HTTPException(403, "A read-only account cannot start a render.")
+    cut = await _cut(db, cut_id)
+    wanted = body or RenderIn()
+    before = cut_render.read_status(deps.settings.data_dir, cut_id)
+    try:
+        status = await cut_render.ask(
+            db, deps.settings.data_dir, cut, captions=wanted.captions, names=wanted.names
+        )
+    except cut_render.CannotRender as err:
+        raise HTTPException(409, str(err)) from None
+    if before.state not in (cut_render.QUEUED, cut_render.WORKING):
+        cut_render.wake(cut_id)
+        log.info("cuts.render_asked", cut_id=str(cut_id), by=str(user.id))
+    return _render_out(cut_id, status)
+
+
+@router.get("/{cut_id}/render/file")
+async def render_file(
+    cut_id: uuid.UUID, _user: CurrentUser, db: DbDep, deps: DepsDep
+) -> FileResponse:
+    """The finished preview."""
+    cut = await _cut(db, cut_id)
+    status = cut_render.read_status(deps.settings.data_dir, cut_id)
+    path = cut_render.video_path(deps.settings.data_dir, cut_id)
+    if status.state != cut_render.DONE or not path.is_file():
+        raise HTTPException(404, "No preview has been rendered for this cut.")
+    from framefound.nle.selects import safe_filename
+
+    name = safe_filename(cut.title or "cut")
+    return FileResponse(path, media_type="video/mp4", filename=f"{name} preview.mp4")

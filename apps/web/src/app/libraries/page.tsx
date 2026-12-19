@@ -6,6 +6,8 @@ import Link from "next/link";
 import LibraryDialogueLevel from "@/components/LibraryDialogueLevel";
 import LibraryGlossary from "@/components/LibraryGlossary";
 import LibrarySettingsEditor from "@/components/LibrarySettingsEditor";
+import LibrarySortPlan from "@/components/LibrarySortPlan";
+import LibraryTagList from "@/components/LibraryTagList";
 import PathMappingsEditor from "@/components/PathMappingsEditor";
 import ReviewWithAi, { type ReviewTarget } from "@/components/ReviewWithAi";
 import Shell from "@/components/Shell";
@@ -294,6 +296,8 @@ export default function LibrariesPage() {
                   )
                 }
               />
+              <LibraryTagList library={lib} />
+              <LibrarySortPlan library={lib} />
               <LibraryDialogueLevel
                 library={lib}
                 onSaved={(updated) =>

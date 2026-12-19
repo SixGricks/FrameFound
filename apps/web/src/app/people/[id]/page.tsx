@@ -40,7 +40,8 @@ import { timecode } from "@/lib/format";
 import { usePageTitle } from "@/lib/hooks";
 import { typingInto } from "@/lib/keys";
 import { count as countOf } from "@/lib/storage";
-import { api, type FaceRef, type PersonDetail } from "@/lib/api";
+import { api, type FaceRef, type PersonDetail, type PersonMergeRecord } from "@/lib/api";
+import { mergeRecordText, undoneText } from "@/lib/mergeSuggestions";
 
 // The id-taking endpoints accept at most this many per call.
 const ID_BATCH = 500;
@@ -64,6 +65,8 @@ export default function PersonPage() {
 
   const [person, setPerson] = useState<PersonDetail | null>(null);
   const [suggested, setSuggested] = useState<FaceRef[]>([]);
+  // Merges into this person that can still be taken back.
+  const [merges, setMerges] = useState<PersonMergeRecord[]>([]);
   usePageTitle(person?.name || "People");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -102,6 +105,7 @@ export default function PersonPage() {
       try {
         const data = await api.person(personId);
         const found = data.named ? await api.suggestions(personId) : [];
+        setMerges(await api.personMerges(personId).catch(() => []));
         const alive: Record<Which, Set<string>> = {
           pending: new Set(
             data.faces.filter((f) => f.source === "detected").map((f) => f.face_id),
@@ -301,6 +305,22 @@ export default function PersonPage() {
       router.push(`/people/${targetId}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not merge those two");
+      setBusy(false);
+    }
+  }
+
+  async function undoMerge(merge: PersonMergeRecord) {
+    // No confirmation, for the reason merging has none: the button names
+    // one merge, and the undo itself can be undone by merging again.
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.undoMerge(merge.id);
+      setNotice(undoneText(merge, result));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not undo that merge");
+    } finally {
       setBusy(false);
     }
   }
@@ -697,6 +717,30 @@ export default function PersonPage() {
           Forget this person
         </button>
       </div>
+
+      {merges.length > 0 && (
+        <div className="card" style={{ marginBottom: 16 }}>
+          <strong>Merged into this person</strong>
+          <ul style={{ listStyle: "none", margin: "8px 0 0", padding: 0, display: "grid", gap: 6 }}>
+            {merges.map((merge) => (
+              <li
+                key={merge.id}
+                style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}
+              >
+                <span>{mergeRecordText(merge)}</span>
+                <button
+                  className="btn"
+                  disabled={busy}
+                  title="Brings them back as they were, with the faces that came with them. Faces answered or moved since the merge stay where they are."
+                  onClick={() => undoMerge(merge)}
+                >
+                  Undo merge
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {pending.length > 0 && (
         <>

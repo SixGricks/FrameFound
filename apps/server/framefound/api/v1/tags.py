@@ -16,12 +16,14 @@ from datetime import datetime
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framefound.ai.tagging import slugify
 from framefound.auth.deps import CurrentUser, DbDep, require_admin
 from framefound.db.models import Asset, AssetTag, Library, Look, Tag, catalogued
+from framefound.media import tag_vocabulary
 
 log = structlog.get_logger()
 
@@ -99,6 +101,52 @@ class PendingSuggestion(BaseModel):
     model: str | None = None
     # Made up by the demonstration; the page says so.
     demo: bool = False
+
+
+class AnsweredRow(BaseModel):
+    """A picture somebody has answered for a tag: yes, or no."""
+
+    asset_id: uuid.UUID
+    filename: str
+    media_type: str
+    # "yes" for a tag put on by hand or a suggestion confirmed; "no" for a
+    # suggestion refused or a tag taken off.
+    answer: str
+    # False for a tag put on by hand that was never a suggestion.
+    suggested: bool
+    origin: str | None = None
+
+
+class ChangeAnswers(BaseModel):
+    """A new answer for pictures already answered: Undo, and "change my
+    answer". `to` is "waiting" (ask again), "yes" or "no"."""
+
+    asset_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_BULK_DECISIONS)
+    to: str = Field(pattern="^(waiting|yes|no)$")
+
+
+class ChangeAnswersResult(BaseModel):
+    changed: int
+    # Named but not changed: still waiting, already as asked, or not there.
+    skipped: int
+
+
+class RenameTag(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class MergeTag(BaseModel):
+    # The tag that is kept; the one in the address is folded into it.
+    into: uuid.UUID
+
+
+class MergeResult(BaseModel):
+    into: uuid.UUID
+    name: str
+    # Pictures whose answer or suggestion moved to the kept tag.
+    moved: int
+    # Pictures both tags were on, where the kept tag's own row stayed.
+    already: int
 
 
 async def _counts(db: DbDep) -> tuple[dict[uuid.UUID, int], dict[uuid.UUID, int]]:
@@ -332,6 +380,8 @@ async def add_tag_to_asset(
         link.source = "manual"
         link.confidence = None
         link.created_by = user.id
+    # Used here by hand, so it is one of this library's tags.
+    await tag_vocabulary.used(db, asset_id, tag.id)
     await db.commit()
     _relearn(tag.id)
     return await tags_for_asset(asset_id, user, db)
@@ -376,6 +426,8 @@ async def decide_suggestion(
     link.created_by = user.id
     if not body.accept:
         link.confidence = None
+    else:
+        await tag_vocabulary.used(db, asset_id, tag_id)
     await db.commit()
     _relearn(tag_id)
     return await tags_for_asset(asset_id, user, db)
@@ -434,6 +486,10 @@ async def decide_many(
         return len(result.all())
 
     accepted = await settle(list(set(accept)), source="confirmed")
+    if accepted:
+        # Said yes to here, so it is one of these libraries' tags.
+        for asset_id in set(accept):
+            await tag_vocabulary.used(db, asset_id, tag_id)
     rejected = await settle(list(set(reject)), source="rejected", confidence=None)
     await db.commit()
     if accepted or rejected:
@@ -498,6 +554,215 @@ async def pending_for_tag(
         )
         for link, asset, repo, demo in rows
     ]
+
+
+# What an answered row's `source` reads as, and what each new answer writes.
+_ANSWERED = ("manual", "confirmed", "rejected")
+_WRITES = {"waiting": "suggested", "yes": "confirmed", "no": "rejected"}
+
+
+@router.get("/{tag_id}/answered", response_model=list[AnsweredRow])
+async def answered_for_tag(
+    tag_id: uuid.UUID,
+    _user: CurrentUser,
+    db: DbDep,
+    answer: str | None = Query(default=None, pattern="^(yes|no)$"),
+    limit: int = Query(default=120, ge=1, le=500),
+) -> list[AnsweredRow]:
+    """What has been answered for a tag: where a wrong No is found again.
+
+    Latest tagged or suggested first. The row does not record when it was
+    answered, so that is the nearest order there is."""
+    wanted = (
+        ("rejected",)
+        if answer == "no"
+        else ("manual", "confirmed")
+        if answer == "yes"
+        else _ANSWERED
+    )
+    rows = (
+        await db.execute(
+            select(AssetTag, Asset)
+            .join(Asset, Asset.id == AssetTag.asset_id)
+            .where(AssetTag.tag_id == tag_id, AssetTag.source.in_(wanted), catalogued())
+            .order_by(AssetTag.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        AnsweredRow(
+            asset_id=asset.id,
+            filename=asset.filename,
+            media_type=asset.media_type,
+            answer="no" if link.source == "rejected" else "yes",
+            suggested=link.origin is not None or link.source == "confirmed",
+            origin=link.origin,
+        )
+        for link, asset in rows
+    ]
+
+
+async def change_answers(
+    db: AsyncSession,
+    tag_id: uuid.UUID,
+    asset_ids: list[uuid.UUID],
+    to: str,
+    user_id: uuid.UUID | None,
+) -> ChangeAnswersResult:
+    """Give pictures already answered for a tag a new answer, in one
+    transaction, and re-learn the tag once.
+
+    Undo is `to="waiting"`: the pictures go back into the review queue. The
+    Answered list changes a Yes to a No and back. Only rows somebody has
+    answered change: one still waiting is the review's to answer, and a
+    picture the tag was never on is not given one. A row sent back to waiting
+    keeps whatever confidence it still has; a refusal forgot its own, so it
+    sorts last in the queue.
+    """
+    if await db.get(Tag, tag_id) is None:
+        raise LookupError("No such tag")
+    writes = _WRITES[to]
+    named = set(asset_ids)
+    values: dict[str, object] = {"source": writes, "created_by": user_id}
+    if to == "no":
+        values["confidence"] = None
+    result = await db.execute(
+        update(AssetTag)
+        .where(
+            AssetTag.tag_id == tag_id,
+            AssetTag.asset_id.in_(named),
+            AssetTag.source.in_(_ANSWERED),
+            AssetTag.source != writes,
+            # A tag put on by hand already reads as yes.
+            *([AssetTag.source != "manual"] if to == "yes" else []),
+        )
+        .values(**values)
+        .returning(AssetTag.asset_id)
+        .execution_options(synchronize_session=False)
+    )
+    changed = len(result.all())
+    await db.commit()
+    if changed:
+        _relearn(tag_id)
+    log.info("tagging.answers_changed", tag_id=str(tag_id), to=to, changed=changed)
+    return ChangeAnswersResult(changed=changed, skipped=len(named) - changed)
+
+
+@router.post("/{tag_id}/answers", response_model=ChangeAnswersResult)
+async def change_answers_for_tag(
+    tag_id: uuid.UUID, body: ChangeAnswers, user: CurrentUser, db: DbDep
+) -> ChangeAnswersResult:
+    """Undo answers, or change them (the review's Undo, a tag's Answered
+    list, and the asset page's Undo after taking a tag off)."""
+    try:
+        return await change_answers(db, tag_id, body.asset_ids, body.to, user.id)
+    except LookupError as err:
+        raise HTTPException(status_code=404, detail=str(err)) from err
+
+
+# --- housekeeping: rename, merge, delete ------------------------------------
+
+# What a row says, weakest first: a merge never lets a guess replace an answer.
+_WEIGHT = {"suggested": 0, "rejected": 1, "confirmed": 2, "manual": 2}
+
+
+@router.patch("/{tag_id}", response_model=TagOut)
+async def rename_tag(tag_id: uuid.UUID, body: RenameTag, _user: CurrentUser, db: DbDep) -> TagOut:
+    """Give a tag another name. Its pictures, answers and what it has learned
+    stay; it is re-learned, because a tag's own words are part of how it is
+    matched. A name another tag already has is refused: that is a merge."""
+    tag = await db.get(Tag, tag_id)
+    if tag is None:
+        raise HTTPException(status_code=404, detail="No such tag")
+    name = body.name.strip()
+    slug = slugify(name)
+    if not slug:
+        raise HTTPException(status_code=400, detail="That tag name has no usable characters")
+    other = (
+        await db.execute(
+            select(Tag).where(
+                Tag.id != tag_id, (Tag.slug == slug) | (func.lower(Tag.name) == name.lower())
+            )
+        )
+    ).scalar_one_or_none()
+    if other is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"There is already a tag called {other.name}. Merge into it instead.",
+        )
+    changed = tag.name != name
+    tag.name = name
+    tag.slug = slug
+    await db.commit()
+    if changed:
+        _relearn(tag_id)
+    confirmed, pending = await _counts(db)
+    return _tag_out(tag, confirmed.get(tag.id, 0), pending.get(tag.id, 0))
+
+
+@router.post("/{tag_id}/merge", response_model=MergeResult)
+async def merge_tag(
+    tag_id: uuid.UUID, body: MergeTag, _user: CurrentUser, db: DbDep
+) -> MergeResult:
+    """Fold one tag into another: its examples, refusals and waiting
+    suggestions move to the kept tag, the folded tag is deleted, and the kept
+    tag is re-learned once.
+
+    Where a picture has a row under both, the kept tag's own answer stays; a
+    folded answer replaces only a guess (a suggestion still waiting)."""
+    if body.into == tag_id:
+        raise HTTPException(status_code=400, detail="A tag cannot be merged into itself")
+    gone = await db.get(Tag, tag_id)
+    kept = await db.get(Tag, body.into)
+    if gone is None or kept is None:
+        raise HTTPException(status_code=404, detail="No such tag")
+
+    theirs = (await db.execute(select(AssetTag).where(AssetTag.tag_id == tag_id))).scalars().all()
+    ours = {
+        link.asset_id: link
+        for link in (await db.execute(select(AssetTag).where(AssetTag.tag_id == kept.id)))
+        .scalars()
+        .all()
+    }
+    moved = already = 0
+    for link in theirs:
+        mine = ours.get(link.asset_id)
+        if mine is None:
+            link.tag_id = kept.id
+            moved += 1
+        elif (
+            _WEIGHT.get(link.source, 0) > _WEIGHT.get(mine.source, 0) and mine.source == "suggested"
+        ):
+            mine.source = link.source
+            mine.confidence = link.confidence
+            mine.created_by = link.created_by
+            await db.delete(link)
+            moved += 1
+        else:
+            await db.delete(link)
+            already += 1
+    await db.flush()
+    result = MergeResult(into=kept.id, name=kept.name, moved=moved, already=already)
+    # The rows are moved or gone; only the tag itself is left to delete.
+    await db.execute(sa_delete(Tag).where(Tag.id == tag_id))
+    await db.commit()
+    _relearn(result.into)
+    log.info("tagging.merged", gone=str(tag_id), into=str(result.into), moved=moved)
+    return result
+
+
+@router.delete("/{tag_id}", status_code=204)
+async def delete_tag(tag_id: uuid.UUID, _user: CurrentUser, db: DbDep) -> None:
+    """Delete a tag and everything said about it: the pictures lose it, and
+    its refusals and waiting suggestions go too. The pictures themselves are
+    not touched."""
+    tag = await db.get(Tag, tag_id)
+    if tag is None:
+        raise HTTPException(status_code=404, detail="No such tag")
+    await db.execute(sa_delete(AssetTag).where(AssetTag.tag_id == tag_id))
+    await db.execute(sa_delete(Tag).where(Tag.id == tag_id))
+    await db.commit()
+    log.info("tagging.deleted", tag_id=str(tag_id))
 
 
 # --- a second opinion from Claude, under the budget -----------------------

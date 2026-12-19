@@ -477,6 +477,12 @@ class TranscriptSegment(Base):
     end_ms: Mapped[int] = mapped_column()
     text: Mapped[str] = mapped_column(Text)
     speaker: Mapped[str | None] = mapped_column(String(50), default=None)  # diarization later
+    # Who the operator said was talking (media/who_spoke.py), and which
+    # answer the line has: 'confirmed', or 'refused' (the person on screen
+    # is not the one talking; do not offer again). No foreign key: a merge
+    # or a forgetting moves or clears these itself.
+    speaker_person_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None, index=True)
+    speaker_state: Mapped[str | None] = mapped_column(String(16), default=None)
     confidence: Mapped[float | None] = mapped_column(Float, default=None)
     # Each word's timing as [start_ms, end_ms, text], as the recogniser wrote
     # it. None when the source gave none (a subtitle file, an older run).
@@ -593,6 +599,19 @@ class GeocodeCache(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class Geofence(Base):
+    """A course: a named outline on the map (media/geofences.py). Everything
+    located inside it is listed as one place under its name. `ring` is
+    [[lat, lon], ...]."""
+
+    __tablename__ = "geofences"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    ring: Mapped[list[list[float]]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 TAG_SOURCES = ("manual", "suggested", "confirmed", "rejected")
 
 
@@ -623,6 +642,22 @@ class Tag(Base):
     asset_links: Mapped[list["AssetTag"]] = relationship(
         back_populates="tag", cascade="all, delete-orphan"
     )
+
+
+class LibraryTag(Base):
+    """A tag that applies to a library (media/tag_vocabulary.py). A library
+    with no rows uses every tag. The list limits what is *suggested* there;
+    the operator can still tag anything with anything."""
+
+    __tablename__ = "library_tags"
+    __table_args__ = (UniqueConstraint("library_id", "tag_id", name="uq_library_tag"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("libraries.id", ondelete="CASCADE"), index=True
+    )
+    tag_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tags.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AssetTag(Base):
@@ -687,6 +722,10 @@ class Person(Base):
     # Derived from confirmed and rejected faces, per person — a fixed cutoff
     # cannot work across a bearded man and a clean-shaven one.
     threshold: Mapped[float] = mapped_column(Float, default=0.42)
+    # Their confirmed faces grouped by look, largest first: [{"reference",
+    # "threshold", "faces"}]. Null for one look. Compared against only when
+    # FaceConfig.looks_per_person is on (ai/people.py, `looks_for`).
+    looks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, default=None)
     face_count: Mapped[int] = mapped_column(default=0)
     cover_face_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -706,6 +745,8 @@ class Face(Base):
       detected  - clustering's own guess, awaiting judgement
       confirmed - the operator agreed
       rejected  - the operator said no; never re-offered for this person
+      small     - under 40 pixels on its frame; set aside by a re-check, in no
+                  group, never matched or suggested (ai/face_recheck.py)
     """
 
     __tablename__ = "faces"
@@ -744,7 +785,124 @@ class Face(Base):
     # 'pending' | 'rejected'. Rejections are kept so the next sweep does not
     # offer the same face for the same person again.
     suggestion_state: Mapped[str | None] = mapped_column(String(16), default=None)
+    # The re-check pass that made this face a guess or a suggestion, and the
+    # person it said, so the next report can count how many of a pass's the
+    # operator accepted and refused (ai/face_recheck.py). No foreign key on
+    # the person: a refusal must outlive the question being asked again.
+    recheck_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("face_recheck_runs.id", ondelete="SET NULL"), default=None, index=True
+    )
+    recheck_person_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FaceRecheckRun(Base):
+    """One re-check of the faces already in the catalogue (ai/face_recheck.py).
+
+    The row is the pass: its report, its progress and the figures before
+    and after, so the People page can show them without a terminal and they
+    outlive a tab. `held` is a pass a review session has asked for and that
+    waits for the session to go quiet.
+    """
+
+    __tablename__ = "face_recheck_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # button | review | overnight | ops
+    trigger: Mapped[str] = mapped_column(String(12), default="button")
+    # held | queued | reporting | reported | applying | done | failed
+    state: Mapped[str] = mapped_column(String(12), default="queued", index=True)
+    # Set when the pass is to change things, not only report.
+    apply_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    applied: Mapped[bool] = mapped_column(Boolean, default=False)
+    # For `held`: not before this moment.
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    phase: Mapped[str] = mapped_column(String(40), default="")
+    done: Mapped[int] = mapped_column(default=0)
+    total: Mapped[int] = mapped_column(default=0)
+    message: Mapped[str] = mapped_column(String(500), default="")
+    # What the pass would change, or did (Plan.summary).
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    # The People page's figures before the pass and after it (measures).
+    before: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    after: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Written with every progress line: a run that goes quiet has died.
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class PersonMergeSuggestion(Base):
+    """Two groups a re-check pass thinks may be the same person
+    (ai/merge_suggestions.py). A suggestion never merges: only the
+    operator's answer moves faces. Made again by each pass.
+
+    `keep_id` is the side that would stay: the named one, or the larger.
+    """
+
+    __tablename__ = "person_merge_suggestions"
+    __table_args__ = (UniqueConstraint("keep_id", "other_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    keep_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("people.id", ondelete="CASCADE"), index=True
+    )
+    other_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("people.id", ondelete="CASCADE"), index=True
+    )
+    # 1 an unnamed group into a named person, 2 two unnamed groups,
+    # 3 two named people. Shown in that order: most useful, least risky first.
+    kind: Mapped[int] = mapped_column(SmallInteger, default=2)
+    # How close the two references are.
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    # Of one side's faces, how many match the other side's reference: the
+    # weaker of the two sides.
+    agreeing: Mapped[int] = mapped_column(default=0)
+    compared: Mapped[int] = mapped_column(default=0)
+    # "Later": kept, shown after the ones not yet looked at.
+    later: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PersonPairRefusal(Base):
+    """ "Not the same person", remembered for a pair so it is not offered
+    again. The lower id is `a_id`. When either side is merged into somebody
+    the refusal moves to them: a refused pair must not come back under a
+    new id (siblings are the case). No foreign keys, for that reason: a
+    merge deletes a person's row before the refusal has been moved."""
+
+    __tablename__ = "person_pair_refusals"
+    __table_args__ = (UniqueConstraint("a_id", "b_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    a_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    b_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PersonMerge(Base):
+    """One merge, recorded so it can be undone: who was folded in (their
+    row as it was), which faces came with them and what each was then."""
+
+    __tablename__ = "person_merges"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    target_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("people.id", ondelete="CASCADE"), index=True
+    )
+    # The person who was folded in; their row is gone until an undo.
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    source_name: Mapped[str] = mapped_column(String(120), default="")
+    # name, slug, threshold, cover_face_id, prototype
+    source_row: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # [{"id", "source", "similarity"}] for each face that moved, and the ids
+    # of faces whose suggestion was for the one folded in.
+    faces: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    suggested: Mapped[list[str]] = mapped_column(JSON, default=list)
+    face_count: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class Slideshow(Base):
@@ -1079,6 +1237,11 @@ class Cut(Base):
     # carries a synthetic voice. Not a foreign key, as the family ids above:
     # those rows are history and are never deleted.
     narration_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+    # A sound file laid under the whole cut on two linked tracks, left and
+    # right (nle/fcp7.Music), and the level it was given. No foreign key:
+    # a song deleted from the catalogue is simply left out of a download.
+    music_asset_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+    music_gain_db: Mapped[float | None] = mapped_column(Float, default=None)
 
     pieces: Mapped[list["CutPiece"]] = relationship(
         back_populates="cut", cascade="all, delete-orphan", order_by="CutPiece.position"

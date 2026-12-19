@@ -363,8 +363,16 @@ def admit(proposals: list[TagProposal], policy: AdmissionPolicy | None = None) -
 # --- the catalogue side: what both routes write and read --------------------
 
 
-async def vocabulary(db: AsyncSession) -> list[tuple[str, int]]:
-    """Every tag with how many items the operator has confirmed it on."""
+async def vocabulary(
+    db: AsyncSession, library_id: uuid.UUID | None = None
+) -> list[tuple[str, int]]:
+    """Every tag with how many items the operator has confirmed it on.
+
+    With `library_id`, only that library's tags where it keeps a list of
+    its own (media/tag_vocabulary.py); a library with no list has them all."""
+    from framefound.media import tag_vocabulary
+
+    on_list = await tag_vocabulary.listed(db, library_id) if library_id is not None else None
     confirmed = (
         select(AssetTag.tag_id, func.count().label("n"))
         .where(AssetTag.source.in_(("manual", "confirmed")))
@@ -373,12 +381,16 @@ async def vocabulary(db: AsyncSession) -> list[tuple[str, int]]:
     )
     rows = (
         await db.execute(
-            select(Tag.name, func.coalesce(confirmed.c.n, 0))
+            select(Tag.name, func.coalesce(confirmed.c.n, 0), Tag.id)
             .outerjoin(confirmed, confirmed.c.tag_id == Tag.id)
             .order_by(Tag.name)
         )
     ).all()
-    return [(str(name), int(count)) for name, count in rows]
+    return [
+        (str(name), int(count))
+        for name, count, tag_id in rows
+        if on_list is None or tag_id in on_list
+    ]
 
 
 def _untagged_filter() -> Any:
@@ -461,6 +473,7 @@ OUTCOME_PENDING = "already suggested"
 # Only with `strengthen`: the pending suggestion now carries this, stronger, guess.
 OUTCOME_STRENGTHENED = "already suggested — now with a stronger guess"
 OUTCOME_UNUSABLE = "unusable name"
+OUTCOME_NOT_LISTED = "not one of this library's tags"
 
 
 async def write_proposals(
@@ -493,7 +506,12 @@ async def write_proposals(
 
     Added to the session, not committed; the caller commits.
     """
+    from framefound.media import tag_vocabulary
+
     outcomes: dict[str, str] = {}
+    # Where the asset's library keeps its own tag list, a tag off the list
+    # is not suggested there. A new word joins the list with its suggestion.
+    on_list = await tag_vocabulary.listed_for_asset(db, asset_id)
     for proposal in proposals:
         slug = slugify(proposal.name)
         if not slug:
@@ -505,6 +523,10 @@ async def write_proposals(
             tag = Tag(name=proposal.name, slug=slug)
             db.add(tag)
             await db.flush()
+            await tag_vocabulary.used(db, asset_id, tag.id)
+        elif on_list is not None and tag.id not in on_list:
+            outcomes[tag.name] = OUTCOME_NOT_LISTED
+            continue
         link = (
             await db.execute(
                 select(AssetTag).where(AssetTag.asset_id == asset_id, AssetTag.tag_id == tag.id)

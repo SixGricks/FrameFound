@@ -238,11 +238,19 @@ async def _score_library(db: AsyncSession, tag: Tag) -> None:
     # arrival scoring or Claude — counts against the cap.
     pending = sum(1 for _, source in links if source == "suggested")
 
+    # A library that keeps its own tag list and left this tag off it is not
+    # offered the tag (media/tag_vocabulary.py).
+    from framefound.media import tag_vocabulary
+
+    elsewhere = await tag_vocabulary.libraries_without(db, tag.id)
+    wanted = [Frame.embedding.is_not(None), Asset.availability == "online", catalogued()]
+    if elsewhere:
+        wanted.append(Asset.library_id.not_in(elsewhere))
     rows = (
         await db.execute(
             select(Frame.asset_id, Frame.embedding)
             .join(Asset, Asset.id == Frame.asset_id)
-            .where(Frame.embedding.is_not(None), Asset.availability == "online", catalogued())
+            .where(*wanted)
         )
     ).all()
     grouped: dict[uuid.UUID, list[list[float]]] = {}
@@ -325,6 +333,14 @@ async def _suggest_tags_for_asset(db: AsyncSession, asset_id: uuid.UUID) -> int:
     )
     if not tags:
         return 0
+    # Only the tags this asset's library uses, where it keeps a list.
+    from framefound.media import tag_vocabulary
+
+    on_list = await tag_vocabulary.listed_for_asset(db, asset_id)
+    if on_list is not None:
+        tags = [t for t in tags if t.id in on_list]
+        if not tags:
+            return 0
     frames = [
         embedding
         for embedding in (

@@ -482,6 +482,20 @@ class Narration:
 SYNTHETIC = "Synthetic voice"
 
 
+@dataclass(frozen=True)
+class Music:
+    """A stereo sound file laid under a sequence from its first frame: its
+    left channel on one track and its right on the next, the two linked so
+    Premiere selects, moves and trims them as one clip. It stops where the
+    picture stops, or where the file does if that is sooner."""
+
+    name: str  # the file's name
+    path: str  # as the computer that opens the timeline sees it
+    duration_s: float
+    # A level on the bed, in decibels; None plays it as recorded.
+    gain_db: float | None = None
+
+
 def build_sequence(
     name: str,
     cuts: list[Cut],
@@ -490,6 +504,7 @@ def build_sequence(
     width: int | None = None,
     height: int | None = None,
     narration: Narration | None = None,
+    music: Music | None = None,
 ) -> str:
     """An FCP7 XML *sequence*: the cuts laid end to end on V1 (and A1/A2).
 
@@ -511,10 +526,15 @@ def build_sequence(
     `narration` is a reading the Speaker made, on A3 from the first frame,
     whole. It is not fitted to the picture: the sequence is as long as the
     longer of the two, and the editor does the rest.
+
+    `music` is a stereo file under the whole cut, on the two tracks after
+    those (left, then right, linked), cut off where the picture ends.
     """
     root = ET.Element("xmeml", {"version": "5"})
     root.append(
-        _sequence_element(name, cuts, fps=fps, width=width, height=height, narration=narration)
+        _sequence_element(
+            name, cuts, fps=fps, width=width, height=height, narration=narration, music=music
+        )
     )
     return _document(root)
 
@@ -528,6 +548,7 @@ def _sequence_element(
     height: int | None = None,
     files_written: dict[str, str] | None = None,
     narration: Narration | None = None,
+    music: Music | None = None,
 ) -> ET.Element:
     seq_fps = fps or editing_fps(
         next((c.clip.fps for c in cuts if c.clip.fps and not c.is_still), None)
@@ -640,13 +661,65 @@ def _sequence_element(
                     item.append(_level_filter(cut.gain_db))
                 track_el.append(item)
 
+    picture = position
     if narration is not None:
         spoken = frames(max(0.0, narration.duration_s), seq_fps)
         if spoken > 0:
             ET.SubElement(audio, "track").append(_narration_item(narration, spoken, seq_fps))
             position = max(position, spoken)
+    if music is not None:
+        bed = min(picture, frames(max(0.0, music.duration_s), seq_fps))
+        if bed > 0:
+            first_track = len(audio.findall("track")) + 1
+            for item in _music_items(music, bed, seq_fps, first_track):
+                ET.SubElement(audio, "track").append(item)
     duration_el.text = str(position)
     return sequence
+
+
+def _music_items(
+    music: Music, length: int, seq_fps: float | None, first_track: int
+) -> list[ET.Element]:
+    """The bed as two clips of one file, its left channel on `first_track`
+    and its right on the next, each naming both in its links: that is what
+    makes Premiere treat the pair as one stereo clip instead of two mono
+    ones that drift apart when one is moved."""
+    ids = ["clipitem-music-left", "clipitem-music-right"]
+    whole = frames(max(0.0, music.duration_s), seq_fps)
+    items: list[ET.Element] = []
+    for channel, item_id in enumerate(ids, start=1):
+        item = ET.Element("clipitem", {"id": item_id})
+        ET.SubElement(item, "name").text = music.name
+        ET.SubElement(item, "duration").text = str(whole)
+        _rate_element(item, seq_fps)
+        ET.SubElement(item, "start").text = "0"
+        ET.SubElement(item, "end").text = str(length)
+        ET.SubElement(item, "in").text = "0"
+        ET.SubElement(item, "out").text = str(length)
+        if channel == 1:
+            file_el = ET.SubElement(item, "file", {"id": "file-music"})
+            ET.SubElement(file_el, "name").text = music.name
+            ET.SubElement(file_el, "pathurl").text = file_url(music.path)
+            _rate_element(file_el, seq_fps)
+            ET.SubElement(file_el, "duration").text = str(whole)
+            file_audio = ET.SubElement(ET.SubElement(file_el, "media"), "audio")
+            ET.SubElement(file_audio, "channelcount").text = "2"
+        else:
+            ET.SubElement(item, "file", {"id": "file-music"})
+        source_track = ET.SubElement(item, "sourcetrack")
+        ET.SubElement(source_track, "mediatype").text = "audio"
+        ET.SubElement(source_track, "trackindex").text = str(channel)
+        if music.gain_db:
+            item.append(_level_filter(music.gain_db))
+        for other, other_id in enumerate(ids):
+            link = ET.SubElement(item, "link")
+            ET.SubElement(link, "linkclipref").text = other_id
+            ET.SubElement(link, "mediatype").text = "audio"
+            ET.SubElement(link, "trackindex").text = str(first_track + other)
+            ET.SubElement(link, "clipindex").text = "1"
+            ET.SubElement(link, "groupindex").text = "1"
+        items.append(item)
+    return items
 
 
 def _narration_item(narration: Narration, length: int, seq_fps: float | None) -> ET.Element:
