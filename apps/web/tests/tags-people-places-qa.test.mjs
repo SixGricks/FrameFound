@@ -40,10 +40,15 @@ test("the tag viewer's line wraps, at every width, instead of cutting off the mo
   assert.match(rule(css, ".tag-viewer") ?? "", /display:\s*contents/);
 });
 
-test("the Tags page opens its pictures in the viewer that wraps, and the line has a title", () => {
-  const page = read("app/tags/page.tsx");
-  assert.ok(page.includes("<TagViewer"), "the Tags page no longer uses TagViewer");
-  assert.ok(!page.includes("<MediaPreview"), "the Tags page opens the unwrapped viewer again");
+test("the tag review opens its pictures in the viewer that wraps, and the line has a title", () => {
+  // The review moved from under the tag table to a screen of its own.
+  const page = read("app/tags/review/page.tsx");
+  assert.ok(page.includes("<TagViewer"), "the tag review no longer uses TagViewer");
+  assert.ok(!page.includes("<MediaPreview"), "the tag review opens the unwrapped viewer again");
+  const table = read("app/tags/page.tsx");
+  assert.ok(!table.includes("<TagViewer"), "the Tags page draws a review of its own again");
+  assert.ok(table.includes("reviewHref(tag.slug)"), "a row no longer leads to its review");
+  assert.ok(table.includes("reviewAllLabel(tags)"), "Review everything waiting has gone");
   const viewer = read("components/TagViewer.tsx");
   assert.ok(viewer.includes('className="tag-viewer"'));
   assert.ok(viewer.includes("<MediaPreview {...props} />"));

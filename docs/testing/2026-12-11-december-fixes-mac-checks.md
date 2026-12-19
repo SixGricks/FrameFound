@@ -1298,3 +1298,125 @@ watch for while doing the rest.
     pitch. Do the same import in Resolve if you use it. On the cut's page
     in FrameFound, confirm the "synthetic voice" pill, and download the
     cut again from there to confirm the reading comes with it.
+24. **Re-check faces (added 2026-12-18, phase 3).** Tested on made-up face
+    vectors and blank frames; never run on the real catalogue. On
+    **People**, press **Re-check faces** and read the report before
+    pressing **Do it**: note how long the report takes (every face that is
+    nobody yet is read into memory), and whether the count of faces under
+    40 pixels looks right against a few you know. After **Do it**, open a
+    named person and judge the unreviewed guesses: the card's "accepted and
+    refused" line is the figure that says whether the bar is right. If the
+    guesses are poor, untick "Let a strong match join" and everything waits
+    as a suggestion. The automatic passes need the worker and the
+    scheduler running; the next morning the card should say "The last
+    pass, overnight".
+25. **Possibly the same person, and Undo merge (added 2026-12-18, phase
+    3).** Tested on made-up face vectors only. After a re-check pass, look
+    at **Possibly the same person** on **People**. Judge the first twenty
+    pairs: how many really are one person? Many wrong pairs means the two
+    bars in `ai/merge_suggestions.py` are too low for this catalogue; an
+    empty list beside groups you know are one person means too high. Note
+    the count and how long the pass took with the comparison added (every
+    group's faces are read into memory). Press **Merge** on a pair you
+    are sure of, open the person kept, confirm "Merged into this person"
+    is there, press **Undo merge** and confirm the other group is back
+    with its faces and that the pair is not offered again after the next
+    pass. Press **Not the same** on a pair of siblings and confirm it
+    stays away after the next pass.
+26. **More than one look per person (added 2026-12-18, phase 3; a trial,
+    off).** This is the measurement the plan asks for. First, with the
+    box unticked, run **Re-check faces**, answer at least thirty of the
+    pass's guesses across your named people, and note the card's line "Of
+    the last pass's … you accepted … and refused …". Then tick **Compare
+    a face to the nearest of a person's looks**; the line under it should
+    say how many people have more than one look (Brian Ley, merged across
+    years, is the one to watch). Run **Re-check faces** again and answer
+    at least thirty of the new guesses. The card then shows the share
+    right for each way. Leave the box ticked only if the share with looks
+    is higher; untick it otherwise and say so, and the trial is removed.
+27. **A tag list for a library (added 2026-12-18, phase 3).** On
+    **Libraries**, open GELCO's **Tags suggested here**, press **Only the
+    ones used here**, read the line about suggestions already waiting,
+    and save. Copy a new clip into GELCO's hot folder and, once it is
+    processed, confirm it is offered only tags from the list. Then tag
+    one GELCO picture by hand with a tag you unticked and confirm the tag
+    is ticked again in the list. Leave the other libraries alone and
+    confirm their suggestions are as before.
+28. **Courses on the Places map (added 2026-12-18, phase 3).** On
+    **Places**, note how the GELCO courses are grouped now: which run
+    together and which are split. Open **Courses**, choose one of them,
+    set how far out, name it, and press **See what is inside**; the
+    count should be about what was shot there. Save it and confirm the
+    tile carries the name and a "course" mark and that its neighbours
+    are no longer mixed in. Try a second course that sits next to the
+    first. Then **Remove outline** on one and confirm the map is as it
+    was. Write down any course a circle fits badly; those are the case
+    for drawing outlines by hand.
+29. **Who is talking (added 2026-12-18, phase 3).** Open a GELCO
+    interview where Brian Ley is named, and press **Who is talking** on
+    its transcript. For the first twenty lines with a name on offer,
+    play each and write down whether the name is right. Do the same on a
+    clip with two people and on one with a voice over course footage;
+    those should offer little or nothing. If fewer than about nine in
+    ten offers are right, say so: the offers are not worth having
+    without a voice model. Then say **Yes, on all of them** on one clip,
+    press **Done naming**, and confirm the names read in the transcript.
+30. **The sort plan (added 2026-12-18, phase 4).** With a real shoot
+    waiting in GELCO's **To Sort**, open **Libraries**, GELCO, **Sort
+    plan**. For each folder suggested, say whether that is where you
+    would have put those files. Write down every one that is wrong and
+    every file with no suggestion that you knew where to put; those are
+    what the planner needs next. Then move one group on the share and
+    confirm, a few minutes later, that the plan no longer lists them and
+    the files show under their new folder.
+31. **Finding quotes (added 2026-12-18, phase 4).** In Claude, ask for
+    "the lines about how long the company has been here" in GELCO and
+    check that `find_quotes` is used and that each line is a whole
+    sentence. Build a rough cut from three of the lines with the in and
+    out as given, open it in Premiere, and listen to each cut: no
+    clipped first word, no start of the next sentence. Then ask for "a
+    digest of the 10 December interviews" and say whether the lines
+    picked for each clip are ones you would have looked at. After check
+    29 has put names on a clip, ask for "what Brian said about crews".
+32. **Watching a cut (added 2026-12-18, phase 4).** First run
+    `ffmpeg -hide_banner -filters | grep " ass "` in Terminal: a line
+    back means captions can be drawn. Open a real cut of about a minute
+    on the Cuts page, press Render a preview, and time it. Watch it:
+    every piece in order, sound level even, nothing black. Then tick
+    Captions and Name lines, render again, and say whether the captions
+    are the right size and whether each name appears under the right
+    person. Try one cut holding a clip that has no proxy yet and check
+    the refusal names the clip.
+33. **Recording a finished timeline (added 2026-12-18, phase 4).** In
+    Premiere, open a sequence that was finished there and export it
+    (File, Export, Final Cut Pro XML). On the Cuts page open "Record a
+    finished Premiere timeline", choose GELCO and the file. Check the
+    piece count against the sequence and read the clips it would leave
+    out: each should be something that really is not in the library
+    (music, a graphic). Record it, open it from the list and check a
+    few in and out points against Premiere. Choose the same file again:
+    it should say it is already in history.
+34. **Black (added 2026-12-18, phase 4).** Find a clip that starts with
+    the lens cap on or ends in a fade, and one shot at night. Run
+    `framefound ops shots backfill --library GELCO --folder "<its
+    folder>" --redo --inline`. In Claude, ask for the shots in that
+    folder: the black stretch should be missing and the answer should
+    say one was left out; the night shot should still be listed. If
+    the black stretch is still offered, or the night shot is gone, send
+    me the clip names: the thresholds in `media/black.py` need moving.
+35. **Revising a cut (added 2026-12-18, phase 4).** In Claude, build a
+    short rough cut of five or six pieces, then ask: "drop the third
+    shot, end the fourth a second earlier, and open with the last
+    one". Check that `revise_cut` is used (not `build_rough_cut` with
+    every piece again), that the Cuts page shows version 2 beside
+    version 1, and that Compare shows exactly those three changes. Open
+    version 2 in Premiere and check the trimmed out point.
+36. **Music under a cut (added 2026-12-18).** Put a stereo .wav or .mp3
+    in a library folder and let it be scanned. In Claude, build a short
+    rough cut "with <the file> under it at -18". Open the timeline in
+    Premiere and check: the song is on two tracks below the clips'
+    sound, left on one and right on the other; clicking one selects
+    both and dragging one moves both; it ends where the picture ends;
+    and it sounds stereo, not the same channel twice. If the pair
+    imports as two separate clips, or as one channel doubled, tell me
+    which: that is the part I could not test without Premiere.

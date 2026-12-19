@@ -35,6 +35,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import DraftCard from "@/components/DraftCard";
+import CutImport from "@/components/CutImport";
 import DraftCutForm, { type DraftSeed } from "@/components/DraftCutForm";
 import Shell from "@/components/Shell";
 import { ApiError, api, type CutDraft, type CutsOverview } from "@/lib/api";
@@ -536,6 +537,7 @@ function CutsInner() {
         <p className="compare-sr" role="status">
           {older.said}
         </p>
+        {!readOnly && <CutImport onRecorded={() => void load()} />}
       </section>
     </Shell>
   );
