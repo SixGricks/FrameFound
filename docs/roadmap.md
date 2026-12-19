@@ -932,11 +932,12 @@ Migration **0046**, which only adds a table and two columns.
   matching. Naming it from its photograph still works.
 
 **Still to build in Phase 3:** see the two entries above this one.
+
 ### 2026-12-16 — Planned: a cleaner tagging and tag review UI
 
-The plan as written on 2026-12-16. **Since built (2026-12-18):** Next tag
-(#84), item 1 (#86), item 2 (#87) and item 5 (#88). Items 4 (#85) and 3
-(#89) are open pull requests. Asked for by the operator: "The tagging and
+The plan as written on 2026-12-16. **All of it is since built** (2026-12-19
+entry above): Next tag (#84), item 1 (#86), item 2 (#87), item 3 (#89),
+item 4 (#85) and item 5 (#88). Asked for by the operator: "The tagging and
 reviewing tags process is clumsy. I want the UI on that cleaned up in a
 future PR." The findings and the design are in
 [tagging-review-ui.md](tagging-review-ui.md); read from the code, not yet
