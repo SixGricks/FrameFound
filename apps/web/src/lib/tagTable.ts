@@ -87,7 +87,7 @@ export function shownLine(shown: number, all: number): string {
 }
 
 function pictures(n: number): string {
-  return `${n} picture${n === 1 ? "" : "s"}`;
+  return `${n.toLocaleString("en-US")} picture${n === 1 ? "" : "s"}`;
 }
 
 /** Asked before a tag is deleted: what goes with it. */
@@ -96,7 +96,7 @@ export function deleteQuestion(tag: TableTag): string {
   if (tag.asset_count > 0) parts.push(`${pictures(tag.asset_count)} will lose this tag`);
   if (tag.pending_count > 0) {
     parts.push(
-      `${tag.pending_count} suggestion${tag.pending_count === 1 ? "" : "s"} waiting for review will be dropped`,
+      `${tag.pending_count.toLocaleString("en-US")} suggestion${tag.pending_count === 1 ? "" : "s"} waiting for review will be dropped`,
     );
   }
   const what = parts.length
